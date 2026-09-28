@@ -1,4 +1,4 @@
-﻿import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect } from 'react';
 import type { KidsActivityBlock, KidsActivityItem } from '../../services/examService';
 import { KIDS_TEMPLATES } from '../../services/KidsTemplates';
 import { Plus, Trash, X, Image as ImageIcon } from 'lucide-react';
@@ -101,7 +101,7 @@ const KidsActivityEditor: React.FC<Props> = ({ block, onSave, onClose }) => {
                   {item.imageUrl ? <img src={item.imageUrl} style={{ width: '100%', height: '100%', objectFit: 'contain' }} /> : <span>Left Image</span>}
                   <input type="file" accept="image/*" onChange={e => e.target.files && handleImageUpload(e.target.files[0], item.id, false)} style={{ position: 'absolute', width: '100%', height: '100%', opacity: 0, cursor: 'pointer' }} />
                 </div>
-                <div>➡️</div>
+                <div>??</div>
                 <div style={{ flex: 1, position: 'relative', height: '100px', border: '2px dashed #d1d5db', borderRadius: '8px', background: 'white', display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }}>
                   {item.matchId ? <img src={item.matchId} style={{ width: '100%', height: '100%', objectFit: 'contain' }} /> : <span>Right Image</span>}
                   <input type="file" accept="image/*" onChange={e => e.target.files && handleImageUpload(e.target.files[0], item.id, true)} style={{ position: 'absolute', width: '100%', height: '100%', opacity: 0, cursor: 'pointer' }} />
@@ -136,7 +136,7 @@ const KidsActivityEditor: React.FC<Props> = ({ block, onSave, onClose }) => {
   };
 
   return (
-    <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(0,0,0,0.6)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+    <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(0,0,0,0.6)', zIndex: 99999, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
       <div style={{ background: 'white', borderRadius: '16px', width: '800px', maxWidth: '95vw', maxHeight: '90vh', display: 'flex', flexDirection: 'column', boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.1)' }}>
         <div style={{ padding: '24px', borderBottom: '1px solid #e5e7eb', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: '#f9fafb', borderRadius: '16px 16px 0 0' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
