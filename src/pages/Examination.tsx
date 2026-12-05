@@ -113,7 +113,28 @@ const Examination: React.FC = () => {
   // Advanced States
   const [scheduleData, setScheduleData] = useState<ExamScheduleData | null>(null);
   const [scheduleMode, setScheduleMode] = useState<'class_wise' | 'combined'>('class_wise');
+  const [scheduleTerm, setScheduleTerm] = useState('Half Yearly Exam');
+  const [customScheduleTerm, setCustomScheduleTerm] = useState('');
+  const [isCustomScheduleTerm, setIsCustomScheduleTerm] = useState(false);
+  const [savedMasterSchedules, setSavedMasterSchedules] = useState<ExamScheduleData[]>([]);
   const [paperData, setPaperData] = useState<QuestionPaperData | null>(null);
+
+  const scheduleTermOptions = useMemo(() => {
+    const set = new Set<string>([
+      'Unit Test 1',
+      'Quarterly Exam',
+      'Half Yearly Exam',
+      'Unit Test 2',
+      'Pre-Board Exam',
+      'Annual Exam',
+    ]);
+    savedMasterSchedules.forEach(s => {
+      if (s.examTerm?.trim()) set.add(s.examTerm.trim());
+    });
+    return Array.from(set);
+  }, [savedMasterSchedules]);
+
+  const activeScheduleTerm = isCustomScheduleTerm ? customScheduleTerm.trim() : scheduleTerm;
 
   
   
@@ -134,6 +155,14 @@ const Examination: React.FC = () => {
     };
     fetchData();
   }, []);
+
+  useEffect(() => {
+    if (activeTab === 'schedules' && view === 'main') {
+      getExamSchedulesByClass('MASTER')
+        .then(list => setSavedMasterSchedules(list))
+        .catch(err => console.error('Error fetching master schedules:', err));
+    }
+  }, [activeTab, view]);
 
   // Deduplicate classes for the dropdown
   const uniqueClasses = useMemo(() => {
@@ -421,11 +450,10 @@ const Examination: React.FC = () => {
           <div style={{ display: 'flex', gap: '24px', marginBottom: '24px' }}>
             <div style={{ flex: "1 1 120px" }}>
                 <label style={{ display: "block", marginBottom: "8px", color: "var(--text-muted)" }}>Exam Term</label>
-              <select className="glass-input" value={scheduleData?.examTerm || examType} onChange={e => setScheduleData(prev => prev ? {...prev, examTerm: e.target.value} : null)}>
-                <option>Unit Test 1</option>
-                <option>Half Yearly Exam</option>
-                <option>Unit Test 2</option>
-                <option>Annual Exam</option>
+              <select className="glass-input" value={scheduleData?.examTerm || activeScheduleTerm || 'Half Yearly Exam'} onChange={e => setScheduleData(prev => prev ? {...prev, examTerm: e.target.value} : null)}>
+                {Array.from(new Set([...scheduleTermOptions, ...(scheduleData?.examTerm ? [scheduleData.examTerm] : [])])).map(term => (
+                  <option key={term} value={term}>{term}</option>
+                ))}
               </select>
             </div>
           </div>
@@ -496,9 +524,13 @@ const Examination: React.FC = () => {
   // --- PAPER CONFIG VIEW ---
   if (view === 'master_schedule_config') {
     return <MasterScheduleConfig 
-      examTerm={examType} 
-      allClasses={classes} 
+      examTerm={activeScheduleTerm || 'Half Yearly Exam'} 
+      allClasses={uniqueClasses} 
       onBack={() => setView('main')} 
+      onTermChange={(newTerm) => {
+        setIsCustomScheduleTerm(false);
+        setScheduleTerm(newTerm);
+      }}
       onPreview={(data) => {
         setScheduleData(data);
         setShowPrintView(true);
@@ -672,17 +704,59 @@ const Examination: React.FC = () => {
                   </button>
                 </div>
 
+                {/* Flexible Exam Term Selector for Schedules */}
+                <div style={{ maxWidth: '520px', margin: '0 auto 24px auto', textAlign: 'left', background: 'rgba(255,255,255,0.45)', padding: '16px', borderRadius: '14px', border: '1px solid var(--glass-border)' }}>
+                  <label style={{ display: 'block', marginBottom: '8px', color: 'var(--text-muted)', fontWeight: 600, fontSize: '0.9rem' }}>
+                    Select Exam Term (or enter custom name)
+                  </label>
+                  <select
+                    className="glass-input"
+                    style={{ width: '100%', margin: 0, fontWeight: 600 }}
+                    value={isCustomScheduleTerm ? '__CUSTOM__' : scheduleTerm}
+                    onChange={e => {
+                      if (e.target.value === '__CUSTOM__') {
+                        setIsCustomScheduleTerm(true);
+                        setCustomScheduleTerm('');
+                      } else {
+                        setIsCustomScheduleTerm(false);
+                        setScheduleTerm(e.target.value);
+                      }
+                    }}
+                  >
+                    {scheduleTermOptions.map(term => (
+                      <option key={term} value={term}>
+                        {term}{scheduleMode === 'combined' && savedMasterSchedules.some(s => s.examTerm === term) ? ' (Saved)' : ''}
+                      </option>
+                    ))}
+                    <option value="__CUSTOM__">+ Custom Exam Name...</option>
+                  </select>
+
+                  {isCustomScheduleTerm && (
+                    <input
+                      type="text"
+                      className="glass-input"
+                      style={{ width: '100%', marginTop: '10px', marginBottom: 0 }}
+                      placeholder="e.g. Monthly Test, 1st Terminal Exam, Pre-Board"
+                      value={customScheduleTerm}
+                      onChange={e => setCustomScheduleTerm(e.target.value)}
+                    />
+                  )}
+                </div>
+
                 {scheduleMode === 'class_wise' ? (
                   <>
-                    <p style={{ color: 'var(--text-muted)', marginBottom: '24px' }}>Create and print individual date sheets for {classFilter || 'selected class'}.</p>
+                    <p style={{ color: 'var(--text-muted)', marginBottom: '24px' }}>
+                      Create and print individual date sheets for {classFilter || 'selected class'} ({activeScheduleTerm || 'select exam term'}).
+                    </p>
                     <button className="btn-primary" disabled={!classFilter} onClick={async () => {
                       if (!classFilter) return;
+                      const targetTerm = activeScheduleTerm || 'Half Yearly Exam';
                       const existing = await getExamSchedulesByClass(classFilter);
-                      const termSched = existing.find(s => s.examTerm === examType);
+                      const termSched = existing.find(s => s.examTerm === targetTerm);
                       if(termSched) {
                         setScheduleData(termSched);
                       } else {
-                        setScheduleData({ classId: classFilter, examTerm: examType, schedule: activeSubjects.map(s => ({ subject: s, date: '', startTime: '09:00 AM', endTime: '12:00 PM' })) });
+                        setScheduleData({ classId: classFilter, examTerm: targetTerm, schedule: activeSubjects.map(s => ({ subject: s, date: '', startTime: '09:00 AM', endTime: '12:00 PM' })) });
                       }
                       setView('schedule_config');
                     }}>
@@ -691,12 +765,46 @@ const Examination: React.FC = () => {
                   </>
                 ) : (
                   <>
-                    <p style={{ color: 'var(--text-muted)', marginBottom: '24px' }}>Generate a Master Date Sheet containing all classes for {examType}.</p>
+                    <p style={{ color: 'var(--text-muted)', marginBottom: '20px' }}>
+                      Generate a Master Date Sheet containing all classes for <strong>{activeScheduleTerm || 'any exam term'}</strong>.
+                    </p>
                     <button className="btn-primary" onClick={() => {
+                      if (isCustomScheduleTerm && !customScheduleTerm.trim()) {
+                        alert('Please enter a custom exam name first, or pick one from the dropdown.');
+                        return;
+                      }
+                      if (isCustomScheduleTerm) {
+                        setScheduleTerm(customScheduleTerm.trim());
+                        setIsCustomScheduleTerm(false);
+                      }
                       setView('master_schedule_config');
                     }}>
                       <Printer size={20} style={{ marginRight: '8px' }} /> Configure Master Date Sheet
                     </button>
+
+                    {savedMasterSchedules.length > 0 && (
+                      <div style={{ marginTop: '24px', paddingTop: '18px', borderTop: '1px solid rgba(0,0,0,0.06)' }}>
+                        <div style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-muted)', marginBottom: '10px' }}>
+                          Saved Combined Date Sheets (click to open):
+                        </div>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', justifyContent: 'center' }}>
+                          {savedMasterSchedules.map(s => (
+                            <button
+                              key={s.examTerm}
+                              className="btn-secondary"
+                              style={{ padding: '6px 14px', borderRadius: '20px', fontSize: '0.85rem' }}
+                              onClick={() => {
+                                setIsCustomScheduleTerm(false);
+                                setScheduleTerm(s.examTerm);
+                                setView('master_schedule_config');
+                              }}
+                            >
+                              {s.examTerm}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </>
                 )}
               </div>

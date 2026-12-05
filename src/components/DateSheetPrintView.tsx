@@ -12,21 +12,59 @@ const DateSheetPrintView: React.FC<DateSheetProps> = ({ scheduleData, onClose })
   const [settings, setSettings] = useState<SchoolSettingsData | null>(null);
   const [allSchedules, setAllSchedules] = useState<ExamScheduleData[]>([]);
   const [loading, setLoading] = useState(true);
-  const [viewMode, setViewMode] = useState<'combined' | 'class'>(scheduleData.classId === 'MASTER' ? 'combined' : 'class');
+  const viewMode: 'combined' | 'class' = scheduleData.classId === 'MASTER' ? 'combined' : 'class';
 
-  const engRules = [
-    `${scheduleData.examTerm.toUpperCase()} EXAM will start soon.`,
-    "Exam timing 8:00 am to 11:00 am.",
-    "All guardians are required to clear all the dues till SEP 2026 before examination otherwise the school will not allow your ward to appear in exam.",
+  const parseLocalDate = (dateStr: string) => {
+    if (!dateStr) return NaN;
+    const parts = dateStr.split('-');
+    if (parts.length === 3 && parts[0].length === 4) {
+      return new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2])).getTime();
+    }
+    return new Date(dateStr).getTime();
+  };
+
+  const rawTermUpper = (scheduleData.examTerm || 'EXAM').trim().toUpperCase();
+  const termPhrase = /\b(EXAM|EXAMINATION|TEST)\b/i.test(rawTermUpper)
+    ? rawTermUpper
+    : `${rawTermUpper} EXAM`;
+
+  const formatTermHeading = (term: string, session?: string) => {
+    const clean = (term || 'EXAM').trim().toUpperCase();
+    const title = (clean.endsWith('EXAM') || clean.endsWith('EXAMINATION') || clean.endsWith('TEST'))
+      ? `${clean} DATE SHEET`
+      : `${clean} EXAM DATE SHEET`;
+    return `${title} (${session || '2026-27'})`;
+  };
+
+  const sessionStartYear = (settings?.activeSession || '2026-27').split('-')[0];
+  const resolvedFeeDueText =
+    scheduleData.feeDueText !== undefined
+      ? scheduleData.feeDueText.trim()
+      : (scheduleData.examTerm || '').toLowerCase().includes('half yearly')
+        ? `SEP ${sessionStartYear}`
+        : '';
+  const resolvedTiming = (scheduleData.examTiming || '').trim() || '8:00 am to 11:00 am';
+
+  const defaultEngRules = [
+    `${termPhrase} will start soon.`,
+    `Exam timing ${resolvedTiming}.`,
+    resolvedFeeDueText
+      ? `All guardians are required to clear all the dues till ${resolvedFeeDueText} before examination otherwise the school will not allow your ward to appear in exam.`
+      : `All guardians are required to clear all pending dues before examination otherwise the school will not allow your ward to appear in exam.`,
     "Teacher parents meeting will be held soon."
   ];
 
-  const hinRules = [
-    `विद्यालय में ${scheduleData.examTerm.toUpperCase()} EXAM जल्द शुरू हो रहे हैं।`,
-    "परीक्षा समय सुबह 8:00 से 11:00 तक।",
-    "सभी अभिभावकों से अनुरोध है कि अपना सितंबर माह 2026 तक का बकाया शुल्क परीक्षा से पूर्व विद्यालय में जमा कराये।",
+  const defaultHinRules = [
+    `विद्यालय में ${termPhrase} जल्द शुरू हो रहे हैं।`,
+    `परीक्षा समय: ${resolvedTiming}।`,
+    resolvedFeeDueText
+      ? `सभी अभिभावकों से अनुरोध है कि अपना ${resolvedFeeDueText} तक का बकाया शुल्क परीक्षा से पूर्व विद्यालय में जमा कराये।`
+      : `सभी अभिभावकों से अनुरोध है कि अपना सभी बकाया शुल्क परीक्षा से पूर्व विद्यालय में जमा कराये।`,
     "Exam Copies शिक्षक अभिभावक मीटिंग में दिखाई जाएंगी।"
   ];
+
+  const engRules = (scheduleData.engRules && scheduleData.engRules.length > 0) ? scheduleData.engRules : defaultEngRules;
+  const hinRules = (scheduleData.hinRules && scheduleData.hinRules.length > 0) ? scheduleData.hinRules : defaultHinRules;
 
   useEffect(() => {
     const fetchData = async () => {
@@ -54,13 +92,25 @@ const DateSheetPrintView: React.FC<DateSheetProps> = ({ scheduleData, onClose })
 
   let sortedDates: string[] = [];
   let sortedClasses: string[] = [];
+  let masterSortedRows: { date: string; subjects: Record<string, string> }[] = [];
   
   if (scheduleData.classId === 'MASTER') {
      if (scheduleData.schedule && scheduleData.schedule.length > 0) {
         try {
            const firstRow = JSON.parse(scheduleData.schedule[0].subject);
-           sortedClasses = firstRow.classes || [];
-           sortedDates = scheduleData.schedule.map(s => s.date).filter(Boolean).sort((a, b) => new Date(a).getTime() - new Date(b).getTime());
+           sortedClasses = Array.from(new Set((firstRow.classes || []) as string[]));
+           masterSortedRows = scheduleData.schedule
+             .filter(s => Boolean(s.date))
+             .sort((a, b) => parseLocalDate(a.date) - parseLocalDate(b.date))
+             .map(s => {
+               try {
+                 const parsed = JSON.parse(s.subject);
+                 return { date: s.date, subjects: parsed.subjects || {} };
+               } catch {
+                 return { date: s.date, subjects: {} };
+               }
+             });
+           sortedDates = masterSortedRows.map(r => r.date);
         } catch(e) {}
      }
   } else {
@@ -71,7 +121,7 @@ const DateSheetPrintView: React.FC<DateSheetProps> = ({ scheduleData, onClose })
       });
     });
     
-    sortedDates = Array.from(uniqueDatesSet).sort((a, b) => new Date(a).getTime() - new Date(b).getTime());
+    sortedDates = Array.from(uniqueDatesSet).sort((a, b) => parseLocalDate(a) - parseLocalDate(b));
     
     sortedClasses = [...new Set(allSchedules.map(s => s.classId))].sort((a, b) => {
       const numA = parseInt(a.replace(/[^0-9]/g, '')) || 999;
@@ -83,14 +133,15 @@ const DateSheetPrintView: React.FC<DateSheetProps> = ({ scheduleData, onClose })
 
   const getDayOfWeek = (dateString: string) => {
     const days = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
-    const d = new Date(dateString);
-    if (isNaN(d.getTime())) return '';
-    return days[d.getDay()];
+    const ts = parseLocalDate(dateString);
+    if (isNaN(ts)) return '';
+    return days[new Date(ts).getDay()];
   };
 
   const formatDate = (dateString: string) => {
-    const d = new Date(dateString);
-    if (isNaN(d.getTime())) return dateString;
+    const ts = parseLocalDate(dateString);
+    if (isNaN(ts)) return dateString;
+    const d = new Date(ts);
     return `${d.getDate().toString().padStart(2, '0')}/${(d.getMonth() + 1).toString().padStart(2, '0')}/${d.getFullYear()}`;
   };
 
@@ -99,21 +150,24 @@ const DateSheetPrintView: React.FC<DateSheetProps> = ({ scheduleData, onClose })
       'PLAY': 'PLAY',
       'NURSERY': 'NUR',
       'L.K.G.': 'LKG',
+      'LKG': 'LKG',
       'U.K.G.': 'UKG',
-      'FIRST (1st)': 'I',
-      'SECOND (2nd)': 'II',
-      'THIRD (3rd)': 'III',
-      'FOURTH (4th)': 'IV',
-      'FIFTH (5th)': 'V',
-      'SIXTH (6th)': 'VI',
-      'SEVENTH (7th)': 'VII',
-      'EIGHTH (8th)': 'VIII',
-      'NINTH (9th)': 'IX',
-      'TENTH (10th)': 'X',
-      'ELEVENTH (11th)': 'XI',
-      'TWELFTH (12th)': 'XII'
+      'UKG': 'UKG',
+      'FIRST (1ST)': 'I',
+      'SECOND (2ND)': 'II',
+      'THIRD (3RD)': 'III',
+      'FOURTH (4TH)': 'IV',
+      'FIFTH (5TH)': 'V',
+      'SIXTH (6TH)': 'VI',
+      'SEVENTH (7TH)': 'VII',
+      'EIGHTH (8TH)': 'VIII',
+      'NINTH (9TH)': 'IX',
+      'TENTH (10TH)': 'X',
+      'ELEVENTH (11TH)': 'XI',
+      'TWELFTH (12TH)': 'XII'
     };
-    return map[className] || className.split(' ')[0]; // Fallback to first word if custom
+    const key = (className || '').trim().toUpperCase();
+    return map[key] || className.split(' ')[0]; // Fallback to first word if custom
   };
 
   if (loading) {
@@ -125,7 +179,7 @@ const DateSheetPrintView: React.FC<DateSheetProps> = ({ scheduleData, onClose })
   }
 
   // Pre-sort scheduleData.schedule if needed
-  const classSortedSchedule = [...scheduleData.schedule].sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+  const classSortedSchedule = [...scheduleData.schedule].sort((a, b) => parseLocalDate(a.date) - parseLocalDate(b.date));
 
   return (
     <div className="print-wrapper" style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: '#e5e7eb', zIndex: 100000, overflowY: 'auto' }}>
@@ -208,14 +262,18 @@ const DateSheetPrintView: React.FC<DateSheetProps> = ({ scheduleData, onClose })
             <div className="ds-header">
               <div className="ds-header-left">
                 <h1>{settings?.schoolName || 'M.N. PUBLIC SCHOOL'}</h1>
-                <h2>{scheduleData.examTerm.toUpperCase().replace(' EXAM', '')} EXAM DATE SHEET ({settings?.activeSession || '2026-27'})</h2>
+                <h2 contentEditable suppressContentEditableWarning>
+                  {scheduleData.customHeading?.trim() || formatTermHeading(scheduleData.examTerm, settings?.activeSession)}
+                </h2>
               </div>
               
               <div className="ds-header-right" contentEditable suppressContentEditableWarning>
                 <div>Name: ..................................................................................</div>
                 <div>Father's name: Mr. .........................................................</div>
                 <div>Class: ..................................................................................</div>
-                <div style={{borderBottom: 'none'}}>Fee balance: .................................... till SEP {(settings?.activeSession || '2026-27').split('-')[0]}.</div>
+                <div style={{borderBottom: 'none'}}>
+                  Fee balance: .................................... {resolvedFeeDueText ? `till ${resolvedFeeDueText}.` : 'before exam.'}
+                </div>
               </div>
             </div>
 
@@ -232,35 +290,43 @@ const DateSheetPrintView: React.FC<DateSheetProps> = ({ scheduleData, onClose })
                 </tr>
               </thead>
               <tbody>
-                {sortedDates.map((date, idx) => (
-                  <tr key={idx}>
-                    <td style={{fontWeight: 'bold', fontSize: '14px', textAlign: 'center', padding: '2px 2px'}}>
-                      {formatDate(date)}<br/>
-                      {getDayOfWeek(date)}
-                    </td>
-                    {sortedClasses.map(classId => {
-                      let subjectName = '';
-                      if (scheduleData.classId === 'MASTER') {
-                         const row = scheduleData.schedule.find(s => s.date === date);
-                         if (row) {
-                           try {
-                             const parsed = JSON.parse(row.subject);
-                             subjectName = parsed.subjects[classId] || '';
-                           } catch(e) {}
-                         }
-                      } else {
-                         const classSched = allSchedules.find(s => s.classId === classId);
-                         const subjectItem = classSched?.schedule.find(item => item.date === date);
-                         subjectName = subjectItem?.subject || '';
-                      }
-                      return (
-                        <td key={classId} style={{ fontWeight: subjectName ? 'bold' : 'normal', textAlign: 'center', fontSize: '11px', padding: '1px 1px' }} contentEditable suppressContentEditableWarning>
-                          {subjectName ? subjectName.toUpperCase() : '-'}
-                        </td>
-                      );
-                    })}
-                  </tr>
-                ))}
+                {scheduleData.classId === 'MASTER' ? (
+                  masterSortedRows.map((row, idx) => (
+                    <tr key={idx}>
+                      <td style={{fontWeight: 'bold', fontSize: '14px', textAlign: 'center', padding: '2px 2px'}}>
+                        {formatDate(row.date)}<br/>
+                        {getDayOfWeek(row.date)}
+                      </td>
+                      {sortedClasses.map(classId => {
+                        const subjectName = row.subjects[classId] || '';
+                        return (
+                          <td key={classId} style={{ fontWeight: subjectName ? 'bold' : 'normal', textAlign: 'center', fontSize: '11px', padding: '1px 1px' }} contentEditable suppressContentEditableWarning>
+                            {subjectName ? subjectName.toUpperCase() : '-'}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))
+                ) : (
+                  sortedDates.map((date, idx) => (
+                    <tr key={idx}>
+                      <td style={{fontWeight: 'bold', fontSize: '14px', textAlign: 'center', padding: '2px 2px'}}>
+                        {formatDate(date)}<br/>
+                        {getDayOfWeek(date)}
+                      </td>
+                      {sortedClasses.map(classId => {
+                        const classSched = allSchedules.find(s => s.classId === classId);
+                        const subjectItem = classSched?.schedule.find(item => item.date === date);
+                        const subjectName = subjectItem?.subject || '';
+                        return (
+                          <td key={classId} style={{ fontWeight: subjectName ? 'bold' : 'normal', textAlign: 'center', fontSize: '11px', padding: '1px 1px' }} contentEditable suppressContentEditableWarning>
+                            {subjectName ? subjectName.toUpperCase() : '-'}
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </>
@@ -271,7 +337,7 @@ const DateSheetPrintView: React.FC<DateSheetProps> = ({ scheduleData, onClose })
               <h1>{settings?.schoolName || 'M.N. PUBLIC SCHOOL'}</h1>
               <p style={{margin: '0 0 10px 0', fontSize: '14px', fontWeight: 'bold'}}>{settings?.recognitionText}</p>
               <h2 style={{ fontSize: '20px', textTransform: 'uppercase', margin: '0', color: '#1e3a8a', textDecoration: 'underline' }} contentEditable suppressContentEditableWarning>
-                {scheduleData.examTerm.toUpperCase().replace(' EXAM', '')} EXAM DATE SHEET ({settings?.activeSession || '2026-27'})
+                {scheduleData.customHeading?.trim() || formatTermHeading(scheduleData.examTerm, settings?.activeSession)}
               </h2>
               <h3 style={{ fontSize: '18px', margin: '10px 0 0 0', color: '#333' }}>Class: {scheduleData.classId}</h3>
             </div>

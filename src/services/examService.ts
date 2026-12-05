@@ -1,4 +1,4 @@
-import { collection, addDoc, getDocs, query, where, updateDoc, doc } from 'firebase/firestore';
+import { collection, addDoc, getDocs, query, where, updateDoc, deleteDoc, doc } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 
 const EXAM_MARKS_COLLECTION = 'exam_marks';
@@ -96,6 +96,11 @@ export interface ExamScheduleData {
     startTime: string;
     endTime: string;
   }[];
+  customHeading?: string;
+  examTiming?: string;
+  feeDueText?: string;
+  engRules?: string[];
+  hinRules?: string[];
 }
 
 export type BlockType = 
@@ -278,17 +283,37 @@ export const saveExamSchedule = async (data: ExamScheduleData) => {
       where("examTerm", "==", data.examTerm)
     );
     const querySnapshot = await getDocs(q);
+
+    const payload: Record<string, any> = {
+      classId: data.classId,
+      examTerm: data.examTerm,
+      schedule: data.schedule,
+    };
+    if (data.customHeading !== undefined) payload.customHeading = data.customHeading;
+    if (data.examTiming !== undefined) payload.examTiming = data.examTiming;
+    if (data.feeDueText !== undefined) payload.feeDueText = data.feeDueText;
+    if (data.engRules !== undefined) payload.engRules = data.engRules;
+    if (data.hinRules !== undefined) payload.hinRules = data.hinRules;
     
     if (!querySnapshot.empty) {
       const docRef = doc(db, EXAM_SCHEDULE_COLLECTION, querySnapshot.docs[0].id);
-      await updateDoc(docRef, { schedule: data.schedule });
+      await updateDoc(docRef, payload);
       return querySnapshot.docs[0].id;
     } else {
-      const docRef = await addDoc(collection(db, EXAM_SCHEDULE_COLLECTION), data as any);
+      const docRef = await addDoc(collection(db, EXAM_SCHEDULE_COLLECTION), payload);
       return docRef.id;
     }
   } catch (error) {
     console.error("Error saving exam schedule: ", error);
+    throw error;
+  }
+};
+
+export const deleteExamSchedule = async (scheduleId: string) => {
+  try {
+    await deleteDoc(doc(db, EXAM_SCHEDULE_COLLECTION, scheduleId));
+  } catch (error) {
+    console.error("Error deleting exam schedule: ", error);
     throw error;
   }
 };
