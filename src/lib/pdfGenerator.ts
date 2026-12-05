@@ -9,7 +9,7 @@ export const generateNativePdfReceiptBase64 = async (
   const doc = new jsPDF('p', 'mm', 'a4');
   
   // Settings
-  const schoolName = settings?.name || 'M.N. PUBLIC SCHOOL';
+  const schoolName = settings?.schoolName || settings?.name || 'M.N. PUBLIC SCHOOL';
   const recognitionText = settings?.recognitionText || 'Recognition from UP Board (CBSE Pattern for English Medium)';
   const email = settings?.email || 'info@yourschool.com';
   const phone = settings?.phone || '8477025152';
@@ -23,7 +23,7 @@ export const generateNativePdfReceiptBase64 = async (
   doc.setLineWidth(1);
   doc.line(marginLeft, marginTop + 35, 210 - marginLeft, marginTop + 35);
 
-  const logoUrl = settings?.logo || "/images/logo_circular.png";
+  const logoUrl = settings?.logoUrl || settings?.logo || "/images/logo_circular.png";
   
   try {
     const img = new Image();

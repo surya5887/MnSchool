@@ -116,9 +116,9 @@ const TransferCertificatePrintView: React.FC<TCProps> = ({ student, className, o
             <div style={{ padding: '20px' }}>
                 {/* HEADER */}
                 <div className="rc-header-flex">
-                    <div className="rc-logo-box"><img src={settings?.logo || "/images/logo_circular.png"} alt="School Logo" /></div>
+                    <div className="rc-logo-box"><img src={settings?.logoUrl || (settings as any)?.logo || "/images/logo_circular.png"} alt="School Logo" /></div>
                     <div className="rc-header-text">
-                        <h1>{settings?.name || 'M.N. PUBLIC SCHOOL'}</h1>
+                        <h1>{settings?.schoolName || (settings as any)?.name || 'M.N. PUBLIC SCHOOL'}</h1>
                         <h3>{settings?.recognitionText || 'Recognition from UP Board (CBSE Pattern for English Medium)'}</h3>
                         <p>Email: {settings?.email || 'info@yourschool.com'} &nbsp;&nbsp;|&nbsp;&nbsp; Mobile No.: {settings?.phone || '1234567890'}</p>
                         <p>{settings?.address || 'Your School Address Here'}</p>

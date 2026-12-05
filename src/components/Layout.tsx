@@ -4,6 +4,7 @@ import { LayoutDashboard, Briefcase, Users, LogOut, Bell, GraduationCap, Setting
 import { LiveClock } from './LiveClock';
 import { motion, AnimatePresence } from 'framer-motion';
 import { getSchoolSettings } from '../services/settingsService';
+import { applySchoolBranding, DEFAULT_LOGO_URL } from '../lib/branding';
 import ProfileSidebar from './ProfileSidebar';
 import { runAutomatedBilling } from '../services/billingService';
 import { migrateMissingSessions } from '../services/migrationService';
@@ -94,7 +95,7 @@ const Layout: React.FC = () => {
                 // Send native push notification
                 new Notification(`${schoolSettings?.schoolName || 'School ERP'} Alert`, {
                   body: `${log.action} by ${log.user} (${log.role})`,
-                  icon: '/images/logo_circular.png' // assuming this exists based on the header code
+                  icon: schoolSettings?.logoUrl || DEFAULT_LOGO_URL
                 });
                 if (logTime > latestLogTime) latestLogTime = logTime;
               }
@@ -148,16 +149,7 @@ const Layout: React.FC = () => {
 
   useEffect(() => {
     if (schoolSettings) {
-      if (schoolSettings.logoUrl) {
-        const link = document.querySelector("link[rel~='icon']") as HTMLLinkElement;
-        if (link) link.href = schoolSettings.logoUrl;
-        
-        const appleLink = document.querySelector("link[rel~='apple-touch-icon']") as HTMLLinkElement;
-        if (appleLink) appleLink.href = schoolSettings.logoUrl;
-      }
-      if (schoolSettings.name) {
-        document.title = schoolSettings.name;
-      }
+      applySchoolBranding(schoolSettings);
     }
   }, [schoolSettings]);
 
@@ -267,7 +259,7 @@ const Layout: React.FC = () => {
         </button>
 
         <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "32px" }}>
-          <img src={schoolSettings?.logoUrl || "/images/logo_circular.png"} alt="School Logo" style={{ width: '40px', height: '40px', borderRadius: '50%', objectFit: 'cover', flexShrink: 0, boxShadow: '0 4px 10px rgba(0,0,0,0.1)' }} />
+          <img src={schoolSettings?.logoUrl || DEFAULT_LOGO_URL} alt="School Logo" style={{ width: '40px', height: '40px', borderRadius: '50%', objectFit: 'contain', flexShrink: 0, boxShadow: '0 4px 10px rgba(0,0,0,0.1)' }} />
           <div style={{ flex: 1, minWidth: 0 }}>
             <h2 style={{ fontSize: "0.95rem", margin: 0, whiteSpace: "normal", lineHeight: 1.2, wordBreak: 'break-word', color: 'var(--text-main)' }}>{schoolSettings?.schoolName || 'School ERP'}</h2>
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '4px' }}>

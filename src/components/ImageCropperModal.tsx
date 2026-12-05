@@ -23,31 +23,45 @@ async function getCroppedImg(
   pixelCrop: { x: number; y: number; width: number; height: number }
 ): Promise<string> {
   const image = await createImage(imageSrc);
-  const canvas = document.createElement('canvas');
-  const ctx = canvas.getContext('2d');
 
-  if (!ctx) {
-    throw new Error('No 2d context');
+  const renderCircularAtSize = (targetSize: number): string => {
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('No 2d context');
+
+    canvas.width = targetSize;
+    canvas.height = targetSize;
+
+    ctx.clearRect(0, 0, targetSize, targetSize);
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(targetSize / 2, targetSize / 2, targetSize / 2, 0, Math.PI * 2);
+    ctx.closePath();
+    ctx.clip();
+
+    ctx.drawImage(
+      image,
+      pixelCrop.x,
+      pixelCrop.y,
+      pixelCrop.width,
+      pixelCrop.height,
+      0,
+      0,
+      targetSize,
+      targetSize
+    );
+    ctx.restore();
+    return canvas.toDataURL('image/png');
+  };
+
+  // Prefer crisp 512x512 for PWA icons; step down only if Firestore doc size would get too large
+  for (const size of [512, 384, 256]) {
+    const dataUrl = renderCircularAtSize(size);
+    if (dataUrl.length <= 550000 || size === 256) {
+      return dataUrl;
+    }
   }
-
-  // Set standard resolution for logo
-  const TARGET_SIZE = 256;
-  canvas.width = TARGET_SIZE;
-  canvas.height = TARGET_SIZE;
-
-  ctx.drawImage(
-    image,
-    pixelCrop.x,
-    pixelCrop.y,
-    pixelCrop.width,
-    pixelCrop.height,
-    0,
-    0,
-    TARGET_SIZE,
-    TARGET_SIZE
-  );
-
-  return canvas.toDataURL('image/png');
+  return renderCircularAtSize(256);
 }
 
 const ImageCropperModal: React.FC<ImageCropperModalProps> = ({ imageSrc, onClose, onCropComplete }) => {

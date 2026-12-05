@@ -258,7 +258,7 @@ const StudentProfile: React.FC = () => {
       // Generate PDF
       const base64Pdf = await generatePdfBase64(txn);
 
-      const schoolName = settings?.name?.replace(/[^a-zA-Z0-9]/g, '_') || 'School';
+      const schoolName = (settings?.schoolName || (settings as any)?.name || 'School').replace(/[^a-zA-Z0-9]/g, '_');
       const studentName = `${student.firstName}_${student.lastName}`.replace(/[^a-zA-Z0-9]/g, '_');
       const receiptNo = txn.receiptNo || txn.id?.substring(0, 8);
       const properPdfName = `${schoolName}_FeeReceipt_${studentName}_${receiptNo}.pdf`;
@@ -300,7 +300,7 @@ const StudentProfile: React.FC = () => {
       const settings = await getSchoolSettings();
       const base64 = await generateNativePdfReceiptBase64(student, txn, studentClass?.className || student.classId || 'Unknown', settings);
 
-      const schoolName = settings?.name?.replace(/[^a-zA-Z0-9]/g, '_') || 'School';
+      const schoolName = (settings?.schoolName || (settings as any)?.name || 'School').replace(/[^a-zA-Z0-9]/g, '_');
       const studentName = `${student.firstName}_${student.lastName}`.replace(/[^a-zA-Z0-9]/g, '_');
       const receiptNo = txn.receiptNo || txn.id?.substring(0, 8);
       const properPdfName = `${schoolName}_FeeReceipt_${studentName}_${receiptNo}.pdf`;

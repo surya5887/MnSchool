@@ -6,6 +6,8 @@ import { db } from '../lib/firebase';
 import bcrypt from 'bcryptjs';
 import { createDefaultAdminIfNeeded, setupInitialProfiles } from '../services/adminService';
 import { autoLog } from '../services/auditService';
+import { getSchoolSettings, type SchoolSettingsData } from '../services/settingsService';
+import { applySchoolBranding, DEFAULT_LOGO_URL } from '../lib/branding';
 
 const Login: React.FC = () => {
   const navigate = useNavigate();
@@ -15,10 +17,17 @@ const Login: React.FC = () => {
   const [isLoading, setIsLoading] = useState(false);
   const [rememberMe, setRememberMe] = useState(false);
   const [selectedRole, setSelectedRole] = useState<'Admin' | 'Teacher' | 'Student'>('Admin');
+  const [schoolSettings, setSchoolSettings] = useState<SchoolSettingsData | null>(null);
 
   useEffect(() => {
     // Ensure default admin exists
     createDefaultAdminIfNeeded().then(() => setupInitialProfiles());
+    getSchoolSettings().then((s) => {
+      if (s) {
+        setSchoolSettings(s);
+        applySchoolBranding(s);
+      }
+    }).catch(() => {});
   }, []);
 
   const handleLogin = async (e: React.FormEvent) => {
@@ -290,7 +299,7 @@ const Login: React.FC = () => {
               animate={{ scale: 1 }}
               transition={{ delay: 0.3, type: "spring", stiffness: 200, damping: 15 }}
             >
-              <img src="/images/logo_circular.png" alt="School Logo" className="floating-logo" />
+              <img src={schoolSettings?.logoUrl || DEFAULT_LOGO_URL} alt="School Logo" className="floating-logo" />
             </motion.div>
             
             <motion.h1 
@@ -299,7 +308,7 @@ const Login: React.FC = () => {
               transition={{ delay: 0.4 }}
               style={{ fontSize: '24px', fontWeight: 800, marginBottom: '4px', letterSpacing: '-0.5px', textShadow: '0 2px 12px rgba(0,0,0,0.4)' }}
             >
-              MN Public School
+              {schoolSettings?.schoolName || 'MN Public School'}
             </motion.h1>
             <motion.p 
               initial={{ opacity: 0 }}

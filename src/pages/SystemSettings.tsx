@@ -8,6 +8,8 @@ import { Shield, PenTool, Check } from 'lucide-react';
 import { logAction } from '../services/auditService';
 import { getStaff, type StaffData } from '../services/staffService';
 import { getSchoolSettings, saveSchoolSettings, type SchoolSettingsData } from '../services/settingsService';
+import { applySchoolBranding, DEFAULT_LOGO_URL } from '../lib/branding';
+import toast from 'react-hot-toast';
 
 const SystemSettings: React.FC = () => {
   const [activeTab, setActiveTab] = useState('core');
@@ -31,19 +33,51 @@ const SystemSettings: React.FC = () => {
   const [saveProgress, setSaveProgress] = useState(0);
 
   const onCropComplete = async (croppedBase64: string) => {
-    const updatedSettings = { ...settings!, logoUrl: croppedBase64 };
+    const baseSettings: SchoolSettingsData = settings || {
+      schoolName: 'MN Public School',
+      shortName: 'MN Public School',
+      email: '',
+      phone: '',
+      address: '',
+    };
+    const updatedSettings = { ...baseSettings, logoUrl: croppedBase64 };
     setSettings(updatedSettings);
     setCropImageSrc(null);
     setIsSaving(true);
-    // Fake upload progress for UX
-    for (let i = 0; i <= 100; i += 15) {
-      setSaveProgress(i);
-      await new Promise(r => setTimeout(r, 50));
+    try {
+      for (let i = 0; i <= 100; i += 15) {
+        setSaveProgress(i);
+        await new Promise(r => setTimeout(r, 40));
+      }
+      await saveSchoolSettings(updatedSettings);
+      applySchoolBranding(updatedSettings);
+      window.dispatchEvent(new Event('settingsUpdated'));
+      toast.success('School logo updated! (If app was installed earlier, reinstall it to refresh Desktop/Taskbar icon)');
+    } catch (err) {
+      console.error('Error saving cropped logo:', err);
+      toast.error('Failed to save logo. Try a smaller/cleaner image.');
+    } finally {
+      setSaveProgress(0);
+      setIsSaving(false);
     }
-    await saveSchoolSettings(updatedSettings);
-    window.dispatchEvent(new Event('settingsUpdated'));
-    setSaveProgress(0);
-    setIsSaving(false);
+  };
+
+  const handleResetLogo = async () => {
+    if (!settings) return;
+    setIsSaving(true);
+    try {
+      const updatedSettings = { ...settings, logoUrl: '' };
+      setSettings(updatedSettings);
+      await saveSchoolSettings(updatedSettings);
+      applySchoolBranding(updatedSettings);
+      window.dispatchEvent(new Event('settingsUpdated'));
+      toast.success('Reset to default school logo!');
+    } catch (err) {
+      console.error('Error resetting logo:', err);
+      toast.error('Failed to reset logo.');
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const [admins, setAdmins] = useState<any[]>([]);
@@ -151,13 +185,21 @@ const SystemSettings: React.FC = () => {
                       <div style={{ gridColumn: '1 / -1', display: 'flex', alignItems: 'center', gap: '20px', marginBottom: '20px' }}>
                           <div>
                              <div style={{ width: '100px', height: '100px', borderRadius: '50%', padding: '4px', background: 'var(--glass-bg)', border: '1px solid var(--glass-border)', boxShadow: '0 8px 16px rgba(0,0,0,0.08)' }}>
-                               <img src={settings?.logoUrl || '/images/logo_circular.png'} alt="School Logo" style={{ width: '100%', height: '100%', borderRadius: '50%', objectFit: 'contain' }} />
+                               <img src={settings?.logoUrl || DEFAULT_LOGO_URL} alt="School Logo" style={{ width: '100%', height: '100%', borderRadius: '50%', objectFit: 'contain' }} />
                              </div>
                           </div>
                           <div>
                              <h3 style={{ margin: '0 0 8px 0', fontSize: '1.05rem', color: 'var(--text-main)' }}>School Logo</h3>
-                             <p style={{ margin: '0 0 12px 0', fontSize: '0.85rem', color: 'var(--text-muted)' }}>This logo will appear on all certificates and report cards.</p>
-                             <button onClick={() => fileInputRef.current?.click()} className="btn-secondary" style={{ padding: '8px 16px', borderRadius: '10px' }}>Change Logo</button>
+                             <p style={{ margin: '0 0 12px 0', fontSize: '0.85rem', color: 'var(--text-muted)' }}>This logo appears on certificates, report cards, login screen, favicon & installed app.</p>
+                             <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
+                               <button onClick={() => fileInputRef.current?.click()} className="btn-secondary" style={{ padding: '8px 16px', borderRadius: '10px' }}>Change Logo</button>
+                               {settings?.logoUrl && (
+                                 <button onClick={handleResetLogo} disabled={isSaving} className="btn-secondary" style={{ padding: '8px 14px', borderRadius: '10px', color: 'var(--danger)' }}>Reset Default</button>
+                               )}
+                             </div>
+                             <p style={{ margin: '8px 0 0 0', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                               Tip: Agar Windows/Phone par app pehle se install hai, toh naya desktop/home icon turant update karne ke liye app uninstall karke dubara Install karein.
+                             </p>
                              <input type="file" ref={fileInputRef} onChange={onFileChange} accept="image/*" style={{ display: 'none' }} />
                           </div>
                       </div>
@@ -255,6 +297,7 @@ const SystemSettings: React.FC = () => {
                             await new Promise(r => setTimeout(r, 40));
                           }
                           await saveSchoolSettings(settings);
+                          applySchoolBranding(settings);
                           window.dispatchEvent(new Event('settingsUpdated'));
                           await handleSave('Core');
                           setSaveProgress(0);

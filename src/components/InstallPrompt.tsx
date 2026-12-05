@@ -1,12 +1,23 @@
 import React, { useEffect, useState } from 'react';
 import { Download, X } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { getSchoolSettings, type SchoolSettingsData } from '../services/settingsService';
+import { DEFAULT_LOGO_URL } from '../lib/branding';
 
 const InstallPrompt: React.FC = () => {
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
   const [showPrompt, setShowPrompt] = useState(false);
+  const [schoolSettings, setSchoolSettings] = useState<SchoolSettingsData | null>(null);
 
   useEffect(() => {
+    const loadSettings = () => {
+      getSchoolSettings().then((s) => {
+        if (s) setSchoolSettings(s);
+      }).catch(() => {});
+    };
+    loadSettings();
+    window.addEventListener('settingsUpdated', loadSettings);
+
     const handler = (e: Event) => {
       e.preventDefault();
       setDeferredPrompt(e);
@@ -19,7 +30,10 @@ const InstallPrompt: React.FC = () => {
     };
     
     window.addEventListener('beforeinstallprompt', handler);
-    return () => window.removeEventListener('beforeinstallprompt', handler);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', handler);
+      window.removeEventListener('settingsUpdated', loadSettings);
+    };
   }, []);
 
   const handleInstall = async () => {
@@ -64,9 +78,11 @@ const InstallPrompt: React.FC = () => {
             maxWidth: '400px'
           }}
         >
-          <img src="/images/logo_circular.png" alt="Logo" style={{ width: '40px', height: '40px', borderRadius: '50%' }} />
+          <img src={schoolSettings?.logoUrl || DEFAULT_LOGO_URL} alt="Logo" style={{ width: '40px', height: '40px', borderRadius: '50%', objectFit: 'contain' }} />
           <div style={{ flex: 1 }}>
-            <h4 style={{ margin: '0 0 2px 0', fontSize: '0.95rem', color: 'var(--text-main)', fontWeight: 600 }}>Install App</h4>
+            <h4 style={{ margin: '0 0 2px 0', fontSize: '0.95rem', color: 'var(--text-main)', fontWeight: 600 }}>
+              {schoolSettings?.schoolName ? `Install ${schoolSettings.schoolName}` : 'Install App'}
+            </h4>
             <p style={{ margin: 0, fontSize: '0.8rem', color: 'var(--text-muted)' }}>Get the app for a faster experience.</p>
           </div>
           <button onClick={handleInstall} className="btn-primary" style={{ padding: '6px 14px', fontSize: '0.85rem' }}>
