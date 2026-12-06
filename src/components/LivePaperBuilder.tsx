@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { Plus, Settings, X, Trash2, Image as ImageIcon, LayoutTemplate, Grid, Shapes, Square, Lightbulb, Search, Sparkles } from 'lucide-react';
 import type { QuestionPaperData } from '../services/examService';
 import QuestionPaperPrintView from './QuestionPaperPrintView';
@@ -820,8 +821,8 @@ const LivePaperBuilder: React.FC<Props> = ({ paperData, setPaperData }) => {
             return catOk && textOk;
           });
 
-          return (
-            <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(15, 23, 42, 0.6)', zIndex: 99999, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px' }}>
+          return createPortal(
+            <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(15, 23, 42, 0.65)', zIndex: 99999, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px' }}>
               <div style={{ background: 'white', borderRadius: '16px', width: '94vw', maxWidth: '1260px', height: '90vh', display: 'flex', flexDirection: 'column', overflow: 'hidden', boxShadow: '0 25px 50px rgba(0,0,0,0.3)' }}>
                 <div style={{ padding: '18px 24px', borderBottom: '1px solid #e5e7eb', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '16px', flexWrap: 'wrap' }}>
                   <div>
@@ -965,7 +966,8 @@ const LivePaperBuilder: React.FC<Props> = ({ paperData, setPaperData }) => {
                   </div>
                 </div>
               </div>
-            </div>
+            </div>,
+            document.body
           );
         })()}
 

@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { KidsActivityBlock, KidsActivityItem, KidsActivitySubItem } from '../../services/examService';
 import { ARTWORK_LIBRARY, ArtworkIcon, DOT_PUZZLES } from '../../services/KidsArtwork';
 import { KIDS_TEMPLATES, createBlockFromTemplate } from '../../services/KidsTemplates';
@@ -1622,8 +1623,8 @@ export const KidsActivityEditor: React.FC<KidsActivityEditorProps> = ({ block, o
     return catOk && searchOk;
   });
 
-  return (
-    <div style={{ position: 'fixed', inset: 0, background: 'rgba(15, 23, 42, 0.65)', zIndex: 100000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px' }}>
+  return createPortal(
+    <div style={{ position: 'fixed', inset: 0, background: 'rgba(15, 23, 42, 0.68)', zIndex: 100000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px' }}>
       <div
         style={{
           background: '#ffffff',
@@ -1828,9 +1829,9 @@ export const KidsActivityEditor: React.FC<KidsActivityEditorProps> = ({ block, o
                 fontFamily: "'Times New Roman', serif",
               }}
             >
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', fontWeight: 'bold', borderBottom: '1px dashed #cbd5e1', paddingBottom: '6px', marginBottom: '12px' }}>
-                <span>Q. Sample Question Layout</span>
-                <span>[{data.marks ?? 4}]</span>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: '#64748b', borderBottom: '1px dashed #cbd5e1', paddingBottom: '6px', marginBottom: '12px' }}>
+                <span>Printable Question Layout</span>
+                <span>A4 Paper Preview</span>
               </div>
               <KidsActivityRenderer block={data} />
             </div>
@@ -1959,7 +1960,8 @@ export const KidsActivityEditor: React.FC<KidsActivityEditorProps> = ({ block, o
           </div>
         </div>
       )}
-    </div>
+    </div>,
+    document.body
   );
 };
 

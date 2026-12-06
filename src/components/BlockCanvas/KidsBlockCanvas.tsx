@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { PaperBlock, KidsActivityBlock } from '../../services/examService';
 import { Plus, Trash, Edit, MoveUp, MoveDown, Grid, LayoutTemplate } from 'lucide-react';
 import KidsActivityEditor from './KidsActivityEditor';
@@ -72,7 +73,7 @@ const KidsBlockCanvas: React.FC<Props> = ({ blocks, onChange }) => {
         )}
       </div>
 
-      {showAppStore && (
+      {showAppStore && createPortal(
         <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(0,0,0,0.5)', zIndex: 99999, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
           <div style={{ background: 'white', borderRadius: '16px', width: '90vw', maxWidth: '1200px', height: '90vh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
             <div style={{ padding: '24px', borderBottom: '1px solid #e5e7eb', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -135,7 +136,8 @@ const KidsBlockCanvas: React.FC<Props> = ({ blocks, onChange }) => {
               </div>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {editingBlock && (
