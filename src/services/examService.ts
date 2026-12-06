@@ -166,7 +166,49 @@ export interface ImageGroupBlock extends BaseBlock {
 // Forward declare PaperBlock for recursive use
 
 export type KidsCategory = 'TRACING' | 'VISUAL_DISCRIMINATION' | 'PHONICS' | 'NUMERACY' | 'PATTERNS' | 'EVS';
-export type KidsLayoutType = 'grid' | 'match_columns' | 'tracing' | 'sequence';
+export type KidsLayoutType =
+  | 'grid'
+  | 'match_columns'
+  | 'tracing'
+  | 'sequence'
+  | 'tracing_paths'
+  | 'letter_tracing'
+  | 'shape_tracing'
+  | 'maze'
+  | 'connect_dots'
+  | 'symmetry_grid'
+  | 'row_choices'
+  | 'spot_diff'
+  | 'i_spy'
+  | 'pair_compare'
+  | 'cvc_words'
+  | 'word_search'
+  | 'sight_words'
+  | 'unscramble'
+  | 'count_write'
+  | 'count_mcq'
+  | 'draw_quantity'
+  | 'ten_frame'
+  | 'before_after'
+  | 'quantity_compare'
+  | 'visual_addition'
+  | 'cross_subtraction'
+  | 'ordinal_rows'
+  | 'sorting_bins'
+  | 'direction_rows'
+  | 'prepositions'
+  | 'living_nonliving';
+
+export interface KidsActivitySubItem {
+  id?: string;
+  svgKey?: string;
+  imageUrl?: string;
+  text?: string;
+  color?: string;
+  rotation?: number;
+  scale?: number;
+  isBlank?: boolean;
+}
 
 export interface KidsActivityItem {
   id: string;
@@ -175,11 +217,35 @@ export interface KidsActivityItem {
   isTarget?: boolean;
   matchId?: string;
   traceStrokes?: string;
+  svgKey?: string;
+  rightSvgKey?: string;
+  rightText?: string;
+  rightImageUrl?: string;
+  color?: string;
+  rotation?: number;
+  scale?: number;
+  patternType?: 'wave' | 'zigzag' | 'loops' | 'bumps' | 'steps' | 'curve' | 'straight';
+  endSvgKey?: string;
+  endImageUrl?: string;
+  endText?: string;
+  count?: number;
+  secondCount?: number;
+  crossCount?: number;
+  target?: string;
+  choices?: string[];
+  subItems?: KidsActivitySubItem[];
+  preposition?: 'on' | 'under' | 'in' | 'outside' | 'over' | 'beside';
+  tallyValue?: number;
+  isBlank?: boolean;
+  hint?: string;
+  mode?: 'before' | 'after' | 'between';
+  ordinalIndex?: number;
 }
 
 export interface KidsActivityBlock {
   id: string;
   type: 'kids_activity';
+  templateId?: string;
   category: KidsCategory;
   subType: string;
   instruction: string;
@@ -190,6 +256,22 @@ export interface KidsActivityBlock {
     columns?: number;
     showCheckboxes?: boolean;
     imageSize?: 'small' | 'medium' | 'large';
+    inkSaver?: boolean;
+    showLabels?: boolean;
+    showRuledLines?: boolean;
+    showArrows?: boolean;
+    showShadow?: boolean;
+    difficulty?: 'easy' | 'medium' | 'hard';
+    mazeSeed?: number;
+    puzzleId?: string;
+    gridSize?: number;
+    words?: string[];
+    bins?: string[];
+    diffCount?: number;
+    sceneId?: string;
+    patternStyle?: 'boxes' | 'circles' | 'ladder';
+    sortMode?: 'bins' | 'boxes';
+    sequenceRowCount?: number;
   };
 }
 
@@ -329,26 +411,41 @@ export const getExamSchedulesByClass = async (classId: string) => {
   }
 };
 
+const sanitizeForFirestore = (val: any): any => {
+  if (val === undefined) return undefined;
+  if (val === null || typeof val !== 'object') return val;
+  if (Array.isArray(val)) {
+    return val.map(sanitizeForFirestore).filter(v => v !== undefined);
+  }
+  const clean: Record<string, any> = {};
+  Object.keys(val).forEach(k => {
+    const v = sanitizeForFirestore(val[k]);
+    if (v !== undefined) clean[k] = v;
+  });
+  return clean;
+};
+
 export const saveQuestionPaper = async (data: QuestionPaperData) => {
   try {
+    const cleanData = sanitizeForFirestore(data);
     const q = query(
       collection(db, QUESTION_PAPER_COLLECTION),
-      where("classId", "==", data.classId),
-      where("sectionId", "==", data.sectionId || ''),
-      where("subject", "==", data.subject),
-      where("examTerm", "==", data.examTerm)
+      where("classId", "==", cleanData.classId),
+      where("sectionId", "==", cleanData.sectionId || ''),
+      where("subject", "==", cleanData.subject),
+      where("examTerm", "==", cleanData.examTerm)
     );
     const querySnapshot = await getDocs(q);
     
     if (!querySnapshot.empty) {
       const docRef = doc(db, QUESTION_PAPER_COLLECTION, querySnapshot.docs[0].id);
       // Update existing paper
-      const updateData = { ...data };
+      const updateData = { ...cleanData };
       delete updateData.id;
       await updateDoc(docRef, updateData as any);
       return querySnapshot.docs[0].id;
     } else {
-      const docRef = await addDoc(collection(db, QUESTION_PAPER_COLLECTION), data as any);
+      const docRef = await addDoc(collection(db, QUESTION_PAPER_COLLECTION), cleanData as any);
       return docRef.id;
     }
   } catch (error) {

@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import type { PaperBlock, KidsActivityBlock } from '../../services/examService';
 import { Plus, Trash, Edit, MoveUp, MoveDown, Grid, LayoutTemplate } from 'lucide-react';
 import KidsActivityEditor from './KidsActivityEditor';
-import { KIDS_TEMPLATES } from '../../services/KidsTemplates';
+import { KIDS_TEMPLATES, createBlockFromTemplate } from '../../services/KidsTemplates';
 
 interface Props {
   blocks: PaperBlock[];
@@ -18,16 +18,7 @@ const KidsBlockCanvas: React.FC<Props> = ({ blocks, onChange }) => {
 
   const handleCreateNew = (templateId: string) => {
     const template = KIDS_TEMPLATES.find(t => t.id === templateId)!;
-    const newBlock: KidsActivityBlock = {
-      id: Math.random().toString(36).substr(2, 9),
-      type: 'kids_activity',
-      category: 'VISUAL_DISCRIMINATION', // fallback, not really used in rendering anymore
-      subType: template.title,
-      instruction: template.description,
-      layoutType: template.layoutEngine as any,
-      items: [],
-      config: { columns: 4 }
-    };
+    const newBlock: KidsActivityBlock = createBlockFromTemplate(template, 0);
     setEditingBlock(newBlock);
     setShowAppStore(false);
   };
@@ -82,7 +73,7 @@ const KidsBlockCanvas: React.FC<Props> = ({ blocks, onChange }) => {
       </div>
 
       {showAppStore && (
-        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(0,0,0,0.5)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(0,0,0,0.5)', zIndex: 99999, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
           <div style={{ background: 'white', borderRadius: '16px', width: '90vw', maxWidth: '1200px', height: '90vh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
             <div style={{ padding: '24px', borderBottom: '1px solid #e5e7eb', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <h2 style={{ margin: 0, fontSize: '24px', display: 'flex', alignItems: 'center', gap: '12px' }}><LayoutTemplate size={28} /> Activity App Store</h2>

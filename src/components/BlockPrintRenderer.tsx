@@ -1,9 +1,6 @@
 import React from 'react';
 import type { PaperBlock } from '../services/examService';
-import KidsGridRenderer from './BlockCanvas/KidsGridRenderer';
-import KidsMatchRenderer from './BlockCanvas/KidsMatchRenderer';
-import KidsTracingRenderer from './BlockCanvas/KidsTracingRenderer';
-import KidsSequenceRenderer from './BlockCanvas/KidsSequenceRenderer';
+import KidsActivityRenderer from './BlockCanvas/KidsActivityRenderer';
 
 interface Props {
   blocks: PaperBlock[];
@@ -30,11 +27,7 @@ const BlockPrintRenderer: React.FC<Props> = ({ blocks }) => {
         switch (block.type) {
           case 'kids_activity': {
             const kBlock = block as any;
-            if (kBlock.layoutType === 'grid') return <KidsGridRenderer key={kBlock.id} block={kBlock} />;
-            if (kBlock.layoutType === 'match_columns') return <KidsMatchRenderer key={kBlock.id} block={kBlock} />;
-            if (kBlock.layoutType === 'tracing') return <KidsTracingRenderer key={kBlock.id} block={kBlock} />;
-            if (kBlock.layoutType === 'sequence') return <KidsSequenceRenderer key={kBlock.id} block={kBlock} />;
-            return null;
+            return <KidsActivityRenderer key={kBlock.id} block={kBlock} />;
           }
 
           case 'header':

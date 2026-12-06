@@ -1,5 +1,5 @@
 import React from 'react';
-import type { PaperBlock } from '../../services/examService';
+import type { PaperBlock, KidsActivityBlock } from '../../services/examService';
 import TextBlockEditor from './TextBlockEditor';
 import MCQBlockEditor from './MCQBlockEditor';
 import TableBlockEditor from './TableBlockEditor';
@@ -8,15 +8,17 @@ import WordBankBlockEditor from './WordBankBlockEditor';
 import HeaderBlockEditor from './HeaderBlockEditor';
 import MatchBlockEditor from './MatchBlockEditor';
 import SplitColumnBlockEditor from './SplitColumnBlockEditor';
-import { Trash2, GripVertical, ChevronUp, ChevronDown } from 'lucide-react';
+import KidsActivityRenderer from './KidsActivityRenderer';
+import { Trash2, GripVertical, ChevronUp, ChevronDown, Sparkles } from 'lucide-react';
 
 interface BlockCanvasProps {
   blocks: PaperBlock[];
   onChange: (blocks: PaperBlock[]) => void;
   hideToolbar?: boolean;
+  onEditKidsBlock?: (block: KidsActivityBlock) => void;
 }
 
-const BlockCanvas: React.FC<BlockCanvasProps> = ({ blocks, onChange, hideToolbar = false }) => {
+const BlockCanvas: React.FC<BlockCanvasProps> = ({ blocks, onChange, hideToolbar = false, onEditKidsBlock }) => {
   const addBlock = (type: PaperBlock['type']) => {
     const newBlock: any = {
       id: Math.random().toString(36).substring(7),
@@ -137,6 +139,45 @@ const BlockCanvas: React.FC<BlockCanvasProps> = ({ blocks, onChange, hideToolbar
             {block.type === 'split_column' && <SplitColumnBlockEditor block={block as any} onChange={(b) => updateBlock(block.id, b)} />}
             {block.type === 'header' && <HeaderBlockEditor block={block as any} onChange={(b) => updateBlock(block.id, b)} />}
             {block.type === 'word_bank' && <WordBankBlockEditor block={block as any} onChange={(b) => updateBlock(block.id, b)} />}
+            {block.type === 'kids_activity' && (() => {
+              const kBlock = block as KidsActivityBlock;
+              return (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap', background: '#f5f3ff', padding: '10px 14px', borderRadius: '8px', border: '1px solid #ddd6fe' }}>
+                    <div>
+                      <div style={{ fontWeight: 700, fontSize: '14px', color: '#4c1d95' }}>{kBlock.subType || 'App Store Activity'}</div>
+                      <div style={{ fontSize: '12px', color: '#6d28d9' }}>
+                        {kBlock.items?.length || 0} item(s) • Marks: {kBlock.marks ?? 4}
+                      </div>
+                    </div>
+                    {onEditKidsBlock && (
+                      <button
+                        type="button"
+                        onClick={() => onEditKidsBlock(kBlock)}
+                        style={{
+                          padding: '8px 14px',
+                          borderRadius: '8px',
+                          border: 'none',
+                          background: 'linear-gradient(135deg, #6366f1 0%, #7c3aed 100%)',
+                          color: '#fff',
+                          fontWeight: 700,
+                          fontSize: '13px',
+                          cursor: 'pointer',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '6px',
+                        }}
+                      >
+                        <Sparkles size={15} /> Customize Question &amp; Presets
+                      </button>
+                    )}
+                  </div>
+                  <div style={{ background: '#fff', border: '1px dashed #cbd5e1', borderRadius: '8px', padding: '12px' }}>
+                    <KidsActivityRenderer block={kBlock} />
+                  </div>
+                </div>
+              );
+            })()}
             {['marks_box'].includes(block.type) && (
               <div style={{ padding: '16px', textAlign: 'center', color: 'var(--text-muted)' }}>
                 {block.type} editor coming soon...

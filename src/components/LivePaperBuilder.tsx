@@ -1,10 +1,11 @@
 import React, { useState, useEffect } from 'react';
-import { Plus, Settings, X, Trash2, Image as ImageIcon, LayoutTemplate, Grid, Shapes, Square, Lightbulb } from 'lucide-react';
+import { Plus, Settings, X, Trash2, Image as ImageIcon, LayoutTemplate, Grid, Shapes, Square, Lightbulb, Search, Sparkles } from 'lucide-react';
 import type { QuestionPaperData } from '../services/examService';
 import QuestionPaperPrintView from './QuestionPaperPrintView';
 import RichTextEditor from './RichTextEditor';
 import BlockCanvas from './BlockCanvas/BlockCanvas';
-import { KIDS_TEMPLATES } from '../services/KidsTemplates';
+import { KIDS_TEMPLATES, createBlockFromTemplate } from '../services/KidsTemplates';
+import type { KidsTemplateConfig } from '../services/KidsTemplates';
 import KidsActivityEditor from './BlockCanvas/KidsActivityEditor';
 
 export const FONT_OPTIONS = [
@@ -75,6 +76,7 @@ const LivePaperBuilder: React.FC<Props> = ({ paperData, setPaperData }) => {
   const [showAppStore, setShowAppStore] = useState(false);
   const [editingKidsBlock, setEditingKidsBlock] = useState<{sIdx: number, qIdx: number, block: any} | null>(null);
   const [activeCategoryFilter, setActiveCategoryFilter] = useState<string>('All');
+  const [appStoreSearch, setAppStoreSearch] = useState<string>('');
 
   // Quick add helpers
   useEffect(() => {
@@ -698,7 +700,12 @@ const LivePaperBuilder: React.FC<Props> = ({ paperData, setPaperData }) => {
                     {q.blocks && q.blocks.length > 0 && (
                       <div style={{ borderTop: '1px solid #e2e8f0', paddingTop: '24px' }}>
                         <label className="input-label">Attached Blocks Properties</label>
-                        <BlockCanvas hideToolbar={true} blocks={q.blocks} onChange={(newBlocks) => updateQuestion(selectedItem.sIdx, selectedItem.qIdx!, { blocks: newBlocks as any })} />
+                        <BlockCanvas
+                          hideToolbar={true}
+                          blocks={q.blocks}
+                          onChange={(newBlocks) => updateQuestion(selectedItem.sIdx!, selectedItem.qIdx!, { blocks: newBlocks as any })}
+                          onEditKidsBlock={(block) => setEditingKidsBlock({ sIdx: selectedItem.sIdx!, qIdx: selectedItem.qIdx!, block })}
+                        />
                       </div>
                     )}
 
@@ -768,98 +775,211 @@ const LivePaperBuilder: React.FC<Props> = ({ paperData, setPaperData }) => {
           </div>
         )}
       
-        {showAppStore && (
-          <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(0,0,0,0.5)', zIndex: 99999, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-            <div style={{ background: 'white', borderRadius: '16px', width: '90vw', maxWidth: '1200px', height: '90vh', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-              <div style={{ padding: '24px', borderBottom: '1px solid #e5e7eb', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <h2 style={{ margin: 0, fontSize: '24px', display: 'flex', alignItems: 'center', gap: '12px' }}><LayoutTemplate size={28} /> Activity App Store</h2>
-                <button className="btn-secondary" onClick={() => setShowAppStore(false)}>Close</button>
-              </div>
-              
-              <div style={{ display: 'flex', borderBottom: '1px solid #e5e7eb', background: '#f9fafb', padding: '0 24px', overflowX: 'auto' }}>
-                {['All', ...Array.from(new Set(KIDS_TEMPLATES.map(t => t.category)))].map(c => (
-                  <button 
-                    key={c}
-                    style={{ 
-                      padding: '16px 20px', 
-                      background: 'none', 
-                      border: 'none', 
-                      borderBottom: activeCategoryFilter === c ? '3px solid var(--primary-color)' : '3px solid transparent',
-                      color: activeCategoryFilter === c ? 'var(--primary-color)' : '#6b7280',
-                      fontWeight: activeCategoryFilter === c ? 'bold' : 'normal',
-                      cursor: 'pointer',
-                      whiteSpace: 'nowrap'
-                    }}
-                    onClick={() => setActiveCategoryFilter(c)}
-                  >
-                    {c}
-                  </button>
-                ))}
-              </div>
-  
-              <div style={{ padding: '24px', overflowY: 'auto', flex: 1 }}>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: '24px' }}>
-                  {KIDS_TEMPLATES.filter(t => activeCategoryFilter === 'All' || t.category === activeCategoryFilter).map(template => (
-                    <div 
-                      key={template.id} 
-                      style={{ border: '1px solid #e5e7eb', borderRadius: '12px', padding: '20px', cursor: 'pointer', transition: 'all 0.2s', background: 'white' }}
-                      onMouseOver={e => e.currentTarget.style.borderColor = 'var(--primary-color)'}
-                      onMouseOut={e => e.currentTarget.style.borderColor = '#e5e7eb'}
-                      onClick={() => {
-                        const newBlock = {
-                          id: Math.random().toString(36).substr(2, 9),
-                          type: 'kids_activity',
-                          category: 'VISUAL_DISCRIMINATION',
-                          subType: template.title,
-                          instruction: template.description,
-                          layoutType: template.layoutEngine,
-                          items: [],
-                          config: { columns: 4 }
-                        };
-                        
-                        const newSecs = [...(paperData.sections || [])];
-                        let sIdx = newSecs.length - 1;
-                        if (sIdx < 0) {
-                          newSecs.push({ sectionTitle: '', questions: [] });
-                          sIdx = 0;
-                        }
-                        
-                        let qIdx = newSecs[sIdx].questions.length;
-                        
-                        // If they clicked App Store while a question was already selected, add to THAT question instead of creating a new one
-                        if (selectedItem?.type === 'question' && selectedItem.sIdx !== undefined && selectedItem.qIdx !== undefined) {
-                            sIdx = selectedItem.sIdx;
-                            qIdx = selectedItem.qIdx;
-                            if (!newSecs[sIdx].questions[qIdx].blocks) newSecs[sIdx].questions[qIdx].blocks = [];
-                            newSecs[sIdx].questions[qIdx].blocks.push(newBlock);
-                        } else {
-                            const newQuestion = { text: template.description, marks: 2, type: 'subjective', blocks: [newBlock] };
-                            newSecs[sIdx].questions.push(newQuestion);
-                        }
-                        
-                        setPaperData({ ...paperData, sections: newSecs });
-                        setShowAppStore(false);
-                        setEditingKidsBlock({ sIdx, qIdx, block: newBlock });
-                      }}
-                    >
-                      <div style={{ fontSize: '32px', marginBottom: '12px' }}>{template.icon}</div>
-                      <h3 style={{ margin: '0 0 8px 0', fontSize: '18px', color: '#111827' }}>{template.title}</h3>
-                      <p style={{ margin: 0, fontSize: '14px', color: '#6b7280', lineHeight: 1.5 }}>{template.description}</p>
+        {showAppStore && (() => {
+          const insertAppStoreTemplate = (template: KidsTemplateConfig, openCustomizer: boolean) => {
+            const newBlock = createBlockFromTemplate(template, 0);
+            const newSecs = [...(paperData.sections || [])];
+            let sIdx = newSecs.length - 1;
+            if (sIdx < 0) {
+              newSecs.push({ sectionTitle: '', questions: [] });
+              sIdx = 0;
+            }
+            let qIdx = newSecs[sIdx].questions.length;
+
+            if (selectedItem?.type === 'question' && selectedItem.sIdx !== undefined && selectedItem.qIdx !== undefined) {
+              sIdx = selectedItem.sIdx;
+              qIdx = selectedItem.qIdx;
+              if (!newSecs[sIdx].questions[qIdx].blocks) newSecs[sIdx].questions[qIdx].blocks = [];
+              newSecs[sIdx].questions[qIdx].blocks!.push(newBlock);
+            } else {
+              const newQuestion = {
+                text: '',
+                marks: template.defaultMarks || 4,
+                type: 'subjective' as const,
+                blocks: [newBlock],
+              };
+              newSecs[sIdx].questions.push(newQuestion);
+            }
+
+            setPaperData({ ...paperData, sections: newSecs });
+            setSelectedItem({ type: 'question', sIdx, qIdx });
+            setShowAppStore(false);
+            if (openCustomizer) {
+              setEditingKidsBlock({ sIdx, qIdx, block: newBlock });
+            }
+          };
+
+          const searchLower = appStoreSearch.trim().toLowerCase();
+          const filteredTemplates = KIDS_TEMPLATES.filter((t) => {
+            const catOk = activeCategoryFilter === 'All' || t.category === activeCategoryFilter;
+            const textOk =
+              !searchLower ||
+              t.title.toLowerCase().includes(searchLower) ||
+              t.description.toLowerCase().includes(searchLower) ||
+              t.category.toLowerCase().includes(searchLower);
+            return catOk && textOk;
+          });
+
+          return (
+            <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(15, 23, 42, 0.6)', zIndex: 99999, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px' }}>
+              <div style={{ background: 'white', borderRadius: '16px', width: '94vw', maxWidth: '1260px', height: '90vh', display: 'flex', flexDirection: 'column', overflow: 'hidden', boxShadow: '0 25px 50px rgba(0,0,0,0.3)' }}>
+                <div style={{ padding: '18px 24px', borderBottom: '1px solid #e5e7eb', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '16px', flexWrap: 'wrap' }}>
+                  <div>
+                    <h2 style={{ margin: 0, fontSize: '22px', display: 'flex', alignItems: 'center', gap: '10px', color: '#0f172a' }}>
+                      <LayoutTemplate size={26} color="#6366f1" /> Activity App Store
+                      <span style={{ fontSize: '12px', background: '#eef2ff', color: '#4338ca', padding: '4px 10px', borderRadius: '20px', fontWeight: 700 }}>
+                        {KIDS_TEMPLATES.length} Readymade Templates
+                      </span>
+                    </h2>
+                    <p style={{ margin: '4px 0 0 0', fontSize: '13px', color: '#64748b' }}>
+                      Har template me readymade print-ready questions hain — directly paper me add karein ya teacher ke hisab se customize karein.
+                    </p>
+                  </div>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                    <div style={{ position: 'relative', width: '260px' }}>
+                      <Search size={16} color="#64748b" style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)' }} />
+                      <input
+                        type="text"
+                        className="input-field"
+                        style={{ paddingLeft: '32px' }}
+                        placeholder="Search maze, phonics, tally..."
+                        value={appStoreSearch}
+                        onChange={(e) => setAppStoreSearch(e.target.value)}
+                      />
                     </div>
-                  ))}
+                    <button className="btn-secondary" onClick={() => setShowAppStore(false)}>Close</button>
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', borderBottom: '1px solid #e5e7eb', background: '#f8fafc', padding: '0 20px', overflowX: 'auto', gap: '4px' }}>
+                  {['All', ...Array.from(new Set(KIDS_TEMPLATES.map(t => t.category)))].map(c => {
+                    const count = c === 'All' ? KIDS_TEMPLATES.length : KIDS_TEMPLATES.filter(t => t.category === c).length;
+                    return (
+                      <button
+                        key={c}
+                        style={{
+                          padding: '13px 16px',
+                          background: 'none',
+                          border: 'none',
+                          borderBottom: activeCategoryFilter === c ? '3px solid var(--primary-color)' : '3px solid transparent',
+                          color: activeCategoryFilter === c ? 'var(--primary-color)' : '#64748b',
+                          fontWeight: activeCategoryFilter === c ? 'bold' : 600,
+                          fontSize: '13px',
+                          cursor: 'pointer',
+                          whiteSpace: 'nowrap'
+                        }}
+                        onClick={() => setActiveCategoryFilter(c)}
+                      >
+                        {c} ({count})
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div style={{ padding: '20px 24px', overflowY: 'auto', flex: 1, background: '#f8fafc' }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(290px, 1fr))', gap: '18px' }}>
+                    {filteredTemplates.map(template => (
+                      <div
+                        key={template.id}
+                        style={{
+                          border: '1px solid #e2e8f0',
+                          borderRadius: '14px',
+                          padding: '18px',
+                          cursor: 'pointer',
+                          transition: 'all 0.2s',
+                          background: 'white',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '10px',
+                          boxShadow: '0 1px 3px rgba(0,0,0,0.05)',
+                        }}
+                        onMouseOver={e => {
+                          e.currentTarget.style.borderColor = '#6366f1';
+                          e.currentTarget.style.boxShadow = '0 8px 20px rgba(99, 102, 241, 0.12)';
+                        }}
+                        onMouseOut={e => {
+                          e.currentTarget.style.borderColor = '#e2e8f0';
+                          e.currentTarget.style.boxShadow = '0 1px 3px rgba(0,0,0,0.05)';
+                        }}
+                        onClick={() => insertAppStoreTemplate(template, true)}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                          <span style={{ fontSize: '34px', lineHeight: 1 }}>{template.icon}</span>
+                          <span style={{ fontSize: '11px', background: '#ecfdf5', color: '#047857', border: '1px solid #a7f3d0', padding: '3px 8px', borderRadius: '12px', fontWeight: 700 }}>
+                            {template.presets.length} Readymade Sets
+                          </span>
+                        </div>
+                        <div>
+                          <h3 style={{ margin: '0 0 4px 0', fontSize: '16px', color: '#0f172a', fontWeight: 700 }}>{template.title}</h3>
+                          <p style={{ margin: 0, fontSize: '13px', color: '#64748b', lineHeight: 1.45 }}>{template.description}</p>
+                        </div>
+                        <div style={{ marginTop: 'auto', paddingTop: '10px', display: 'flex', gap: '8px', borderTop: '1px solid #f1f5f9' }}>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              insertAppStoreTemplate(template, false);
+                            }}
+                            style={{
+                              flex: 1,
+                              padding: '7px 10px',
+                              borderRadius: '8px',
+                              border: '1px solid #cbd5e1',
+                              background: '#fff',
+                              color: '#334155',
+                              fontSize: '12px',
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            + Quick Add
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              insertAppStoreTemplate(template, true);
+                            }}
+                            style={{
+                              flex: 1.2,
+                              padding: '7px 10px',
+                              borderRadius: '8px',
+                              border: 'none',
+                              background: 'linear-gradient(135deg, #6366f1 0%, #7c3aed 100%)',
+                              color: '#fff',
+                              fontSize: '12px',
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              gap: '4px',
+                            }}
+                          >
+                            <Sparkles size={13} /> Customize
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {editingKidsBlock && (
           <KidsActivityEditor 
             block={editingKidsBlock.block}
             onSave={(updatedBlock) => {
                const newSecs = [...paperData.sections];
-               const blocks = newSecs[editingKidsBlock.sIdx].questions[editingKidsBlock.qIdx].blocks || [];
-               newSecs[editingKidsBlock.sIdx].questions[editingKidsBlock.qIdx].blocks = blocks.map(b => b.id === updatedBlock.id ? updatedBlock : b);
+               const targetQ = newSecs[editingKidsBlock.sIdx].questions[editingKidsBlock.qIdx];
+               const blocks = targetQ.blocks || [];
+               targetQ.blocks = blocks.map(b => b.id === updatedBlock.id ? updatedBlock : b);
+               if (blocks.length === 1 && updatedBlock.marks !== undefined) {
+                 targetQ.marks = updatedBlock.marks;
+               }
                setPaperData({ ...paperData, sections: newSecs });
                setEditingKidsBlock(null);
             }}

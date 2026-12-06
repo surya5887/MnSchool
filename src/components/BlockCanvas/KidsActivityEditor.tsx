@@ -1,196 +1,2020 @@
-import React, { useState, useEffect } from 'react';
-import type { KidsActivityBlock, KidsActivityItem } from '../../services/examService';
-import { KIDS_TEMPLATES } from '../../services/KidsTemplates';
-import { Plus, Trash, X, Image as ImageIcon } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import type { KidsActivityBlock, KidsActivityItem, KidsActivitySubItem } from '../../services/examService';
+import { ARTWORK_LIBRARY, ArtworkIcon, DOT_PUZZLES } from '../../services/KidsArtwork';
+import { KIDS_TEMPLATES, createBlockFromTemplate } from '../../services/KidsTemplates';
+import type { KidsEditorMode, KidsTemplateConfig } from '../../services/KidsTemplates';
+import KidsActivityRenderer from './KidsActivityRenderer';
+import {
+  X,
+  Plus,
+  Trash2,
+  Upload,
+  Shuffle,
+  Sparkles,
+  RefreshCw,
+  Image as ImageIcon,
+  Eye,
+} from 'lucide-react';
 import imageCompression from 'browser-image-compression';
 
-interface Props {
+interface KidsActivityEditorProps {
   block: KidsActivityBlock;
-  onSave: (block: KidsActivityBlock) => void;
+  onSave: (updatedBlock: KidsActivityBlock) => void;
   onClose: () => void;
 }
 
-const KidsActivityEditor: React.FC<Props> = ({ block, onSave, onClose }) => {
-  const [data, setData] = useState<KidsActivityBlock>(block);
-  
-  const template = KIDS_TEMPLATES.find(t => t.title === data.subType) || KIDS_TEMPLATES[0];
+type PickerTarget = {
+  itemIndex: number;
+  subIndex?: number;
+  field: 'left' | 'right' | 'end';
+};
 
-  const handleImageUpload = async (file: File, itemId: string, isRightSide: boolean = false) => {
+const PATTERN_OPTIONS: Array<{ value: NonNullable<KidsActivityItem['patternType']>; label: string }> = [
+  { value: 'wave', label: 'Waves (〰️)' },
+  { value: 'zigzag', label: 'Zig-Zag (⚡)' },
+  { value: 'loops', label: 'Loops (➰)' },
+  { value: 'bumps', label: 'Bumps (◠◠)' },
+  { value: 'steps', label: 'Steps (🪜)' },
+  { value: 'curve', label: 'Curved Arcs (⌒)' },
+  { value: 'straight', label: 'Straight Lines (—)' },
+];
+
+const PREPOSITION_OPTIONS: Array<NonNullable<KidsActivityItem['preposition']>> = [
+  'on',
+  'under',
+  'in',
+  'outside',
+  'over',
+  'beside',
+];
+
+const COLOR_SWATCHES = ['#ef4444', '#3b82f6', '#22c55e', '#f59e0b', '#a855f7', '#ec4899', '#111827'];
+
+const makeId = (prefix = 'it') => `${prefix}_${Math.random().toString(36).slice(2, 9)}`;
+
+const findTemplateForBlock = (block: KidsActivityBlock): KidsTemplateConfig | undefined => {
+  if (block.templateId) {
+    const byId = KIDS_TEMPLATES.find((t) => t.id === block.templateId);
+    if (byId) return byId;
+  }
+  return KIDS_TEMPLATES.find((t) => t.title.toLowerCase() === (block.subType || '').toLowerCase());
+};
+
+const normalizeInitialBlock = (block: KidsActivityBlock): KidsActivityBlock => {
+  const matchedTemplate = findTemplateForBlock(block);
+  const safeItems = Array.isArray(block.items) ? block.items : [];
+
+  // Normalize legacy match_columns blocks (older version stored lefts in first half, rights in second half)
+  if (
+    block.layoutType === 'match_columns' &&
+    !block.templateId &&
+    safeItems.length >= 2 &&
+    safeItems.every((i) => !i.rightText && !i.rightSvgKey && !i.rightImageUrl && i.tallyValue === undefined)
+  ) {
+    const half = Math.ceil(safeItems.length / 2);
+    const lefts = safeItems.slice(0, half);
+    const rights = safeItems.slice(half);
+    const paired: KidsActivityItem[] = lefts.map((l, idx) => ({
+      ...l,
+      rightText: rights[idx]?.text || '',
+      rightImageUrl: rights[idx]?.imageUrl,
+      rightSvgKey: rights[idx]?.svgKey,
+    }));
+    return {
+      ...block,
+      config: block.config || { columns: 2 },
+      items: paired,
+    };
+  }
+
+  // If block opened blank and a matching template exists, hydrate Set 1 automatically
+  if (safeItems.length === 0 && matchedTemplate) {
+    const hydrated = createBlockFromTemplate(matchedTemplate, 0);
+    return {
+      ...hydrated,
+      id: block.id,
+      instruction: block.instruction || hydrated.instruction,
+      marks: block.marks ?? hydrated.marks,
+    };
+  }
+
+  return {
+    ...block,
+    templateId: block.templateId || matchedTemplate?.id,
+    marks: block.marks ?? matchedTemplate?.defaultMarks ?? 4,
+    config: block.config || { columns: 3 },
+    items: safeItems.map((it) => ({
+      ...it,
+      choices: it.choices ? [...it.choices] : undefined,
+      subItems: it.subItems ? it.subItems.map((s) => ({ ...s })) : undefined,
+    })),
+  };
+};
+
+const inferEditorMode = (block: KidsActivityBlock, template?: KidsTemplateConfig): KidsEditorMode => {
+  if (template?.editorMode) return template.editorMode;
+  switch (block.layoutType) {
+    case 'tracing_paths':
+      return 'tracing_paths';
+    case 'letter_tracing':
+    case 'tracing':
+      return 'letter_tracing';
+    case 'shape_tracing':
+      return 'shape_tracing';
+    case 'maze':
+      return 'maze';
+    case 'connect_dots':
+      return 'connect_dots';
+    case 'symmetry_grid':
+      return 'symmetry_grid';
+    case 'spot_diff':
+      return 'spot_diff';
+    case 'i_spy':
+      return 'i_spy';
+    case 'row_choices':
+    case 'ordinal_rows':
+      return 'row_choices';
+    case 'pair_compare':
+      return 'pair_compare';
+    case 'match_columns':
+      return 'match_columns';
+    case 'word_search':
+      return 'word_search';
+    case 'cvc_words':
+    case 'sight_words':
+    case 'unscramble':
+    case 'draw_quantity':
+    case 'ten_frame':
+      return 'word_cards';
+    case 'sequence':
+      return 'sequence';
+    case 'count_write':
+    case 'count_mcq':
+    case 'before_after':
+    case 'quantity_compare':
+    case 'visual_addition':
+    case 'cross_subtraction':
+      return 'math_visuals';
+    case 'sorting_bins':
+      return 'sorting_bins';
+    case 'prepositions':
+      return 'prepositions';
+    default:
+      return 'math_visuals';
+  }
+};
+
+const ART_CATEGORIES = ['All', 'Shapes', 'Fruits & Food', 'Animals', 'Nature', 'Objects & Vehicles', 'People & Helpers'] as const;
+
+export const KidsActivityEditor: React.FC<KidsActivityEditorProps> = ({ block, onSave, onClose }) => {
+  const matchedTemplate = useMemo(() => findTemplateForBlock(block), [block]);
+  const [data, setData] = useState<KidsActivityBlock>(() => normalizeInitialBlock(block));
+  const [activePresetIdx, setActivePresetIdx] = useState<number | null>(block.items?.length ? null : 0);
+  const [pickerTarget, setPickerTarget] = useState<PickerTarget | null>(null);
+  const [artCategory, setArtCategory] = useState<string>('All');
+  const [artSearch, setArtSearch] = useState<string>('');
+  const [isCompressing, setIsCompressing] = useState(false);
+
+  const editorMode = inferEditorMode(data, matchedTemplate);
+  const cfg = data.config || {};
+
+  const updateConfig = (patch: Partial<KidsActivityBlock['config']>) => {
+    setData((prev) => ({
+      ...prev,
+      config: { ...(prev.config || {}), ...patch },
+    }));
+  };
+
+  const updateItem = (idx: number, patch: Partial<KidsActivityItem>) => {
+    setData((prev) => {
+      const next = [...prev.items];
+      next[idx] = { ...next[idx], ...patch };
+      return { ...prev, items: next };
+    });
+  };
+
+  const updateSubItem = (itemIdx: number, subIdx: number, patch: Partial<KidsActivitySubItem>) => {
+    setData((prev) => {
+      const next = [...prev.items];
+      const subs = [...(next[itemIdx].subItems || [])];
+      subs[subIdx] = { ...subs[subIdx], ...patch };
+      next[itemIdx] = { ...next[itemIdx], subItems: subs };
+      return { ...prev, items: next };
+    });
+  };
+
+  const removeItem = (idx: number) => {
+    setData((prev) => ({
+      ...prev,
+      items: prev.items.filter((_, i) => i !== idx),
+    }));
+  };
+
+  const addItem = (seed: Partial<KidsActivityItem> = {}) => {
+    const baseItem: KidsActivityItem = {
+      id: makeId('it'),
+      svgKey: 'star',
+      text: '',
+      ...seed,
+    };
+    setData((prev) => ({
+      ...prev,
+      items: [...prev.items, baseItem],
+    }));
+  };
+
+  const applyPreset = (presetIdx: number) => {
+    if (!matchedTemplate) return;
+    const generated = createBlockFromTemplate(matchedTemplate, presetIdx);
+    setData((prev) => ({
+      ...generated,
+      id: prev.id,
+      marks: prev.marks ?? generated.marks,
+    }));
+    setActivePresetIdx(presetIdx);
+  };
+
+  const handleUploadImage = async (
+    itemIndex: number,
+    field: 'left' | 'right' | 'end',
+    file?: File,
+    subIndex?: number
+  ) => {
+    if (!file) return;
+    setIsCompressing(true);
     try {
-      const compressed = await imageCompression(file, { maxSizeMB: 0.1, maxWidthOrHeight: 400 });
+      const compressed = await imageCompression(file, {
+        maxSizeMB: 0.14,
+        maxWidthOrHeight: 440,
+        useWebWorker: true,
+      });
       const reader = new FileReader();
       reader.onloadend = () => {
         const base64 = reader.result as string;
-        setData(prev => ({
-          ...prev,
-          items: prev.items.map(it => {
-            if (it.id !== itemId) return it;
-            if (isRightSide) return { ...it, matchId: base64 }; // Hack: using matchId to store second image for pairs temporarily
-            return { ...it, imageUrl: base64 };
-          })
-        }));
+        if (subIndex !== undefined) {
+          updateSubItem(itemIndex, subIndex, { imageUrl: base64, svgKey: undefined });
+        } else if (field === 'right') {
+          updateItem(itemIndex, { rightImageUrl: base64, rightSvgKey: undefined });
+        } else if (field === 'end') {
+          updateItem(itemIndex, { endImageUrl: base64, endSvgKey: undefined });
+        } else {
+          updateItem(itemIndex, { imageUrl: base64, svgKey: undefined });
+        }
+        setIsCompressing(false);
       };
       reader.readAsDataURL(compressed);
-    } catch (err) {
-      alert("Error compressing image.");
+    } catch {
+      alert('Failed to compress/upload image.');
+      setIsCompressing(false);
     }
   };
 
-  const addItem = () => {
-    setData(prev => ({
-      ...prev,
-      items: [...prev.items, { id: Math.random().toString(36).substr(2,9), text: '' }]
-    }));
-  };
-
-  const removeItem = (id: string) => {
-    setData(prev => ({
-      ...prev,
-      items: prev.items.filter(it => it.id !== id)
-    }));
-  };
-
-  const updateItem = (id: string, updates: Partial<KidsActivityItem>) => {
-    setData(prev => ({
-      ...prev,
-      items: prev.items.map(it => it.id === id ? { ...it, ...updates } : it)
-    }));
-  };
-
-  const renderField = (field: any) => {
-    if (field.type === 'text') {
-      return (
-        <div style={{ marginBottom: '16px' }}>
-          <label className="input-label">{field.label}</label>
-          <input className="glass-input" value={data.items[0]?.text || ''} onChange={e => {
-            if (data.items.length === 0) addItem();
-            else updateItem(data.items[0].id, { text: e.target.value });
-          }} />
-        </div>
-      );
+  const handleSelectClipart = (svgKey: string) => {
+    if (!pickerTarget) return;
+    const { itemIndex, subIndex, field } = pickerTarget;
+    if (subIndex !== undefined) {
+      updateSubItem(itemIndex, subIndex, { svgKey, imageUrl: undefined });
+    } else if (field === 'right') {
+      updateItem(itemIndex, { rightSvgKey: svgKey, rightImageUrl: undefined });
+    } else if (field === 'end') {
+      updateItem(itemIndex, { endSvgKey: svgKey, endImageUrl: undefined });
+    } else {
+      updateItem(itemIndex, { svgKey, imageUrl: undefined });
     }
-    
-    if (field.type === 'image_array') {
-      return (
-        <div>
-          <label className="input-label" style={{ marginBottom: '12px', display: 'block' }}>{field.label}</label>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(120px, 1fr))', gap: '16px' }}>
+    setPickerTarget(null);
+  };
+
+  const shuffleMatchRightColumn = () => {
+    if (data.items.length < 2) return;
+    const rightPool = data.items.map((it) => ({
+      rightText: it.rightText,
+      rightSvgKey: it.rightSvgKey,
+      rightImageUrl: it.rightImageUrl,
+    }));
+    // Fisher-Yates shuffle + avoid keeping every item in original spot when possible
+    for (let i = rightPool.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = rightPool[i];
+      rightPool[i] = rightPool[j];
+      rightPool[j] = tmp;
+    }
+    if (rightPool.length > 1 && rightPool.every((p, idx) => p.rightText === data.items[idx].rightText && p.rightSvgKey === data.items[idx].rightSvgKey)) {
+      const first = rightPool.shift()!;
+      rightPool.push(first);
+    }
+    setData((prev) => ({
+      ...prev,
+      items: prev.items.map((it, idx) => ({
+        ...it,
+        rightText: rightPool[idx].rightText,
+        rightSvgKey: rightPool[idx].rightSvgKey,
+        rightImageUrl: rightPool[idx].rightImageUrl,
+      })),
+    }));
+  };
+
+  const renderGraphicControls = (
+    itemIndex: number,
+    field: 'left' | 'right' | 'end',
+    svgKey?: string,
+    imageUrl?: string,
+    subIndex?: number,
+    compact = false
+  ) => (
+    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+      <div
+        onClick={() => setPickerTarget({ itemIndex, field, subIndex })}
+        title="Click to choose clip-art icon"
+        style={{
+          width: compact ? '38px' : '46px',
+          height: compact ? '38px' : '46px',
+          border: '1.5px solid #cbd5e1',
+          borderRadius: '8px',
+          background: '#fff',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          cursor: 'pointer',
+          overflow: 'hidden',
+          flexShrink: 0,
+        }}
+      >
+        {imageUrl ? (
+          <img src={imageUrl} alt="" style={{ width: '100%', height: '100%', objectFit: 'contain' }} />
+        ) : svgKey ? (
+          <ArtworkIcon svgKey={svgKey} size={compact ? 26 : 32} />
+        ) : (
+          <ImageIcon size={16} color="#94a3b8" />
+        )}
+      </div>
+
+      <button
+        type="button"
+        onClick={() => setPickerTarget({ itemIndex, field, subIndex })}
+        style={{
+          padding: compact ? '4px 8px' : '6px 10px',
+          fontSize: '12px',
+          fontWeight: 600,
+          borderRadius: '6px',
+          border: '1px solid #cbd5e1',
+          background: '#f8fafc',
+          color: '#1e293b',
+          cursor: 'pointer',
+        }}
+      >
+        Pick Art
+      </button>
+
+      <label
+        style={{
+          padding: compact ? '4px 8px' : '6px 10px',
+          fontSize: '12px',
+          fontWeight: 600,
+          borderRadius: '6px',
+          border: '1px solid #dbeafe',
+          background: '#eff6ff',
+          color: '#1d4ed8',
+          cursor: 'pointer',
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: '4px',
+        }}
+      >
+        <Upload size={12} /> Upload
+        <input
+          type="file"
+          accept="image/*"
+          style={{ display: 'none' }}
+          onChange={(e) => handleUploadImage(itemIndex, field, e.target.files?.[0], subIndex)}
+        />
+      </label>
+    </div>
+  );
+
+  const renderModeSpecificControls = () => {
+    switch (editorMode) {
+      case 'tracing_paths':
+        return (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
             {data.items.map((item, idx) => (
-              <div key={item.id} style={{ position: 'relative', height: '120px', border: '2px dashed #d1d5db', borderRadius: '12px', overflow: 'hidden', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                {item.imageUrl ? <img src={item.imageUrl} style={{ width: '100%', height: '100%', objectFit: 'contain' }} /> : <ImageIcon color="#9ca3af" />}
-                <input type="file" accept="image/*" onChange={e => e.target.files && handleImageUpload(e.target.files[0], item.id)} style={{ position: 'absolute', width: '100%', height: '100%', opacity: 0, cursor: 'pointer' }} />
-                <button style={{ position: 'absolute', top: 4, right: 4, background: 'red', color: 'white', border: 'none', borderRadius: '50%', width: 24, height: 24, cursor: 'pointer' }} onClick={() => removeItem(item.id)}><Trash size={12} /></button>
+              <div key={item.id} style={rowBoxStyle}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
+                  <strong style={{ fontSize: '13px', color: '#334155' }}>Path Row #{idx + 1}</strong>
+                  <button type="button" onClick={() => removeItem(idx)} style={delBtnStyle}>
+                    <Trash2 size={14} /> Remove
+                  </button>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px', alignItems: 'center' }}>
+                  <div>
+                    <div style={miniLabelStyle}>Start Object</div>
+                    {renderGraphicControls(idx, 'left', item.svgKey, item.imageUrl, undefined, true)}
+                  </div>
+                  <div>
+                    <div style={miniLabelStyle}>Trace Pattern</div>
+                    <select
+                      className="input-field"
+                      value={item.patternType || 'wave'}
+                      onChange={(e) => updateItem(idx, { patternType: e.target.value as KidsActivityItem['patternType'] })}
+                    >
+                      {PATTERN_OPTIONS.map((p) => (
+                        <option key={p.value} value={p.value}>
+                          {p.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <div style={miniLabelStyle}>Destination Object</div>
+                    {renderGraphicControls(idx, 'end', item.endSvgKey, item.endImageUrl, undefined, true)}
+                  </div>
+                </div>
               </div>
             ))}
-            <button style={{ height: '120px', border: '2px dashed var(--primary-color)', borderRadius: '12px', background: 'none', color: 'var(--primary-color)', cursor: 'pointer', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }} onClick={addItem}>
-              <Plus /> Add Image
+            <button
+              type="button"
+              onClick={() => addItem({ patternType: 'wave', svgKey: 'bee', endSvgKey: 'flower' })}
+              style={addBtnStyle}
+            >
+              <Plus size={15} /> Add Tracing Path Row
+            </button>
+          </div>
+        );
+
+      case 'letter_tracing':
+        return (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            <div style={rowBoxStyle}>
+              <div style={miniLabelStyle}>Characters / Words to Trace (Separate tokens with spaces for large dotted boxes)</div>
+              <input
+                type="text"
+                className="input-field"
+                value={data.items[0]?.text || ''}
+                placeholder="e.g. A B C D E F  or  1 2 3 4 5  or  cat dog"
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (data.items.length === 0) {
+                    setData((prev) => ({ ...prev, items: [{ id: makeId('lt'), text: val }] }));
+                  } else {
+                    updateItem(0, { text: val });
+                  }
+                }}
+              />
+              <div style={{ display: 'flex', gap: '16px', marginTop: '10px', flexWrap: 'wrap' }}>
+                <label style={checkLabelStyle}>
+                  <input
+                    type="checkbox"
+                    checked={cfg.showRuledLines !== false}
+                    onChange={(e) => updateConfig({ showRuledLines: e.target.checked })}
+                  />
+                  4-Line Handwriting Guides (English)
+                </label>
+                <label style={checkLabelStyle}>
+                  <input
+                    type="checkbox"
+                    checked={!!cfg.showArrows}
+                    onChange={(e) => updateConfig({ showArrows: e.target.checked })}
+                  />
+                  Show Stroke Direction Arrow
+                </label>
+              </div>
+            </div>
+          </div>
+        );
+
+      case 'shape_tracing':
+        return (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            {data.items.map((item, idx) => (
+              <div key={item.id} style={{ ...rowBoxStyle, display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+                {renderGraphicControls(idx, 'left', item.svgKey, item.imageUrl, undefined, true)}
+                <input
+                  type="text"
+                  className="input-field"
+                  style={{ flex: 1, minWidth: '140px' }}
+                  placeholder="Shape Name (e.g. Circle)"
+                  value={item.text || ''}
+                  onChange={(e) => updateItem(idx, { text: e.target.value })}
+                />
+                <button type="button" onClick={() => removeItem(idx)} style={delBtnStyle}>
+                  <Trash2 size={14} />
+                </button>
+              </div>
+            ))}
+            <button type="button" onClick={() => addItem({ svgKey: 'star', text: 'Star' })} style={addBtnStyle}>
+              <Plus size={15} /> Add Dashed Shape
+            </button>
+          </div>
+        );
+
+      case 'maze': {
+        const first = data.items[0] || { id: makeId('mz'), svgKey: 'rabbit', endSvgKey: 'carrot' };
+        return (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            <div style={rowBoxStyle}>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '12px' }}>
+                <div>
+                  <div style={miniLabelStyle}>Difficulty Level</div>
+                  <select
+                    className="input-field"
+                    value={cfg.difficulty || 'easy'}
+                    onChange={(e) => updateConfig({ difficulty: e.target.value as 'easy' | 'medium' | 'hard' })}
+                  >
+                    <option value="easy">Easy (Pre-Nursery / LKG)</option>
+                    <option value="medium">Medium (UKG)</option>
+                    <option value="hard">Hard (Class 1–2)</option>
+                  </select>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'flex-end' }}>
+                  <button
+                    type="button"
+                    onClick={() => updateConfig({ mazeSeed: Math.floor(Math.random() * 9000) + 100 })}
+                    style={{
+                      width: '100%',
+                      padding: '10px',
+                      borderRadius: '8px',
+                      border: '1px solid #6366f1',
+                      background: '#eef2ff',
+                      color: '#4338ca',
+                      fontWeight: 'bold',
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '6px',
+                    }}
+                  >
+                    <RefreshCw size={15} /> Generate New Maze Path
+                  </button>
+                </div>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '12px' }}>
+                <div>
+                  <div style={miniLabelStyle}>Start Character</div>
+                  {renderGraphicControls(0, 'left', first.svgKey || 'rabbit', undefined, undefined, true)}
+                </div>
+                <div>
+                  <div style={miniLabelStyle}>Finish Goal</div>
+                  {renderGraphicControls(0, 'end', first.endSvgKey || 'carrot', first.endImageUrl, undefined, true)}
+                </div>
+              </div>
+
+              <div style={{ borderTop: '1px dashed #cbd5e1', paddingTop: '10px', display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                <span style={{ fontSize: '12px', color: '#64748b' }}>Optional: Upload your own full Maze picture instead of generated maze:</span>
+                <label style={{ ...addBtnStyle, width: 'auto', padding: '5px 10px', fontSize: '12px' }}>
+                  <Upload size={13} /> Upload Custom Maze
+                  <input
+                    type="file"
+                    accept="image/*"
+                    style={{ display: 'none' }}
+                    onChange={(e) => handleUploadImage(0, 'left', e.target.files?.[0])}
+                  />
+                </label>
+                {first.imageUrl && (
+                  <button type="button" onClick={() => updateItem(0, { imageUrl: undefined })} style={delBtnStyle}>
+                    Reset to Auto Maze
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      }
+
+      case 'connect_dots': {
+        const customImg = data.items[0]?.imageUrl;
+        return (
+          <div style={rowBoxStyle}>
+            <div style={miniLabelStyle}>Built-in Connect-the-Dots Picture</div>
+            <select
+              className="input-field"
+              value={cfg.puzzleId || 'star_num'}
+              onChange={(e) => updateConfig({ puzzleId: e.target.value })}
+            >
+              {Object.entries(DOT_PUZZLES).map(([key, val]) => (
+                <option key={key} value={key}>
+                  {val.title}
+                </option>
+              ))}
+            </select>
+            <div style={{ display: 'flex', gap: '14px', alignItems: 'center', marginTop: '12px', flexWrap: 'wrap' }}>
+              <label style={checkLabelStyle}>
+                <input
+                  type="checkbox"
+                  checked={!!cfg.showArrows}
+                  onChange={(e) => updateConfig({ showArrows: e.target.checked })}
+                />
+                Show Faint Dashed Hint Outline
+              </label>
+              <label style={{ ...addBtnStyle, width: 'auto', padding: '6px 12px', fontSize: '12px' }}>
+                <Upload size={13} /> Upload Custom Dot Picture
+                <input
+                  type="file"
+                  accept="image/*"
+                  style={{ display: 'none' }}
+                  onChange={(e) => handleUploadImage(0, 'left', e.target.files?.[0])}
+                />
+              </label>
+              {customImg && (
+                <button type="button" onClick={() => updateItem(0, { imageUrl: undefined })} style={delBtnStyle}>
+                  Use Built-in SVG
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      }
+
+      case 'symmetry_grid': {
+        const customImg = data.items[0]?.imageUrl;
+        return (
+          <div style={rowBoxStyle}>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+              <div>
+                <div style={miniLabelStyle}>Mirror Pattern</div>
+                <select
+                  className="input-field"
+                  value={cfg.puzzleId || 'butterfly'}
+                  onChange={(e) => updateConfig({ puzzleId: e.target.value })}
+                >
+                  <option value="butterfly">Butterfly Half-Grid</option>
+                  <option value="heart">Heart Half-Grid</option>
+                  <option value="tree">Tree Half-Grid</option>
+                  <option value="house">House Half-Grid</option>
+                </select>
+              </div>
+              <div>
+                <div style={miniLabelStyle}>Grid Resolution</div>
+                <select
+                  className="input-field"
+                  value={cfg.gridSize || 8}
+                  onChange={(e) => updateConfig({ gridSize: Number(e.target.value) })}
+                >
+                  <option value={6}>6 x 6 Squares (Easier)</option>
+                  <option value={8}>8 x 8 Squares (Standard)</option>
+                </select>
+              </div>
+            </div>
+            <div style={{ marginTop: '12px', display: 'flex', gap: '10px', alignItems: 'center' }}>
+              <label style={{ ...addBtnStyle, width: 'auto', padding: '6px 12px', fontSize: '12px' }}>
+                <Upload size={13} /> Upload Custom Symmetry Sheet
+                <input
+                  type="file"
+                  accept="image/*"
+                  style={{ display: 'none' }}
+                  onChange={(e) => handleUploadImage(0, 'left', e.target.files?.[0])}
+                />
+              </label>
+              {customImg && (
+                <button type="button" onClick={() => updateItem(0, { imageUrl: undefined })} style={delBtnStyle}>
+                  Use Built-in Grid
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      }
+
+      case 'spot_diff': {
+        const first = data.items[0];
+        return (
+          <div style={rowBoxStyle}>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '12px' }}>
+              <div>
+                <div style={miniLabelStyle}>Built-in Twin Scene</div>
+                <select
+                  className="input-field"
+                  value={cfg.sceneId || 'garden'}
+                  onChange={(e) => updateConfig({ sceneId: e.target.value })}
+                >
+                  <option value="garden">Garden House Scene (5 Differences)</option>
+                  <option value="space">Space Rocket Scene (5 Differences)</option>
+                </select>
+              </div>
+              <div>
+                <div style={miniLabelStyle}>Number of Answer Blanks</div>
+                <input
+                  type="number"
+                  min={1}
+                  max={10}
+                  className="input-field"
+                  value={cfg.diffCount || 5}
+                  onChange={(e) => updateConfig({ diffCount: Number(e.target.value) || 5 })}
+                />
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
+              <label style={{ ...addBtnStyle, width: 'auto', padding: '6px 12px', fontSize: '12px' }}>
+                <Upload size={13} /> Upload Picture A
+                <input
+                  type="file"
+                  accept="image/*"
+                  style={{ display: 'none' }}
+                  onChange={(e) => handleUploadImage(0, 'left', e.target.files?.[0])}
+                />
+              </label>
+              <label style={{ ...addBtnStyle, width: 'auto', padding: '6px 12px', fontSize: '12px' }}>
+                <Upload size={13} /> Upload Picture B
+                <input
+                  type="file"
+                  accept="image/*"
+                  style={{ display: 'none' }}
+                  onChange={(e) => handleUploadImage(0, 'right', e.target.files?.[0])}
+                />
+              </label>
+              {(first?.imageUrl || first?.rightImageUrl) && (
+                <button
+                  type="button"
+                  onClick={() => updateItem(0, { imageUrl: undefined, rightImageUrl: undefined })}
+                  style={delBtnStyle}
+                >
+                  Reset to Built-in Twin Scene
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      }
+
+      case 'i_spy':
+        return (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+              <span style={{ fontSize: '12px', color: '#475569' }}>
+                Configure which objects appear inside the I-Spy box and how many times each repeats:
+              </span>
+              <button
+                type="button"
+                onClick={() => updateConfig({ mazeSeed: Math.floor(Math.random() * 9000) + 100 })}
+                style={{
+                  padding: '6px 12px',
+                  borderRadius: '6px',
+                  border: '1px solid #6366f1',
+                  background: '#eef2ff',
+                  color: '#4338ca',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  fontSize: '12px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                }}
+              >
+                <Shuffle size={13} /> Shuffle Box Objects
+              </button>
+            </div>
+            {data.items.map((item, idx) => (
+              <div key={item.id} style={{ ...rowBoxStyle, display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                {renderGraphicControls(idx, 'left', item.svgKey, item.imageUrl, undefined, true)}
+                <input
+                  type="text"
+                  className="input-field"
+                  style={{ flex: 1, minWidth: '110px' }}
+                  placeholder="Object Label"
+                  value={item.text || ''}
+                  onChange={(e) => updateItem(idx, { text: e.target.value })}
+                />
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <span style={{ fontSize: '12px', fontWeight: 600 }}>Count:</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={15}
+                    className="input-field"
+                    style={{ width: '68px' }}
+                    value={item.count || 3}
+                    onChange={(e) => updateItem(idx, { count: Math.max(1, Number(e.target.value) || 1) })}
+                  />
+                </div>
+                <button type="button" onClick={() => removeItem(idx)} style={delBtnStyle}>
+                  <Trash2 size={14} />
+                </button>
+              </div>
+            ))}
+            <button type="button" onClick={() => addItem({ svgKey: 'star', text: 'Stars', count: 3 })} style={addBtnStyle}>
+              <Plus size={15} /> Add Hidden Object Type
+            </button>
+          </div>
+        );
+
+      case 'row_choices':
+        if (data.layoutType === 'ordinal_rows') {
+          return (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              {data.items.map((item, idx) => (
+                <div key={item.id} style={rowBoxStyle}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px' }}>
+                    <strong style={{ fontSize: '13px' }}>Ordinal Question ({String.fromCharCode(97 + idx)})</strong>
+                    <button type="button" onClick={() => removeItem(idx)} style={delBtnStyle}>
+                      <Trash2 size={14} /> Remove
+                    </button>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr auto', gap: '10px', alignItems: 'center' }}>
+                    <input
+                      type="text"
+                      className="input-field"
+                      placeholder="Prompt e.g. Circle the 3rd car from left"
+                      value={item.target || ''}
+                      onChange={(e) => updateItem(idx, { target: e.target.value })}
+                    />
+                    <input
+                      type="number"
+                      min={2}
+                      max={10}
+                      className="input-field"
+                      title="Total items in row"
+                      value={item.count || 5}
+                      onChange={(e) => updateItem(idx, { count: Math.max(2, Number(e.target.value) || 5) })}
+                    />
+                    {renderGraphicControls(idx, 'left', item.svgKey, item.imageUrl, undefined, true)}
+                  </div>
+                </div>
+              ))}
+              <button
+                type="button"
+                onClick={() => addItem({ target: 'Circle the 3rd item from left', svgKey: 'star', count: 5, ordinalIndex: 3 })}
+                style={addBtnStyle}
+              >
+                <Plus size={15} /> Add Ordinal Row
+              </button>
+            </div>
+          );
+        }
+        return (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            {data.items.map((row, rIdx) => (
+              <div key={row.id} style={rowBoxStyle}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '10px', flexWrap: 'wrap' }}>
+                  <strong style={{ fontSize: '13px' }}>Row ({String.fromCharCode(97 + rIdx)})</strong>
+                  <input
+                    type="text"
+                    className="input-field"
+                    style={{ flex: 1, minWidth: '150px' }}
+                    placeholder="Row Badge/Target (e.g. B, or leave Row 1)"
+                    value={row.target || ''}
+                    onChange={(e) => updateItem(rIdx, { target: e.target.value })}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const subs = [...(row.subItems || [])];
+                      subs.push({ id: makeId('sub'), svgKey: 'apple', text: '' });
+                      updateItem(rIdx, { subItems: subs });
+                    }}
+                    style={{ padding: '6px 10px', fontSize: '12px', fontWeight: 600, borderRadius: '6px', border: '1px solid #cbd5e1', background: '#fff', cursor: 'pointer' }}
+                  >
+                    + Add Option
+                  </button>
+                  <button type="button" onClick={() => removeItem(rIdx)} style={delBtnStyle}>
+                    <Trash2 size={14} />
+                  </button>
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))', gap: '8px' }}>
+                  {(row.subItems || []).map((sub, sIdx) => (
+                    <div
+                      key={sub.id || sIdx}
+                      style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '8px', padding: '8px', display: 'flex', flexDirection: 'column', gap: '6px' }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        {renderGraphicControls(rIdx, 'left', sub.svgKey, sub.imageUrl, sIdx, true)}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const subs = (row.subItems || []).filter((_, i) => i !== sIdx);
+                            updateItem(rIdx, { subItems: subs });
+                          }}
+                          style={{ border: 'none', background: 'none', color: '#ef4444', cursor: 'pointer', padding: '4px' }}
+                        >
+                          <X size={14} />
+                        </button>
+                      </div>
+                      <input
+                        type="text"
+                        className="input-field"
+                        style={{ padding: '4px 8px', fontSize: '12px' }}
+                        placeholder="Optional Word/Label"
+                        value={sub.text || ''}
+                        onChange={(e) => updateSubItem(rIdx, sIdx, { text: e.target.value })}
+                      />
+                      <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                        <select
+                          className="input-field"
+                          style={{ padding: '3px 6px', fontSize: '11px' }}
+                          title="Rotation"
+                          value={sub.rotation || 0}
+                          onChange={(e) => updateSubItem(rIdx, sIdx, { rotation: Number(e.target.value) })}
+                        >
+                          <option value={0}>0°</option>
+                          <option value={90}>90°</option>
+                          <option value={180}>180°</option>
+                          <option value={270}>270°</option>
+                        </select>
+                        <select
+                          className="input-field"
+                          style={{ padding: '3px 6px', fontSize: '11px' }}
+                          title="Size Scale"
+                          value={sub.scale || 1}
+                          onChange={(e) => updateSubItem(rIdx, sIdx, { scale: Number(e.target.value) })}
+                        >
+                          <option value={0.65}>Small</option>
+                          <option value={1}>Normal</option>
+                          <option value={1.3}>Big</option>
+                        </select>
+                        <input
+                          type="color"
+                          title="Color Tint"
+                          value={sub.color || '#111827'}
+                          onChange={(e) => updateSubItem(rIdx, sIdx, { color: e.target.value })}
+                          style={{ width: '28px', height: '24px', border: 'none', background: 'none', cursor: 'pointer' }}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+            <button
+              type="button"
+              onClick={() =>
+                addItem({
+                  target: `Row ${data.items.length + 1}`,
+                  subItems: [
+                    { id: makeId('s'), svgKey: 'apple', text: 'Apple' },
+                    { id: makeId('s'), svgKey: 'banana', text: 'Banana' },
+                    { id: makeId('s'), svgKey: 'car', text: 'Car' },
+                  ],
+                })
+              }
+              style={addBtnStyle}
+            >
+              <Plus size={15} /> Add Choice Row
+            </button>
+          </div>
+        );
+
+      case 'pair_compare':
+        return (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            {data.items.map((item, idx) => (
+              <div key={item.id} style={rowBoxStyle}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px', gap: '8px' }}>
+                  <input
+                    type="text"
+                    className="input-field"
+                    style={{ flex: 1 }}
+                    placeholder="Comparison prompt e.g. Circle the BIGGER animal"
+                    value={item.target || ''}
+                    onChange={(e) => updateItem(idx, { target: e.target.value })}
+                  />
+                  <button type="button" onClick={() => removeItem(idx)} style={delBtnStyle}>
+                    <Trash2 size={14} />
+                  </button>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                    <div style={miniLabelStyle}>Option A (Left)</div>
+                    {renderGraphicControls(idx, 'left', item.svgKey, item.imageUrl, undefined, true)}
+                    <input
+                      type="text"
+                      className="input-field"
+                      placeholder="Label (optional)"
+                      value={item.text || ''}
+                      onChange={(e) => updateItem(idx, { text: e.target.value })}
+                    />
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                    <div style={miniLabelStyle}>Option B (Right)</div>
+                    {renderGraphicControls(idx, 'right', item.rightSvgKey, item.rightImageUrl, undefined, true)}
+                    <input
+                      type="text"
+                      className="input-field"
+                      placeholder="Label (optional)"
+                      value={item.rightText || ''}
+                      onChange={(e) => updateItem(idx, { rightText: e.target.value })}
+                    />
+                  </div>
+                </div>
+              </div>
+            ))}
+            <button
+              type="button"
+              onClick={() => addItem({ target: 'Tick (✓) the bigger one', svgKey: 'elephant', text: 'Elephant', rightSvgKey: 'mouse', rightText: 'Mouse' })}
+              style={addBtnStyle}
+            >
+              <Plus size={15} /> Add Comparison Pair
+            </button>
+          </div>
+        );
+
+      case 'match_columns': {
+        const isTally = data.items.some((it) => it.tallyValue !== undefined) || (data.subType || '').toLowerCase().includes('tally');
+        return (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            <div style={{ display: 'flex', gap: '10px', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap' }}>
+              <label style={checkLabelStyle}>
+                <input
+                  type="checkbox"
+                  checked={!!cfg.showShadow}
+                  onChange={(e) => updateConfig({ showShadow: e.target.checked })}
+                />
+                Black Silhouette Mode (Right Column)
+              </label>
+              <button
+                type="button"
+                onClick={shuffleMatchRightColumn}
+                style={{
+                  padding: '6px 12px',
+                  borderRadius: '6px',
+                  border: '1px solid #6366f1',
+                  background: '#eef2ff',
+                  color: '#4338ca',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  fontSize: '12px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                }}
+              >
+                <Shuffle size={13} /> Shuffle Right Column
+              </button>
+            </div>
+
+            {data.items.map((item, idx) => (
+              <div key={item.id} style={rowBoxStyle}>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr auto 1fr auto', gap: '10px', alignItems: 'center' }}>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                    <div style={miniLabelStyle}>Column A #{idx + 1}</div>
+                    {isTally ? (
+                      <input
+                        type="number"
+                        min={1}
+                        max={20}
+                        className="input-field"
+                        placeholder="Tally Count"
+                        value={item.tallyValue ?? 3}
+                        onChange={(e) => updateItem(idx, { tallyValue: Math.max(1, Number(e.target.value) || 1) })}
+                      />
+                    ) : (
+                      <>
+                        {renderGraphicControls(idx, 'left', item.svgKey, item.imageUrl, undefined, true)}
+                        <input
+                          type="text"
+                          className="input-field"
+                          placeholder="Left Text (optional)"
+                          value={item.text || ''}
+                          onChange={(e) => updateItem(idx, { text: e.target.value })}
+                        />
+                      </>
+                    )}
+                  </div>
+
+                  <span style={{ fontWeight: 'bold', color: '#64748b' }}>↔</span>
+
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                    <div style={miniLabelStyle}>Column B #{idx + 1}</div>
+                    {renderGraphicControls(idx, 'right', item.rightSvgKey, item.rightImageUrl, undefined, true)}
+                    <input
+                      type="text"
+                      className="input-field"
+                      placeholder="Right Text (optional)"
+                      value={item.rightText || ''}
+                      onChange={(e) => updateItem(idx, { rightText: e.target.value })}
+                    />
+                  </div>
+
+                  <button type="button" onClick={() => removeItem(idx)} style={delBtnStyle}>
+                    <Trash2 size={14} />
+                  </button>
+                </div>
+              </div>
+            ))}
+
+            <button
+              type="button"
+              onClick={() =>
+                addItem(
+                  isTally
+                    ? { tallyValue: 4, rightText: '4' }
+                    : { svgKey: 'apple', text: 'Apple', rightSvgKey: 'apple', rightText: '' }
+                )
+              }
+              style={addBtnStyle}
+            >
+              <Plus size={15} /> Add Match Pair
+            </button>
+          </div>
+        );
+      }
+
+      case 'sequence':
+        return (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            <div style={rowBoxStyle}>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginBottom: '8px' }}>
+                <div>
+                  <div style={miniLabelStyle}>Quick Comma Sequence (Use _ for blank box)</div>
+                  <input
+                    type="text"
+                    className="input-field"
+                    placeholder="e.g. 1, 2, _, 4, _, 6  or  A, B, _, D"
+                    value={data.items.map((it) => (it.isBlank ? '_' : it.text || it.svgKey || '?')).join(', ')}
+                    onChange={(e) => {
+                      const parts = e.target.value.split(',').map((s) => s.trim());
+                      setData((prev) => ({
+                        ...prev,
+                        items: parts.map((p, idx) => {
+                          const existing = prev.items[idx];
+                          const isBlk = p === '_' || p === '?' || p === '';
+                          return {
+                            id: existing?.id || makeId('seq'),
+                            svgKey: isBlk ? undefined : existing?.svgKey,
+                            imageUrl: isBlk ? undefined : existing?.imageUrl,
+                            scale: existing?.scale,
+                            text: isBlk ? '' : p,
+                            isBlank: isBlk,
+                          };
+                        }),
+                      }));
+                    }}
+                  />
+                </div>
+                <div>
+                  <div style={miniLabelStyle}>Step Box Style</div>
+                  <select
+                    className="input-field"
+                    value={cfg.patternStyle || 'boxes'}
+                    onChange={(e) => updateConfig({ patternStyle: e.target.value as 'boxes' | 'circles' | 'ladder' })}
+                  >
+                    <option value="boxes">Connected Squares (→)</option>
+                    <option value="circles">Caterpillar Circles</option>
+                    <option value="ladder">Pattern / Ladder</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            {data.items.map((item, idx) => (
+              <div key={item.id} style={{ ...rowBoxStyle, display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                <strong style={{ minWidth: '28px', fontSize: '13px' }}>#{idx + 1}</strong>
+                {renderGraphicControls(idx, 'left', item.svgKey, item.imageUrl, undefined, true)}
+                <input
+                  type="text"
+                  className="input-field"
+                  style={{ flex: 1, minWidth: '90px' }}
+                  placeholder="Text/Number"
+                  disabled={!!item.isBlank}
+                  value={item.text || ''}
+                  onChange={(e) => updateItem(idx, { text: e.target.value })}
+                />
+                <label style={checkLabelStyle}>
+                  <input
+                    type="checkbox"
+                    checked={!!item.isBlank}
+                    onChange={(e) => updateItem(idx, { isBlank: e.target.checked })}
+                  />
+                  Blank (?)
+                </label>
+                <button type="button" onClick={() => removeItem(idx)} style={delBtnStyle}>
+                  <Trash2 size={14} />
+                </button>
+              </div>
+            ))}
+            <button type="button" onClick={() => addItem({ text: '', isBlank: true, svgKey: undefined })} style={addBtnStyle}>
+              <Plus size={15} /> Add Sequence Step
+            </button>
+          </div>
+        );
+
+      case 'word_search':
+        return (
+          <div style={rowBoxStyle}>
+            <div style={miniLabelStyle}>Hidden Words (Comma-separated — grid builds automatically!)</div>
+            <input
+              type="text"
+              className="input-field"
+              placeholder="e.g. CAT, DOG, SUN, HAT, BAT"
+              value={(cfg.words || []).join(', ')}
+              onChange={(e) => {
+                const words = e.target.value
+                  .split(',')
+                  .map((w) => w.trim().toUpperCase())
+                  .filter(Boolean);
+                updateConfig({ words });
+              }}
+            />
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginTop: '12px' }}>
+              <div>
+                <div style={miniLabelStyle}>Grid Size</div>
+                <select
+                  className="input-field"
+                  value={cfg.gridSize || 8}
+                  onChange={(e) => updateConfig({ gridSize: Number(e.target.value) })}
+                >
+                  <option value={6}>6 x 6 Grid</option>
+                  <option value={8}>8 x 8 Grid</option>
+                  <option value={10}>10 x 10 Grid</option>
+                </select>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'flex-end' }}>
+                <button
+                  type="button"
+                  onClick={() => updateConfig({ mazeSeed: Math.floor(Math.random() * 9000) + 100 })}
+                  style={{ ...addBtnStyle, background: '#eef2ff', color: '#4338ca', borderColor: '#6366f1' }}
+                >
+                  <RefreshCw size={14} /> Reshuffle Letter Grid
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+
+      case 'word_cards': {
+        if (data.layoutType === 'sight_words') {
+          return (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              <div style={rowBoxStyle}>
+                <div style={miniLabelStyle}>Target Words Header (Comma-separated)</div>
+                <input
+                  type="text"
+                  className="input-field"
+                  value={(cfg.words || []).join(', ')}
+                  onChange={(e) => updateConfig({ words: e.target.value.split(',').map((w) => w.trim()).filter(Boolean) })}
+                />
+                <div style={{ ...miniLabelStyle, marginTop: '10px' }}>All Bubbles / Word Chips (Comma-separated)</div>
+                <input
+                  type="text"
+                  className="input-field"
+                  value={data.items.map((it) => it.text || '').join(', ')}
+                  onChange={(e) => {
+                    const list = e.target.value.split(',').map((s) => s.trim());
+                    setData((prev) => ({
+                      ...prev,
+                      items: list.map((w, i) => ({ id: prev.items[i]?.id || makeId('sw'), text: w })),
+                    }));
+                  }}
+                />
+              </div>
+            </div>
+          );
+        }
+
+        if (data.layoutType === 'ten_frame') {
+          return (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              {data.items.map((item, idx) => (
+                <div key={item.id} style={{ ...rowBoxStyle, display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                  <div style={{ flex: 1 }}>
+                    <div style={miniLabelStyle}>Target Number</div>
+                    <input
+                      type="text"
+                      className="input-field"
+                      value={item.text || ''}
+                      onChange={(e) => updateItem(idx, { text: e.target.value })}
+                    />
+                  </div>
+                  <div style={{ width: '130px' }}>
+                    <div style={miniLabelStyle}>Pre-filled Dots (0-10)</div>
+                    <input
+                      type="number"
+                      min={0}
+                      max={10}
+                      className="input-field"
+                      value={item.secondCount || 0}
+                      onChange={(e) => updateItem(idx, { secondCount: Math.max(0, Math.min(10, Number(e.target.value) || 0)) })}
+                    />
+                  </div>
+                  <button type="button" onClick={() => removeItem(idx)} style={delBtnStyle}>
+                    <Trash2 size={14} />
+                  </button>
+                </div>
+              ))}
+              <button type="button" onClick={() => addItem({ text: '7', secondCount: 3 })} style={addBtnStyle}>
+                <Plus size={15} /> Add Ten-Frame Card
+              </button>
+            </div>
+          );
+        }
+
+        return (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            {data.layoutType === 'cvc_words' && (
+              <div style={rowBoxStyle}>
+                <div style={miniLabelStyle}>Vowel Clue Bank (Comma-separated)</div>
+                <input
+                  type="text"
+                  className="input-field"
+                  value={(cfg.words || []).join(', ')}
+                  onChange={(e) => updateConfig({ words: e.target.value.split(',').map((w) => w.trim()).filter(Boolean) })}
+                />
+              </div>
+            )}
+            {data.items.map((item, idx) => (
+              <div key={item.id} style={{ ...rowBoxStyle, display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                {renderGraphicControls(idx, 'left', item.svgKey, item.imageUrl, undefined, true)}
+                <input
+                  type="text"
+                  className="input-field"
+                  style={{ flex: 1, minWidth: '140px' }}
+                  placeholder={data.layoutType === 'unscramble' ? 'Jumbled letters e.g. C T A' : 'Word / Prompt e.g. c _ t'}
+                  value={item.text || ''}
+                  onChange={(e) => updateItem(idx, { text: e.target.value })}
+                />
+                {data.layoutType === 'draw_quantity' && (
+                  <input
+                    type="number"
+                    min={1}
+                    max={20}
+                    className="input-field"
+                    style={{ width: '80px' }}
+                    title="Target count"
+                    value={item.count || 4}
+                    onChange={(e) => updateItem(idx, { count: Number(e.target.value) || 4 })}
+                  />
+                )}
+                <button type="button" onClick={() => removeItem(idx)} style={delBtnStyle}>
+                  <Trash2 size={14} />
+                </button>
+              </div>
+            ))}
+            <button
+              type="button"
+              onClick={() => addItem({ svgKey: 'cat', text: data.layoutType === 'unscramble' ? 'C T A' : 'c _ t' })}
+              style={addBtnStyle}
+            >
+              <Plus size={15} /> Add Card Item
+            </button>
+          </div>
+        );
+      }
+
+      case 'math_visuals':
+        if (data.layoutType === 'before_after') {
+          return (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              {data.items.map((item, idx) => (
+                <div key={item.id} style={{ ...rowBoxStyle, display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <select
+                    className="input-field"
+                    style={{ width: '120px' }}
+                    value={item.mode || 'between'}
+                    onChange={(e) => updateItem(idx, { mode: e.target.value as 'before' | 'after' | 'between' })}
+                  >
+                    <option value="before">Before (_ N)</option>
+                    <option value="after">After (N _)</option>
+                    <option value="between">Between (A _ B)</option>
+                  </select>
+                  <input
+                    type="text"
+                    className="input-field"
+                    style={{ width: '80px' }}
+                    placeholder="Num 1"
+                    value={item.text || ''}
+                    onChange={(e) => updateItem(idx, { text: e.target.value })}
+                  />
+                  {(!item.mode || item.mode === 'between') && (
+                    <input
+                      type="text"
+                      className="input-field"
+                      style={{ width: '80px' }}
+                      placeholder="Num 2"
+                      value={item.rightText || ''}
+                      onChange={(e) => updateItem(idx, { rightText: e.target.value })}
+                    />
+                  )}
+                  <button type="button" onClick={() => removeItem(idx)} style={delBtnStyle}>
+                    <Trash2 size={14} />
+                  </button>
+                </div>
+              ))}
+              <button type="button" onClick={() => addItem({ mode: 'between', text: '14', rightText: '16' })} style={addBtnStyle}>
+                <Plus size={15} /> Add Number Box
+              </button>
+            </div>
+          );
+        }
+
+        return (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            {data.items.map((item, idx) => (
+              <div key={item.id} style={{ ...rowBoxStyle, display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                {renderGraphicControls(idx, 'left', item.svgKey, item.imageUrl, undefined, true)}
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <span style={{ fontSize: '12px', fontWeight: 600 }}>Count 1:</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={20}
+                    className="input-field"
+                    style={{ width: '66px' }}
+                    value={item.count || 3}
+                    onChange={(e) => updateItem(idx, { count: Math.max(1, Number(e.target.value) || 1) })}
+                  />
+                </div>
+                {(data.layoutType === 'quantity_compare' || data.layoutType === 'visual_addition') && (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <span style={{ fontSize: '12px', fontWeight: 600 }}>Count 2:</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={20}
+                      className="input-field"
+                      style={{ width: '66px' }}
+                      value={item.secondCount || 2}
+                      onChange={(e) => updateItem(idx, { secondCount: Math.max(1, Number(e.target.value) || 1) })}
+                    />
+                  </div>
+                )}
+                {data.layoutType === 'cross_subtraction' && (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <span style={{ fontSize: '12px', fontWeight: 600 }}>Crossed:</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={20}
+                      className="input-field"
+                      style={{ width: '66px' }}
+                      value={item.crossCount ?? 2}
+                      onChange={(e) => updateItem(idx, { crossCount: Math.max(0, Number(e.target.value) || 0) })}
+                    />
+                  </div>
+                )}
+                {data.layoutType === 'count_mcq' && (
+                  <input
+                    type="text"
+                    className="input-field"
+                    style={{ flex: 1, minWidth: '120px' }}
+                    placeholder="Choices e.g. 3, 4, 5"
+                    value={(item.choices || []).join(', ')}
+                    onChange={(e) => updateItem(idx, { choices: e.target.value.split(',').map((c) => c.trim()).filter(Boolean) })}
+                  />
+                )}
+                <button type="button" onClick={() => removeItem(idx)} style={delBtnStyle}>
+                  <Trash2 size={14} />
+                </button>
+              </div>
+            ))}
+            <button
+              type="button"
+              onClick={() => addItem({ svgKey: 'apple', count: 4, secondCount: 2, crossCount: 1, choices: ['3', '4', '5'] })}
+              style={addBtnStyle}
+            >
+              <Plus size={15} /> Add Visual Math Row
+            </button>
+          </div>
+        );
+
+      case 'sorting_bins':
+        return (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            <div style={rowBoxStyle}>
+              <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '10px' }}>
+                <div>
+                  <div style={miniLabelStyle}>Category Bins (Comma-separated)</div>
+                  <input
+                    type="text"
+                    className="input-field"
+                    value={(cfg.bins || []).join(', ')}
+                    onChange={(e) => updateConfig({ bins: e.target.value.split(',').map((b) => b.trim()).filter(Boolean) })}
+                  />
+                </div>
+                <div>
+                  <div style={miniLabelStyle}>Print Layout</div>
+                  <select
+                    className="input-field"
+                    value={cfg.sortMode || 'bins'}
+                    onChange={(e) => updateConfig({ sortMode: e.target.value as 'bins' | 'boxes' })}
+                  >
+                    <option value="bins">Word/Picture Pool + Sorting Bins</option>
+                    <option value="boxes">Cards with Initials Circles</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+            {data.items.map((item, idx) => (
+              <div key={item.id} style={{ ...rowBoxStyle, display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                {renderGraphicControls(idx, 'left', item.svgKey, item.imageUrl, undefined, true)}
+                <input
+                  type="text"
+                  className="input-field"
+                  style={{ flex: 1, minWidth: '120px' }}
+                  placeholder="Word/Item Label"
+                  value={item.text || ''}
+                  onChange={(e) => updateItem(idx, { text: e.target.value })}
+                />
+                <div style={{ display: 'flex', gap: '4px' }}>
+                  {COLOR_SWATCHES.slice(0, 5).map((sw) => (
+                    <button
+                      key={sw}
+                      type="button"
+                      onClick={() => updateItem(idx, { color: sw })}
+                      style={{
+                        width: '20px',
+                        height: '20px',
+                        borderRadius: '50%',
+                        background: sw,
+                        border: item.color === sw ? '2px solid #000' : '1px solid #cbd5e1',
+                        cursor: 'pointer',
+                      }}
+                    />
+                  ))}
+                </div>
+                <button type="button" onClick={() => removeItem(idx)} style={delBtnStyle}>
+                  <Trash2 size={14} />
+                </button>
+              </div>
+            ))}
+            <button type="button" onClick={() => addItem({ svgKey: 'apple', text: 'Apple' })} style={addBtnStyle}>
+              <Plus size={15} /> Add Sorting Item
+            </button>
+          </div>
+        );
+
+      case 'prepositions':
+        return (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            {data.items.map((item, idx) => (
+              <div key={item.id} style={rowBoxStyle}>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr auto', gap: '10px', alignItems: 'center', marginBottom: '8px' }}>
+                  <select
+                    className="input-field"
+                    value={item.preposition || 'on'}
+                    onChange={(e) => updateItem(idx, { preposition: e.target.value as KidsActivityItem['preposition'] })}
+                  >
+                    {PREPOSITION_OPTIONS.map((p) => (
+                      <option key={p} value={p}>
+                        Scene: {p.toUpperCase()}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="text"
+                    className="input-field"
+                    placeholder="Sentence e.g. The ball is ___ the table."
+                    value={item.text || ''}
+                    onChange={(e) => updateItem(idx, { text: e.target.value })}
+                  />
+                  <button type="button" onClick={() => removeItem(idx)} style={delBtnStyle}>
+                    <Trash2 size={14} />
+                  </button>
+                </div>
+                <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
+                  <input
+                    type="text"
+                    className="input-field"
+                    style={{ flex: 1 }}
+                    placeholder="Choices e.g. in, on, under"
+                    value={(item.choices || []).join(', ')}
+                    onChange={(e) => updateItem(idx, { choices: e.target.value.split(',').map((c) => c.trim()).filter(Boolean) })}
+                  />
+                  <label style={{ ...addBtnStyle, width: 'auto', padding: '6px 10px', fontSize: '12px' }}>
+                    <Upload size={12} /> Custom Picture
+                    <input
+                      type="file"
+                      accept="image/*"
+                      style={{ display: 'none' }}
+                      onChange={(e) => handleUploadImage(idx, 'left', e.target.files?.[0])}
+                    />
+                  </label>
+                </div>
+              </div>
+            ))}
+            <button
+              type="button"
+              onClick={() => addItem({ preposition: 'under', text: 'The ball is ___ the table.', choices: ['on', 'under', 'in'] })}
+              style={addBtnStyle}
+            >
+              <Plus size={15} /> Add Preposition Card
+            </button>
+          </div>
+        );
+
+      default:
+        return (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            {data.items.map((item, idx) => (
+              <div key={item.id} style={{ ...rowBoxStyle, display: 'flex', alignItems: 'center', gap: '10px' }}>
+                {renderGraphicControls(idx, 'left', item.svgKey, item.imageUrl, undefined, true)}
+                <input
+                  type="text"
+                  className="input-field"
+                  style={{ flex: 1 }}
+                  value={item.text || ''}
+                  onChange={(e) => updateItem(idx, { text: e.target.value })}
+                />
+                <button type="button" onClick={() => removeItem(idx)} style={delBtnStyle}>
+                  <Trash2 size={14} />
+                </button>
+              </div>
+            ))}
+            <button type="button" onClick={() => addItem({ svgKey: 'star', text: 'Item' })} style={addBtnStyle}>
+              <Plus size={15} /> Add Item
+            </button>
+          </div>
+        );
+    }
+  };
+
+  const filteredArt = ARTWORK_LIBRARY.filter((a) => {
+    const catOk = artCategory === 'All' || a.category === artCategory;
+    const searchOk = !artSearch.trim() || a.label.toLowerCase().includes(artSearch.trim().toLowerCase());
+    return catOk && searchOk;
+  });
+
+  return (
+    <div style={{ position: 'fixed', inset: 0, background: 'rgba(15, 23, 42, 0.65)', zIndex: 100000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px' }}>
+      <div
+        style={{
+          background: '#ffffff',
+          borderRadius: '16px',
+          width: '96vw',
+          maxWidth: '1320px',
+          height: '92vh',
+          display: 'flex',
+          flexDirection: 'column',
+          overflow: 'hidden',
+          boxShadow: '0 25px 50px -12px rgba(0,0,0,0.35)',
+        }}
+      >
+        {/* Modal Header */}
+        <div
+          style={{
+            padding: '16px 24px',
+            background: 'linear-gradient(135deg, #6366f1 0%, #7c3aed 100%)',
+            color: '#fff',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '12px',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+            <span style={{ fontSize: '28px' }}>{matchedTemplate?.icon || '🧩'}</span>
+            <div>
+              <h2 style={{ margin: 0, fontSize: '19px', fontWeight: 700 }}>{data.subType || 'Activity Customizer'}</h2>
+              <div style={{ fontSize: '12px', opacity: 0.9 }}>
+                {matchedTemplate?.category || 'Activity Builder'} • Readymade Question + Full Teacher Customization
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            style={{ background: 'rgba(255,255,255,0.2)', border: 'none', borderRadius: '8px', padding: '6px 10px', color: '#fff', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '4px' }}
+          >
+            <X size={18} /> Close
+          </button>
+        </div>
+
+        {/* Readymade Presets Bar */}
+        {matchedTemplate && matchedTemplate.presets.length > 0 && (
+          <div
+            style={{
+              padding: '10px 24px',
+              background: '#f5f3ff',
+              borderBottom: '1px solid #ddd6fe',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '10px',
+              flexWrap: 'wrap',
+            }}
+          >
+            <span style={{ fontSize: '12px', fontWeight: 700, color: '#5b21b6', display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <Sparkles size={14} /> Readymade Question Sets:
+            </span>
+            {matchedTemplate.presets.map((preset, pIdx) => {
+              const active = activePresetIdx === pIdx;
+              return (
+                <button
+                  key={preset.name}
+                  type="button"
+                  onClick={() => applyPreset(pIdx)}
+                  style={{
+                    padding: '6px 12px',
+                    borderRadius: '20px',
+                    border: active ? '2px solid #6d28d9' : '1px solid #c4b5fd',
+                    background: active ? '#6d28d9' : '#fff',
+                    color: active ? '#fff' : '#4c1d95',
+                    fontSize: '12px',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {preset.name}
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Split Editor + Live Paper Preview */}
+        <div style={{ flex: 1, display: 'grid', gridTemplateColumns: '1.1fr 0.9fr', overflow: 'hidden' }}>
+          {/* Left Pane: Customization Form */}
+          <div style={{ padding: '20px 24px', overflowY: 'auto', borderRight: '1px solid #e2e8f0', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+            {/* Common Instruction, Marks & Print Styling */}
+            <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '10px', padding: '14px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 90px', gap: '12px', marginBottom: '10px' }}>
+                <div>
+                  <div style={miniLabelStyle}>Question Instruction (Printed Heading)</div>
+                  <input
+                    type="text"
+                    className="input-field"
+                    value={data.instruction}
+                    onChange={(e) => setData((prev) => ({ ...prev, instruction: e.target.value }))}
+                  />
+                </div>
+                <div>
+                  <div style={miniLabelStyle}>Marks</div>
+                  <input
+                    type="number"
+                    min={1}
+                    max={50}
+                    className="input-field"
+                    value={data.marks ?? 4}
+                    onChange={(e) => setData((prev) => ({ ...prev, marks: Math.max(1, Number(e.target.value) || 1) }))}
+                  />
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', gap: '14px', flexWrap: 'wrap', alignItems: 'center' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <span style={{ fontSize: '12px', fontWeight: 600 }}>Columns:</span>
+                  <select
+                    className="input-field"
+                    style={{ width: '68px', padding: '4px 8px' }}
+                    value={cfg.columns || 3}
+                    onChange={(e) => updateConfig({ columns: Number(e.target.value) })}
+                  >
+                    <option value={1}>1</option>
+                    <option value={2}>2</option>
+                    <option value={3}>3</option>
+                    <option value={4}>4</option>
+                    <option value={5}>5</option>
+                  </select>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <span style={{ fontSize: '12px', fontWeight: 600 }}>Picture Size:</span>
+                  <select
+                    className="input-field"
+                    style={{ width: '92px', padding: '4px 8px' }}
+                    value={cfg.imageSize || 'medium'}
+                    onChange={(e) => updateConfig({ imageSize: e.target.value as 'small' | 'medium' | 'large' })}
+                  >
+                    <option value="small">Small</option>
+                    <option value="medium">Medium</option>
+                    <option value="large">Large</option>
+                  </select>
+                </div>
+
+                <label style={checkLabelStyle}>
+                  <input
+                    type="checkbox"
+                    checked={!!cfg.inkSaver}
+                    onChange={(e) => updateConfig({ inkSaver: e.target.checked })}
+                  />
+                  B&amp;W Ink-Saver Print
+                </label>
+
+                <label style={checkLabelStyle}>
+                  <input
+                    type="checkbox"
+                    checked={cfg.showLabels !== false}
+                    onChange={(e) => updateConfig({ showLabels: e.target.checked })}
+                  />
+                  Show Labels
+                </label>
+
+                <label style={checkLabelStyle}>
+                  <input
+                    type="checkbox"
+                    checked={!!cfg.showCheckboxes}
+                    onChange={(e) => updateConfig({ showCheckboxes: e.target.checked })}
+                  />
+                  Answer Circles
+                </label>
+              </div>
+            </div>
+
+            {/* Mode-Specific Customization */}
+            <div>
+              <div style={{ fontSize: '13px', fontWeight: 700, color: '#0f172a', marginBottom: '10px', textTransform: 'uppercase', letterSpacing: '0.4px' }}>
+                Customize Question Content
+              </div>
+              {renderModeSpecificControls()}
+            </div>
+          </div>
+
+          {/* Right Pane: Live A4 Printable Paper Preview */}
+          <div style={{ background: '#f1f5f9', padding: '20px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <span style={{ fontSize: '12px', fontWeight: 700, color: '#334155', display: 'flex', alignItems: 'center', gap: '6px', textTransform: 'uppercase' }}>
+                <Eye size={15} color="#4f46e5" /> Live Print Paper Preview
+              </span>
+              <span style={{ fontSize: '11px', color: '#64748b' }}>
+                Exactly how it appears on the question paper
+              </span>
+            </div>
+
+            <div
+              style={{
+                background: '#ffffff',
+                border: '1px solid #cbd5e1',
+                borderRadius: '8px',
+                padding: '22px',
+                boxShadow: '0 4px 12px rgba(0,0,0,0.06)',
+                color: '#000',
+                fontFamily: "'Times New Roman', serif",
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', fontWeight: 'bold', borderBottom: '1px dashed #cbd5e1', paddingBottom: '6px', marginBottom: '12px' }}>
+                <span>Q. Sample Question Layout</span>
+                <span>[{data.marks ?? 4}]</span>
+              </div>
+              <KidsActivityRenderer block={data} />
+            </div>
+          </div>
+        </div>
+
+        {/* Footer */}
+        <div
+          style={{
+            padding: '14px 24px',
+            borderTop: '1px solid #e2e8f0',
+            background: '#f8fafc',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+          }}
+        >
+          <span style={{ fontSize: '12px', color: '#64748b' }}>
+            {isCompressing ? 'Compressing uploaded picture...' : 'Changes update the paper live after saving.'}
+          </span>
+          <div style={{ display: 'flex', gap: '10px' }}>
+            <button type="button" className="btn-secondary" onClick={onClose}>
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn-primary"
+              disabled={isCompressing}
+              onClick={() => onSave(data)}
+              style={{ padding: '10px 22px', fontWeight: 700 }}
+            >
+              Save &amp; Add to Question Paper
             </button>
           </div>
         </div>
-      );
-    }
+      </div>
 
-    if (field.type === 'image_pairs') {
-      return (
-        <div>
-          <label className="input-label" style={{ marginBottom: '12px', display: 'block' }}>{field.label}</label>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-            {data.items.map((item) => (
-              <div key={item.id} style={{ display: 'flex', gap: '16px', alignItems: 'center', background: '#f9fafb', padding: '16px', borderRadius: '12px' }}>
-                <div style={{ flex: 1, position: 'relative', height: '100px', border: '2px dashed #d1d5db', borderRadius: '8px', background: 'white', display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }}>
-                  {item.imageUrl ? <img src={item.imageUrl} style={{ width: '100%', height: '100%', objectFit: 'contain' }} /> : <span>Left Image</span>}
-                  <input type="file" accept="image/*" onChange={e => e.target.files && handleImageUpload(e.target.files[0], item.id, false)} style={{ position: 'absolute', width: '100%', height: '100%', opacity: 0, cursor: 'pointer' }} />
-                </div>
-                <div>??</div>
-                <div style={{ flex: 1, position: 'relative', height: '100px', border: '2px dashed #d1d5db', borderRadius: '8px', background: 'white', display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }}>
-                  {item.matchId ? <img src={item.matchId} style={{ width: '100%', height: '100%', objectFit: 'contain' }} /> : <span>Right Image</span>}
-                  <input type="file" accept="image/*" onChange={e => e.target.files && handleImageUpload(e.target.files[0], item.id, true)} style={{ position: 'absolute', width: '100%', height: '100%', opacity: 0, cursor: 'pointer' }} />
-                </div>
-                <button className="icon-btn" style={{ color: 'red' }} onClick={() => removeItem(item.id)}><Trash size={16} /></button>
+      {/* SVG Clip-Art Picker Popover Modal */}
+      {pickerTarget && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(15, 23, 42, 0.55)',
+            zIndex: 100001,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '20px',
+          }}
+        >
+          <div
+            style={{
+              background: '#fff',
+              borderRadius: '14px',
+              width: '760px',
+              maxWidth: '94vw',
+              maxHeight: '82vh',
+              display: 'flex',
+              flexDirection: 'column',
+              overflow: 'hidden',
+              boxShadow: '0 20px 45px rgba(0,0,0,0.35)',
+            }}
+          >
+            <div style={{ padding: '14px 20px', borderBottom: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <h3 style={{ margin: 0, fontSize: '17px' }}>Choose Built-in Printable Clip-Art</h3>
+              <button type="button" onClick={() => setPickerTarget(null)} style={{ border: 'none', background: 'none', cursor: 'pointer' }}>
+                <X size={20} />
+              </button>
+            </div>
+
+            <div style={{ padding: '12px 20px', borderBottom: '1px solid #f1f5f9', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              <input
+                type="text"
+                className="input-field"
+                placeholder="Search icon (apple, cat, star, bus, tree, doctor...)"
+                value={artSearch}
+                onChange={(e) => setArtSearch(e.target.value)}
+              />
+              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                {ART_CATEGORIES.map((c) => (
+                  <button
+                    key={c}
+                    type="button"
+                    onClick={() => setArtCategory(c)}
+                    style={{
+                      padding: '4px 10px',
+                      fontSize: '12px',
+                      borderRadius: '16px',
+                      border: artCategory === c ? '1.5px solid #4f46e5' : '1px solid #cbd5e1',
+                      background: artCategory === c ? '#eef2ff' : '#fff',
+                      color: artCategory === c ? '#4338ca' : '#475569',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {c}
+                  </button>
+                ))}
               </div>
-            ))}
-            <button className="btn-secondary" style={{ width: '100%' }} onClick={addItem}><Plus size={16} /> Add Pair</button>
-          </div>
-        </div>
-      );
-    }
-    
-    return <div style={{ color: 'red' }}>Unsupported field type: {field.type}</div>;
-  };
+            </div>
 
-  const finalSave = () => {
-    // If it's image_pairs, we need to convert the hacky matchId back into actual items for the match_columns renderer
-    if (template.editorFields.some(f => f.type === 'image_pairs')) {
-      const finalItems: KidsActivityItem[] = [];
-      data.items.forEach(it => {
-        finalItems.push({ id: it.id + '_L', imageUrl: it.imageUrl });
-        finalItems.push({ id: it.id + '_R', imageUrl: it.matchId });
-      });
-      // The KidsMatchRenderer expects the first half to be left, second half to be right!
-      const lefts = data.items.map(it => ({ id: it.id + '_L', imageUrl: it.imageUrl }));
-      const rights = data.items.map(it => ({ id: it.id + '_R', imageUrl: it.matchId }));
-      onSave({ ...data, items: [...lefts, ...rights] });
-    } else {
-      onSave(data);
-    }
-  };
-
-  return (
-    <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(0,0,0,0.6)', zIndex: 99999, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-      <div style={{ background: 'white', borderRadius: '16px', width: '800px', maxWidth: '95vw', maxHeight: '90vh', display: 'flex', flexDirection: 'column', boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.1)' }}>
-        <div style={{ padding: '24px', borderBottom: '1px solid #e5e7eb', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: '#f9fafb', borderRadius: '16px 16px 0 0' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
-            <div style={{ fontSize: '32px' }}>{template.icon}</div>
-            <div>
-              <h2 style={{ margin: 0, fontSize: '20px', color: '#111827' }}>{template.title}</h2>
-              <p style={{ margin: 0, fontSize: '14px', color: '#6b7280' }}>{template.category}</p>
+            <div style={{ padding: '16px 20px', overflowY: 'auto', display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(96px, 1fr))', gap: '10px' }}>
+              {filteredArt.map((art) => (
+                <button
+                  key={art.key}
+                  type="button"
+                  onClick={() => handleSelectClipart(art.key)}
+                  style={{
+                    border: '1px solid #e2e8f0',
+                    borderRadius: '10px',
+                    padding: '10px 6px',
+                    background: '#fff',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    gap: '6px',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <ArtworkIcon svgKey={art.key} size={38} />
+                  <span style={{ fontSize: '11px', fontWeight: 600, color: '#334155', textAlign: 'center' }}>{art.label}</span>
+                </button>
+              ))}
             </div>
           </div>
-          <button className="icon-btn" onClick={onClose}><X size={24} /></button>
         </div>
-        
-        <div style={{ padding: '24px', overflowY: 'auto', flex: 1, display: 'flex', flexDirection: 'column', gap: '24px' }}>
-          
-          <div>
-            <label className="input-label">Question Text / Instruction for Kids</label>
-            <input className="glass-input" value={data.instruction} onChange={e => setData({...data, instruction: e.target.value})} placeholder={template.description} style={{ fontSize: '16px', padding: '12px' }} />
-          </div>
-
-          <div style={{ borderTop: '1px solid #e5e7eb', paddingTop: '24px' }}>
-            {template.editorFields.map((field, i) => (
-              <div key={i} style={{ marginBottom: '24px' }}>
-                {renderField(field)}
-              </div>
-            ))}
-          </div>
-
-          <div style={{ display: 'flex', gap: '16px', alignItems: 'center', background: '#f3f4f6', padding: '16px', borderRadius: '12px' }}>
-             <div style={{ flex: 1 }}>
-               <label className="input-label" style={{ marginBottom: 0 }}>Marks (Optional)</label>
-             </div>
-             <input type="number" className="glass-input" style={{ width: '100px' }} value={data.marks || ''} onChange={e => setData({...data, marks: parseInt(e.target.value) || undefined})} />
-             {template.layoutEngine === 'grid' && (
-               <>
-                <div style={{ flex: 1, textAlign: 'right' }}>
-                  <label className="input-label" style={{ marginBottom: 0 }}>Columns</label>
-                </div>
-                <select className="glass-input" style={{ width: '120px' }} value={data.config.columns || 4} onChange={e => setData({...data, config: {...data.config, columns: parseInt(e.target.value)}})}>
-                  <option value={2}>2 Columns</option>
-                  <option value={3}>3 Columns</option>
-                  <option value={4}>4 Columns</option>
-                </select>
-               </>
-             )}
-          </div>
-        </div>
-        
-        <div style={{ padding: '24px', borderTop: '1px solid #e5e7eb', display: 'flex', justifyContent: 'flex-end', gap: '12px', background: '#f9fafb', borderRadius: '0 0 16px 16px' }}>
-          <button className="btn-secondary" onClick={onClose} style={{ padding: '10px 24px' }}>Cancel</button>
-          <button className="btn-primary" onClick={finalSave} style={{ padding: '10px 32px', fontSize: '16px' }}>Save {template.title}</button>
-        </div>
-      </div>
+      )}
     </div>
   );
+};
+
+const rowBoxStyle: React.CSSProperties = {
+  background: '#f8fafc',
+  border: '1px solid #e2e8f0',
+  borderRadius: '10px',
+  padding: '12px',
+};
+
+const miniLabelStyle: React.CSSProperties = {
+  fontSize: '11px',
+  fontWeight: 700,
+  color: '#475569',
+  marginBottom: '4px',
+};
+
+const checkLabelStyle: React.CSSProperties = {
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '6px',
+  fontSize: '12px',
+  fontWeight: 600,
+  color: '#334155',
+  cursor: 'pointer',
+};
+
+const delBtnStyle: React.CSSProperties = {
+  padding: '5px 8px',
+  borderRadius: '6px',
+  border: '1px solid #fecaca',
+  background: '#fef2f2',
+  color: '#dc2626',
+  fontSize: '12px',
+  fontWeight: 600,
+  cursor: 'pointer',
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: '4px',
+};
+
+const addBtnStyle: React.CSSProperties = {
+  width: '100%',
+  padding: '9px',
+  borderRadius: '8px',
+  border: '1.5px dashed #94a3b8',
+  background: '#fff',
+  color: '#334155',
+  fontSize: '13px',
+  fontWeight: 700,
+  cursor: 'pointer',
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  gap: '6px',
 };
 
 export default KidsActivityEditor;

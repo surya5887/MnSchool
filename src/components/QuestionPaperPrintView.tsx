@@ -391,7 +391,9 @@ const QuestionPaperPrintView: React.FC<QuestionPaperProps> = ({ paperData, onClo
                                 <div dangerouslySetInnerHTML={{ __html: q.text.replace(/\n/g, '<br/>') }} />
                               </div>
                             ) : (
-                              <div dangerouslySetInnerHTML={{ __html: q.text.replace(/\n/g, '<br/>') }} />
+                              q.text?.trim() && !q.blocks?.some(b => b.type === 'kids_activity' && (b as any).instruction?.trim() === q.text?.trim()) ? (
+                                <div dangerouslySetInnerHTML={{ __html: q.text.replace(/\n/g, '<br/>') }} />
+                              ) : null
                             )}
                             
                             {q.image && (
