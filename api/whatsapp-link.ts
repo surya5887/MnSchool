@@ -1,4 +1,4 @@
-import makeWASocket, { DisconnectReason, delay, makeCacheableSignalKeyStore } from '@whiskeysockets/baileys';
+import makeWASocket, { DisconnectReason, delay } from '@whiskeysockets/baileys';
 import { useFirebaseAuthState } from './useFirebaseAuthState.js';
 import { WA_BROWSER_DESC, WA_SESSION_ID, getLatestWaVersion, silentLogger } from './_waClient.js';
 
@@ -56,13 +56,11 @@ export default async function handler(req: any, res: any) {
   try {
     sendEvent({ status: 'info', message: 'Preparing fresh WhatsApp session...' });
 
-    const { state, saveCreds, flush, clearSession } = await useFirebaseAuthState(WA_SESSION_ID);
+    const { clearSession } = await useFirebaseAuthState(WA_SESSION_ID);
     await clearSession();
 
-    // Reinitialize fresh auth state after wipe
     const freshAuth = await useFirebaseAuthState(WA_SESSION_ID);
     const version = await getLatestWaVersion();
-    const keyStore = makeCacheableSignalKeyStore(freshAuth.state.keys as any, silentLogger);
 
     sendEvent({ status: 'info', message: 'Connecting to WhatsApp servers...' });
 
@@ -78,14 +76,16 @@ export default async function handler(req: any, res: any) {
         version,
         auth: {
           creds: freshAuth.state.creds,
-          keys: keyStore,
+          keys: freshAuth.state.keys as any,
         },
         logger: silentLogger,
         syncFullHistory: false,
+        shouldSyncHistoryMessage: () => false,
+        fireInitQueries: false,
         markOnlineOnConnect: false,
         generateHighQualityLinkPreview: false,
-        connectTimeoutMs: 25000,
-        defaultQueryTimeoutMs: 25000,
+        connectTimeoutMs: 20000,
+        defaultQueryTimeoutMs: 15000,
         browser: WA_BROWSER_DESC,
       });
 
@@ -126,11 +126,9 @@ export default async function handler(req: any, res: any) {
           isConnected = true;
           sendEvent({ status: 'info', message: 'Saving secure session keys...' });
 
-          // Wait briefly so initial pairing Signal keys & device lists finish arriving, then flush ALL to Firestore
-          await delay(3000);
+          await delay(2500);
           await freshAuth.saveCreds();
           await freshAuth.flush();
-          await flush();
 
           const rawId = sock.user?.id || freshAuth.state.creds?.me?.id || '';
           const phone = rawId ? '+' + rawId.split(':')[0].split('@')[0] : '';
@@ -155,13 +153,8 @@ export default async function handler(req: any, res: any) {
       }
     });
 
-    // Keep unused ref check satisfied
-    void state;
-    void saveCreds;
-
     connectToWA(0);
 
-    // Stay safely inside Vercel's 60s Hobby maxDuration
     hardTimeout = setTimeout(() => {
       if (!isConnected && !streamClosed) {
         sendEvent({ status: 'timeout', message: 'QR scan time limit reached (55s). Please generate a fresh QR code.' });

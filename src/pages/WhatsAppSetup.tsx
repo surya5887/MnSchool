@@ -33,6 +33,7 @@ const WhatsAppSetup: React.FC = () => {
   const [error, setError] = useState('');
   const [verifyingLive, setVerifyingLive] = useState(false);
   const [liveVerifiedNote, setLiveVerifiedNote] = useState<string | null>(null);
+  const [liveVerifiedOk, setLiveVerifiedOk] = useState<boolean>(true);
 
   const [showPasswordModal, setShowPasswordModal] = useState(false);
   const [securityAction, setSecurityAction] = useState<SecurityAction>('link');
@@ -64,10 +65,11 @@ const WhatsAppSetup: React.FC = () => {
           setConnectedNumber(data.number);
           setConnected(true);
           if (verifyLive) {
+            setLiveVerifiedOk(Boolean(data.verified));
             setLiveVerifiedNote(
               data.verified
                 ? 'Live Check Passed: Phone connection is active & working!'
-                : data.warning || 'Stored session found, live ping inconclusive.'
+                : data.warning || 'Stored session found, live ping failed.'
             );
           }
         } else {
@@ -164,6 +166,7 @@ const WhatsAppSetup: React.FC = () => {
             setLoading(false);
             setQrCode(null);
             setError('');
+            setLiveVerifiedOk(true);
             setLiveVerifiedNote('Paired & session keys saved securely!');
             toast.success('WhatsApp Linked Successfully!');
             closeActiveStream();
@@ -396,7 +399,7 @@ const WhatsAppSetup: React.FC = () => {
                 )}
 
                 {liveVerifiedNote && (
-                  <div style={{ fontSize: '0.84rem', color: '#15803d', fontWeight: 600, marginBottom: '16px' }}>
+                  <div style={{ fontSize: '0.84rem', color: liveVerifiedOk ? '#15803d' : '#b91c1c', fontWeight: 600, marginBottom: '16px' }}>
                     {liveVerifiedNote}
                   </div>
                 )}

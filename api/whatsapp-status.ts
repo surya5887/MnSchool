@@ -4,7 +4,7 @@ import { dbNode as db } from './firebase-node.js';
 import { useFirebaseAuthState } from './useFirebaseAuthState.js';
 import { WA_SESSION_ID, WhatsAppSessionError, withWhatsAppSocket } from './_waClient.js';
 
-export const maxDuration = 30;
+export const maxDuration = 60;
 
 export default async function handler(req: any, res: any) {
   if (req.method === 'GET') {
@@ -35,7 +35,7 @@ export default async function handler(req: any, res: any) {
 
       // Live verification requested: perform actual socket handshake check
       try {
-        await withWhatsAppSocket(async () => true, { timeoutMs: 14000 });
+        await withWhatsAppSocket(async () => true, { timeoutMs: 25000 });
         return res.status(200).json({ connected: true, verified: true, number: storedNumber });
       } catch (err: any) {
         if (err instanceof WhatsAppSessionError && err.code === 'SESSION_EXPIRED') {
@@ -50,7 +50,7 @@ export default async function handler(req: any, res: any) {
           connected: true,
           verified: false,
           number: storedNumber,
-          warning: err?.message || 'Could not reach WhatsApp servers right now.',
+          warning: err?.message || 'Could not verify live WhatsApp connection right now.',
         });
       }
     } catch (error: any) {
@@ -65,7 +65,6 @@ export default async function handler(req: any, res: any) {
     }
 
     try {
-      // Best-effort graceful remote logout before wiping local Firestore session
       try {
         await withWhatsAppSocket(
           async (sock) => {
@@ -74,7 +73,7 @@ export default async function handler(req: any, res: any) {
           { timeoutMs: 6000 }
         );
       } catch {
-        // Ignore if already offline or expired
+        // Ignore if offline or expired
       }
 
       const { clearSession } = await useFirebaseAuthState(WA_SESSION_ID);
