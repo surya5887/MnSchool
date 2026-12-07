@@ -12,6 +12,14 @@ import { getAttendance } from '../services/attendanceService';
 import { getSchoolSettings, saveSchoolSettings, type SchoolSettingsData } from '../services/settingsService';
 import { getVehicles, type VehicleData } from '../services/transportService';
 import { addTransaction } from '../services/financeService';
+import {
+  getAllTimetables,
+  getAllTimetableStructures,
+  doesEntryMatchTeacher,
+  type TimetableEntry,
+  type TimetableStructure,
+} from '../services/timetableService';
+import TeacherLectureModal from '../components/TeacherLectureModal';
 
 const StatCard = ({ title, value, icon: Icon, bgGradient, delay }: {title: string, value: string, icon: any, bgGradient: string, delay: number}) => (
   <motion.div 
@@ -56,6 +64,9 @@ const Dashboard: React.FC = () => {
   const [vehicles, setVehicles] = useState<VehicleData[]>([]);
   const [loading, setLoading] = useState(true);
   const [billingLoading, setBillingLoading] = useState(false);
+  const [allTimetables, setAllTimetables] = useState<TimetableEntry[]>([]);
+  const [allStructures, setAllStructures] = useState<Record<string, TimetableStructure>>({});
+  const [showLectureModal, setShowLectureModal] = useState(false);
 
   const authUser = JSON.parse(localStorage.getItem('authUser') || sessionStorage.getItem('authUser') || '{}');
   const role = String(authUser.role || 'Admin').trim();
@@ -102,6 +113,15 @@ const Dashboard: React.FC = () => {
         setClasses(classesData);
         setSettings(settingsData);
         setVehicles(vehiclesData);
+
+        if (isTeacher) {
+          const [ttData, structData] = await Promise.all([
+            getAllTimetables(),
+            getAllTimetableStructures()
+          ]);
+          setAllTimetables(ttData);
+          setAllStructures(structData);
+        }
 
         const today = new Date().toISOString().split('T')[0];
         // Fetch all attendance for today across all classes
@@ -301,6 +321,16 @@ const Dashboard: React.FC = () => {
   const absentCount = myStudentsList.filter(s => s.id && todayAttendance[s.id] === 'Absent').length;
   const unmarkedCount = myStudentsCount - presentCount - absentCount;
 
+  const todayDayName = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][new Date().getDay()];
+  const todayLecturesCount = useMemo(() => {
+    if (!isTeacher) return 0;
+    return allTimetables.filter(
+      (entry) =>
+        entry.day?.toLowerCase() === todayDayName.toLowerCase() &&
+        doesEntryMatchTeacher(entry, authUser.name || '', authUser.id)
+    ).length;
+  }, [isTeacher, allTimetables, todayDayName, authUser.name, authUser.id]);
+
   return (
     <div style={{ maxWidth: '1400px', margin: '0 auto', paddingBottom: '40px', paddingTop: '16px' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '32px', flexWrap: 'wrap', gap: '20px' }}>
@@ -363,6 +393,42 @@ const Dashboard: React.FC = () => {
             {/* Quick Actions (Right Side) */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
               <h4 style={{ margin: 0, color: 'var(--text-muted)', fontSize: '1.2rem', fontWeight: 700 }}>Quick Actions</h4>
+              <button
+                type="button"
+                onClick={() => setShowLectureModal(true)}
+                style={{
+                  background: 'linear-gradient(135deg, rgba(79, 70, 229, 0.14) 0%, rgba(124, 58, 237, 0.1) 100%)',
+                  padding: '16px 20px',
+                  borderRadius: '16px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '12px',
+                  border: '1.5px solid rgba(99, 102, 241, 0.35)',
+                  color: 'var(--text-main)',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  width: '100%',
+                  textAlign: 'left',
+                  flexWrap: 'wrap',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
+                  <div style={{ background: '#4f46e5', color: 'white', padding: '12px', borderRadius: '12px', display: 'flex' }}>
+                    <Clock size={24} />
+                  </div>
+                  <div>
+                    <div style={{ fontSize: '1.1rem', fontWeight: 700, color: '#1e1b4b' }}>My Lecture Timetable</div>
+                    <div style={{ fontSize: '0.82rem', color: '#4338ca', fontWeight: 600 }}>
+                      Dekhein kis time &amp; kis class mein Lecture hai
+                    </div>
+                  </div>
+                </div>
+                <span style={{ background: '#4f46e5', color: 'white', padding: '5px 12px', borderRadius: '20px', fontSize: '0.78rem', fontWeight: 700, whiteSpace: 'nowrap' }}>
+                  {todayLecturesCount} {todayLecturesCount === 1 ? 'Lecture' : 'Lectures'} Today
+                </span>
+              </button>
+
               <a href="/attendance" style={{ textDecoration: 'none', background: 'rgba(255,255,255,0.6)', padding: '16px 20px', borderRadius: '16px', display: 'flex', alignItems: 'center', gap: '16px', border: '1px solid var(--glass-border)', color: 'var(--text-main)', fontWeight: 600 }}>
                 <div style={{ background: '#dcfce7', color: '#166534', padding: '12px', borderRadius: '12px' }}><CheckCircle2 size={24} /></div>
                 <span style={{ fontSize: '1.1rem' }}>Mark Daily Attendance</span>
@@ -374,6 +440,17 @@ const Dashboard: React.FC = () => {
             </div>
             
           </div>
+
+          <TeacherLectureModal
+            isOpen={showLectureModal}
+            onClose={() => setShowLectureModal(false)}
+            teacherName={authUser.name || 'Teacher'}
+            teacherId={authUser.id}
+            classes={classes}
+            timetables={allTimetables}
+            structures={allStructures}
+            schoolName={settings?.schoolName}
+          />
           
         </motion.div>
       ) : (

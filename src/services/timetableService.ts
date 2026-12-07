@@ -11,12 +11,97 @@ export interface TimetableEntry {
   periodIndex: number;
   subject: string;
   teacher: string;
+  teacherId?: string;
 }
 
 export interface TimetableStructure {
+  classId?: string;
   days: { name: string; isHoliday: boolean }[];
   periods: { name: string; isBreak: boolean }[];
 }
+
+export const DEFAULT_TIMETABLE_DAYS: { name: string; isHoliday: boolean }[] = [
+  { name: 'Monday', isHoliday: false },
+  { name: 'Tuesday', isHoliday: false },
+  { name: 'Wednesday', isHoliday: false },
+  { name: 'Thursday', isHoliday: false },
+  { name: 'Friday', isHoliday: false },
+  { name: 'Saturday', isHoliday: false },
+];
+
+export const DEFAULT_LECTURE_SLOTS: { name: string; isBreak: boolean }[] = [
+  { name: 'Lecture 1 (08:00)', isBreak: false },
+  { name: 'Lecture 2 (08:45)', isBreak: false },
+  { name: 'Lecture 3 (09:30)', isBreak: false },
+  { name: 'Break', isBreak: true },
+  { name: 'Lecture 4 (10:30)', isBreak: false },
+  { name: 'Lecture 5 (11:15)', isBreak: false },
+  { name: 'Lecture 6 (12:00)', isBreak: false },
+];
+
+export const formatLectureLabel = (rawName: string, index?: number): string => {
+  const clean = (rawName || '').trim();
+  if (!clean) return typeof index === 'number' ? `Lecture ${index + 1}` : 'Lecture';
+  return clean
+    .replace(/^P(\d+)\b/i, 'Lecture $1')
+    .replace(/\bPeriods?\b/gi, 'Lecture');
+};
+
+export const doesEntryMatchTeacher = (
+  entry: TimetableEntry,
+  teacherName: string,
+  teacherId?: string,
+  aliasFilter?: string
+): boolean => {
+  if (teacherId && entry.teacherId && entry.teacherId === teacherId) return true;
+
+  const entryRaw = (entry.teacher || '').trim();
+  if (!entryRaw) return false;
+
+  const cleanStr = (s: string) =>
+    s
+      .toLowerCase()
+      .replace(/\b(mr|mrs|ms|miss|dr|prof|sir|madam|mam)\b\.?/g, ' ')
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const entryClean = cleanStr(entryRaw);
+  if (!entryClean) return false;
+
+  if (aliasFilter && aliasFilter.trim()) {
+    const aliasClean = cleanStr(aliasFilter);
+    if (aliasClean && (entryClean === aliasClean || entryClean.includes(aliasClean))) return true;
+  }
+
+  const targetClean = cleanStr(teacherName);
+  if (!targetClean) return false;
+
+  if (entryClean === targetClean) return true;
+
+  const targetWords = targetClean.split(' ').filter(Boolean);
+  const entryNoSpace = entryClean.replace(/\s+/g, '');
+
+  // Match initials (e.g. "M.A." / "MA" for "Mohd Arif")
+  if (targetWords.length >= 2) {
+    const initials = targetWords.map((w) => w[0]).join('');
+    if (entryNoSpace === initials) return true;
+  }
+
+  // Match distinct first/full name if at least 4 chars or multi-word overlap
+  if (entryClean.length >= 4 && targetClean.includes(entryClean)) return true;
+  if (entryWordsOverlap(entryClean, targetWords)) return true;
+
+  return false;
+};
+
+const entryWordsOverlap = (entryClean: string, targetWords: string[]): boolean => {
+  const entryWords = entryClean.split(' ').filter(Boolean);
+  if (entryWords.length === 1 && targetWords.length >= 1) {
+    return entryWords[0].length >= 3 && entryWords[0] === targetWords[0];
+  }
+  return false;
+};
 
 export const assignPeriod = async (data: Omit<TimetableEntry, 'id'>) => {
   try {
@@ -27,19 +112,26 @@ export const assignPeriod = async (data: Omit<TimetableEntry, 'id'>) => {
       where("periodIndex", "==", data.periodIndex)
     );
     const querySnapshot = await getDocs(q as any);
-    
+    const payload: Record<string, any> = {
+      subject: data.subject,
+      teacher: data.teacher,
+      ...(data.teacherId ? { teacherId: data.teacherId } : {}),
+    };
+
     if (!querySnapshot.empty) {
       const existingDoc = querySnapshot.docs[0];
       const docRef = doc(db, TIMETABLE_COLLECTION, existingDoc.id);
-      await updateDoc(docRef, {
-        subject: data.subject,
-        teacher: data.teacher
-      });
+      await updateDoc(docRef, payload);
     } else {
-      await addDoc(collection(db, TIMETABLE_COLLECTION), data as any);
+      await addDoc(collection(db, TIMETABLE_COLLECTION), {
+        classId: data.classId,
+        day: data.day,
+        periodIndex: data.periodIndex,
+        ...payload,
+      } as any);
     }
   } catch (error) {
-    console.error("Error assigning period: ", error);
+    console.error("Error assigning lecture: ", error);
     throw error;
   }
 };
@@ -51,10 +143,20 @@ export const getTimetable = async (classId: string) => {
       where("classId", "==", classId)
     );
     const querySnapshot = await getDocs(q as any);
-    return querySnapshot.docs.map(doc => ({ id: doc.id, ...(doc.data() as object) } as unknown as TimetableEntry));
+    return querySnapshot.docs.map(d => ({ id: d.id, ...(d.data() as object) } as unknown as TimetableEntry));
   } catch (error) {
     console.error("Error fetching timetable: ", error);
     throw error;
+  }
+};
+
+export const getAllTimetables = async (): Promise<TimetableEntry[]> => {
+  try {
+    const snap = await getDocs(collection(db, TIMETABLE_COLLECTION));
+    return snap.docs.map(d => ({ id: d.id, ...(d.data() as object) } as unknown as TimetableEntry));
+  } catch (error) {
+    console.error("Error fetching all timetables: ", error);
+    return [];
   }
 };
 
@@ -73,7 +175,7 @@ export const removePeriod = async (classId: string, day: string, periodIndex: nu
       await deleteDoc(docRef);
     }
   } catch (error) {
-    console.error("Error removing period: ", error);
+    console.error("Error removing lecture: ", error);
     throw error;
   }
 };
@@ -84,12 +186,35 @@ export const getTimetableStructure = async (classId: string): Promise<TimetableS
     const querySnapshot = await getDocs(q as any);
     if (!querySnapshot.empty) {
       const data = querySnapshot.docs[0].data() as any;
-      return { days: data.days, periods: data.periods };
+      return { classId, days: data.days, periods: data.periods };
     }
     return null;
   } catch (error) {
     console.error("Error fetching timetable structure: ", error);
     throw error;
+  }
+};
+
+export const getAllTimetableStructures = async (): Promise<Record<string, TimetableStructure>> => {
+  try {
+    const snap = await getDocs(collection(db, STRUCTURE_COLLECTION));
+    const map: Record<string, TimetableStructure> = {};
+    snap.docs.forEach((d) => {
+      const data = d.data() as any;
+      if (data.classId) {
+        map[data.classId] = {
+          classId: data.classId,
+          days: Array.isArray(data.days)
+            ? data.days.map((day: any) => (typeof day === 'string' ? { name: day, isHoliday: false } : day))
+            : DEFAULT_TIMETABLE_DAYS,
+          periods: Array.isArray(data.periods) ? data.periods : DEFAULT_LECTURE_SLOTS,
+        };
+      }
+    });
+    return map;
+  } catch (error) {
+    console.error("Error fetching all timetable structures: ", error);
+    return {};
   }
 };
 

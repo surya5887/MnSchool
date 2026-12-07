@@ -1,9 +1,24 @@
 import React, { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
-import { getTimetable, assignPeriod, removePeriod, getTimetableStructure, saveTimetableStructure, type TimetableEntry } from '../services/timetableService';
+import {
+  getTimetable,
+  assignPeriod,
+  removePeriod,
+  getTimetableStructure,
+  saveTimetableStructure,
+  getAllTimetables,
+  getAllTimetableStructures,
+  formatLectureLabel,
+  DEFAULT_TIMETABLE_DAYS,
+  DEFAULT_LECTURE_SLOTS,
+  type TimetableEntry,
+  type TimetableStructure,
+} from '../services/timetableService';
 import { getClasses, type ClassData } from '../services/classService';
 import { getStudentById } from '../services/studentService';
 import { getSchoolSettings } from '../services/settingsService';
+import { getStaff, type StaffData } from '../services/staffService';
+import TeacherLectureModal from '../components/TeacherLectureModal';
 import { Plus, Clock, Printer } from 'lucide-react';
 import Modal from '../components/Modal';
 import './Timetable.css';
@@ -20,33 +35,24 @@ const Timetable: React.FC = () => {
   const [classFilter, setClassFilter] = useState('');
   const [timetable, setTimetable] = useState<TimetableEntry[]>([]);
   const [classes, setClasses] = useState<ClassData[]>([]);
+  const [staffList, setStaffList] = useState<StaffData[]>([]);
+  const [isCustomTeacher, setIsCustomTeacher] = useState(false);
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [showMyLecturesModal, setShowMyLecturesModal] = useState(false);
+  const [allTimetables, setAllTimetables] = useState<TimetableEntry[]>([]);
+  const [allStructures, setAllStructures] = useState<Record<string, TimetableStructure>>({});
 
   const [assignment, setAssignment] = useState({
     day: '',
     periodIndex: 0,
     subject: '',
-    teacher: ''
+    teacher: '',
+    teacherId: ''
   });
   const [editingEntryExists, setEditingEntryExists] = useState(false);
 
-  const [days, setDays] = useState<{ name: string, isHoliday: boolean }[]>([
-    { name: 'Monday', isHoliday: false },
-    { name: 'Tuesday', isHoliday: false },
-    { name: 'Wednesday', isHoliday: false },
-    { name: 'Thursday', isHoliday: false },
-    { name: 'Friday', isHoliday: false },
-    { name: 'Saturday', isHoliday: false }
-  ]);
-  const [periods, setPeriods] = useState<{ name: string, isBreak: boolean }[]>([
-    { name: 'P1 (08:00)', isBreak: false },
-    { name: 'P2 (08:45)', isBreak: false },
-    { name: 'P3 (09:30)', isBreak: false },
-    { name: 'Break', isBreak: true },
-    { name: 'P4 (10:30)', isBreak: false },
-    { name: 'P5 (11:15)', isBreak: false },
-    { name: 'P6 (12:00)', isBreak: false }
-  ]);
+  const [days, setDays] = useState<{ name: string, isHoliday: boolean }[]>(DEFAULT_TIMETABLE_DAYS);
+  const [periods, setPeriods] = useState<{ name: string, isBreak: boolean }[]>(DEFAULT_LECTURE_SLOTS);
 
   // Structure Edit Modals State
   const [editPeriodModalOpen, setEditPeriodModalOpen] = useState(false);
@@ -73,23 +79,8 @@ const Timetable: React.FC = () => {
         setPeriods(structure.periods);
       } else {
         // Defaults
-        setDays([
-          { name: 'Monday', isHoliday: false },
-          { name: 'Tuesday', isHoliday: false },
-          { name: 'Wednesday', isHoliday: false },
-          { name: 'Thursday', isHoliday: false },
-          { name: 'Friday', isHoliday: false },
-          { name: 'Saturday', isHoliday: false }
-        ]);
-        setPeriods([
-          { name: 'P1 (08:00)', isBreak: false },
-          { name: 'P2 (08:45)', isBreak: false },
-          { name: 'P3 (09:30)', isBreak: false },
-          { name: 'Break', isBreak: true },
-          { name: 'P4 (10:30)', isBreak: false },
-          { name: 'P5 (11:15)', isBreak: false },
-          { name: 'P6 (12:00)', isBreak: false }
-        ]);
+        setDays(DEFAULT_TIMETABLE_DAYS);
+        setPeriods(DEFAULT_LECTURE_SLOTS);
       }
     } catch (error) {
       console.error("Error fetching timetable data", error);
@@ -99,8 +90,15 @@ const Timetable: React.FC = () => {
   useEffect(() => {
     const initData = async () => {
       try {
-        const classData = await getClasses();
+        const [classData, staffData] = await Promise.all([getClasses(), getStaff()]);
         setClasses(classData);
+        setStaffList(staffData.filter(s => s.status === 'Active'));
+        if (role === 'Teacher') {
+          Promise.all([getAllTimetables(), getAllTimetableStructures()]).then(([tt, st]) => {
+            setAllTimetables(tt);
+            setAllStructures(st);
+          }).catch(() => {});
+        }
         if (classData.length > 0) {
           let defaultClass = classData[0].id || '';
           if (role === 'Teacher') {
@@ -167,11 +165,11 @@ const Timetable: React.FC = () => {
     }
   };
 
-  // --- Period Management ---
+  // --- Lecture Management ---
   const handleAddPeriod = () => {
     if (role === 'Student') return;
     setEditingPeriodIndex(null);
-    setPeriodFormData({ name: `P${periods.length + 1}`, isBreak: false });
+    setPeriodFormData({ name: `Lecture ${periods.length + 1}`, isBreak: false });
     setEditPeriodModalOpen(true);
   };
 
@@ -199,7 +197,7 @@ const Timetable: React.FC = () => {
   const handleDeletePeriod = () => {
     if (role === 'Student') return;
     if (editingPeriodIndex === null) return;
-    if (window.confirm("Delete this period? Assigned teachers in this column will be orphaned.")) {
+    if (window.confirm("Delete this lecture? Assigned teachers in this column will be orphaned.")) {
       const newPeriods = periods.filter((_, i) => i !== editingPeriodIndex);
       setPeriods(newPeriods);
       setEditPeriodModalOpen(false);
@@ -249,11 +247,16 @@ const Timetable: React.FC = () => {
 
   const handleCellClick = (day: string, periodIndex: number, existingEntry: TimetableEntry | undefined) => {
     if (role === 'Student') return;
+    const matchedStaff = existingEntry
+      ? staffList.find(s => (existingEntry.teacherId && s.id === existingEntry.teacherId) || s.name.toLowerCase() === (existingEntry.teacher || '').trim().toLowerCase())
+      : undefined;
+    setIsCustomTeacher(Boolean(existingEntry && !matchedStaff && existingEntry.teacher));
     setAssignment({
       day,
       periodIndex,
       subject: existingEntry ? existingEntry.subject : '',
-      teacher: existingEntry ? existingEntry.teacher : ''
+      teacher: existingEntry ? existingEntry.teacher : '',
+      teacherId: matchedStaff?.id || existingEntry?.teacherId || ''
     });
     setEditingEntryExists(!!existingEntry);
     setIsModalOpen(true);
@@ -348,7 +351,15 @@ const Timetable: React.FC = () => {
           <h1 className="page-title"><Clock size={28} style={{ display: 'inline', verticalAlign: 'middle', marginRight: '8px' }} /> Class Timetable</h1>
           <p className="page-subtitle">Visually manage and print daily schedules for teachers and students.</p>
         </div>
-        <div className="no-print" style={{ display: 'flex', gap: '16px' }}>
+        <div className="no-print" style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
+          {role === 'Teacher' && (
+            <button
+              className="btn-primary"
+              onClick={() => setShowMyLecturesModal(true)}
+            >
+              <Clock size={18} /> My Lecture Timetable
+            </button>
+          )}
           {role !== 'Student' && (
             <button className="btn-secondary" onClick={() => window.print()}><Printer size={18} /> Print Routine</button>
           )}
@@ -394,9 +405,9 @@ const Timetable: React.FC = () => {
               onClick={() => handleEditPeriod(i)}
               className="timetable-header-cell"
               style={{ background: p.isBreak ? 'transparent' : 'rgba(99, 102, 241, 0.1)', color: p.isBreak ? 'var(--text-muted)' : 'var(--primary)', fontWeight: 600, padding: '12px', textAlign: 'center', borderRadius: '8px', cursor: 'pointer', transition: 'var(--transition)' }}
-              title="Click to Edit Period"
+              title="Click to Edit Lecture"
             >
-              {p.name}
+              {formatLectureLabel(p.name, i)}
             </div>
           ))}
           {role !== 'Student' && (
@@ -404,7 +415,7 @@ const Timetable: React.FC = () => {
               onClick={handleAddPeriod}
               className="timetable-add-cell"
               style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(255,255,255,0.3)', borderRadius: '8px', cursor: 'pointer', color: 'var(--text-muted)' }}
-              title="Add Period"
+              title="Add Lecture"
             >
               <Plus size={20} />
             </div>
@@ -474,7 +485,7 @@ const Timetable: React.FC = () => {
         </div>
       </div>
 
-      <Modal isOpen={isModalOpen} onClose={() => setIsModalOpen(false)} title={`Assign: ${assignment.day} - ${periods[assignment.periodIndex]?.name}`}>
+      <Modal isOpen={isModalOpen} onClose={() => setIsModalOpen(false)} title={`Assign Lecture: ${assignment.day} - ${formatLectureLabel(periods[assignment.periodIndex]?.name || '', assignment.periodIndex)}`}>
         <form onSubmit={handleAssign} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
           <div>
             <label style={{ display: 'block', marginBottom: '8px' }}>Subject</label>
@@ -484,35 +495,67 @@ const Timetable: React.FC = () => {
             </select>
           </div>
           <div>
-            <label style={{ display: 'block', marginBottom: '8px' }}>Teacher Initials / Name</label>
-            <input required type="text" className="glass-input" value={assignment.teacher} onChange={e => setAssignment({ ...assignment, teacher: e.target.value })} placeholder="e.g. S.M." />
+            <label style={{ display: 'block', marginBottom: '8px' }}>Assign Teacher</label>
+            <select
+              className="glass-input"
+              value={isCustomTeacher ? '__CUSTOM__' : (assignment.teacherId || (staffList.find(s => s.name === assignment.teacher)?.id || ''))}
+              onChange={(e) => {
+                const val = e.target.value;
+                if (val === '__CUSTOM__') {
+                  setIsCustomTeacher(true);
+                  setAssignment({ ...assignment, teacherId: '', teacher: '' });
+                } else {
+                  setIsCustomTeacher(false);
+                  const chosen = staffList.find(s => s.id === val);
+                  setAssignment({ ...assignment, teacherId: chosen?.id || '', teacher: chosen?.name || '' });
+                }
+              }}
+              required={!isCustomTeacher}
+            >
+              <option value="">-- Select Teacher --</option>
+              {staffList.map(s => (
+                <option key={s.id} value={s.id}>{s.name} ({s.role})</option>
+              ))}
+              <option value="__CUSTOM__">+ Enter Custom Name / Initials...</option>
+            </select>
+            {isCustomTeacher && (
+              <input
+                required
+                type="text"
+                className="glass-input"
+                style={{ marginTop: '8px', marginBottom: 0 }}
+                value={assignment.teacher}
+                onChange={e => setAssignment({ ...assignment, teacher: e.target.value, teacherId: '' })}
+                placeholder="e.g. Mohd Arif or S.M."
+              />
+            )}
           </div>
           <div style={{ display: 'flex', gap: '12px', marginTop: '16px', justifyContent: 'space-between' }}>
             {editingEntryExists ? (
-              <button type="button" className="btn-secondary" style={{ color: 'var(--danger)', borderColor: 'var(--danger)' }} onClick={handleClearPeriod}>Clear Period</button>
+              <button type="button" className="btn-secondary" style={{ color: 'var(--danger)', borderColor: 'var(--danger)' }} onClick={handleClearPeriod}>Clear Lecture</button>
             ) : <div></div>}
             <div style={{ display: 'flex', gap: '12px' }}>
               <button type="button" className="btn-secondary" onClick={() => setIsModalOpen(false)}>Cancel</button>
-              <button type="submit" className="btn-primary">Save Assignment</button>
+              <button type="submit" className="btn-primary">Save Lecture</button>
             </div>
           </div>
         </form>
       </Modal>
 
-      {/* Edit Period Modal */}
-      <Modal isOpen={editPeriodModalOpen} onClose={() => setEditPeriodModalOpen(false)} title={editingPeriodIndex !== null ? "Edit Period" : "Add Period"}>
+      {/* Edit Lecture Modal */}
+      <Modal isOpen={editPeriodModalOpen} onClose={() => setEditPeriodModalOpen(false)} title={editingPeriodIndex !== null ? "Edit Lecture" : "Add Lecture"}>
         <form onSubmit={handleSavePeriod} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
           <div>
-            <label style={{ display: 'block', marginBottom: '8px' }}>Period Name</label>
-            <input required type="text" className="glass-input" value={periodFormData.name} onChange={e => setPeriodFormData({ ...periodFormData, name: e.target.value })} placeholder="e.g. P1 (08:00)" />
+            <label style={{ display: 'block', marginBottom: '8px' }}>Lecture Name &amp; Time</label>
+            <input required type="text" className="glass-input" value={periodFormData.name} onChange={e => setPeriodFormData({ ...periodFormData, name: e.target.value })} placeholder="e.g. Lecture 1 (08:00)" />
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <input type="checkbox" id="isBreak" checked={periodFormData.isBreak} onChange={e => setPeriodFormData({ ...periodFormData, isBreak: e.target.checked })} />
-            <label htmlFor="isBreak">This is a Break period (No assignments allowed)</label>
+            <label htmlFor="isBreak">This is a Break slot (No lectures allowed)</label>
           </div>
           <div style={{ display: 'flex', gap: '12px', marginTop: '16px', justifyContent: 'space-between' }}>
             {editingPeriodIndex !== null ? (
-              <button type="button" className="btn-secondary" style={{ color: 'var(--danger)', borderColor: 'var(--danger)' }} onClick={handleDeletePeriod}>Delete Period</button>
+              <button type="button" className="btn-secondary" style={{ color: 'var(--danger)', borderColor: 'var(--danger)' }} onClick={handleDeletePeriod}>Delete Lecture</button>
             ) : <div></div>}
             <div style={{ display: 'flex', gap: '12px' }}>
               <button type="button" className="btn-secondary" onClick={() => setEditPeriodModalOpen(false)}>Cancel</button>
@@ -544,6 +587,19 @@ const Timetable: React.FC = () => {
           </div>
         </form>
       </Modal>
+
+      {role === 'Teacher' && (
+        <TeacherLectureModal
+          isOpen={showMyLecturesModal}
+          onClose={() => setShowMyLecturesModal(false)}
+          teacherName={authUser.name || 'Teacher'}
+          teacherId={authUser.id}
+          classes={classes}
+          timetables={allTimetables}
+          structures={allStructures}
+          schoolName={schoolName}
+        />
+      )}
     </motion.div>
   );
 };
