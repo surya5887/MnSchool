@@ -54,18 +54,32 @@ export const getClientInfo = async (): Promise<string> => {
 
   const fullDevice = `${device} - ${browser}`;
 
-  if ((window as any).latestLocation) {
-    return `${fullDevice} | ${(window as any).latestLocation}`;
+  const cachedLoc = (window as any).latestLocation || (() => {
+    try { return localStorage.getItem('mn_last_location'); } catch { return null; }
+  })();
+  if (cachedLoc) {
+    (window as any).latestLocation = cachedLoc;
+    return `${fullDevice} | ${cachedLoc}`;
   }
 
-  // Fallback if watchPosition hasn't fired yet
+  // Only query geolocation silently if permission is already granted (never trigger surprise prompts)
   try {
+    let canReadGeo = true;
+    if (navigator.permissions?.query) {
+      const perm = await navigator.permissions.query({ name: 'geolocation' as PermissionName });
+      canReadGeo = perm.state === 'granted';
+    }
+    if (!canReadGeo || !navigator.geolocation) {
+      throw new Error('Geolocation not granted');
+    }
     const pos = await new Promise<GeolocationPosition>((resolve, reject) => {
-      navigator.geolocation.getCurrentPosition(resolve, reject, { enableHighAccuracy: true, timeout: 5000, maximumAge: 0 });
+      navigator.geolocation.getCurrentPosition(resolve, reject, { enableHighAccuracy: false, timeout: 5000, maximumAge: 300000 });
     });
     const lat = pos.coords.latitude;
     const lon = pos.coords.longitude;
-    return `${fullDevice} | GPS: ${lat.toFixed(5)},${lon.toFixed(5)}`;
+    const formatted = `GPS: ${lat.toFixed(5)},${lon.toFixed(5)}`;
+    (window as any).latestLocation = formatted;
+    return `${fullDevice} | ${formatted}`;
   } catch (err) {
     try {
       const res = await fetch('https://ipapi.co/json/');
