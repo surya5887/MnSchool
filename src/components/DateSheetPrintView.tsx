@@ -29,10 +29,12 @@ const DateSheetPrintView: React.FC<DateSheetProps> = ({ scheduleData, onClose })
     : `${rawTermUpper} EXAM`;
 
   const formatTermHeading = (term: string, session?: string) => {
-    const clean = (term || 'EXAM').trim().toUpperCase();
-    const title = (clean.endsWith('EXAM') || clean.endsWith('EXAMINATION') || clean.endsWith('TEST'))
-      ? `${clean} DATE SHEET`
-      : `${clean} EXAM DATE SHEET`;
+    const clean = (term || '').trim().toUpperCase();
+    const title = !clean
+      ? 'DATE SHEET'
+      : clean.endsWith('DATE SHEET')
+        ? clean
+        : `${clean} DATE SHEET`;
     return `${title} (${session || '2026-27'})`;
   };
 

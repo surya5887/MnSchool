@@ -486,7 +486,7 @@ const MasterScheduleConfig: React.FC<Props> = ({ examTerm, allClasses, onBack, o
                 type="text"
                 className="glass-input"
                 style={{ width: '100%', margin: 0 }}
-                placeholder={`Auto: ${effectiveTerm ? effectiveTerm.toUpperCase() : 'EXAM'} DATE SHEET`}
+                placeholder={`Auto: ${effectiveTerm ? `${effectiveTerm.toUpperCase()} DATE SHEET` : 'DATE SHEET'}`}
                 value={customHeading}
                 onChange={e => setCustomHeading(e.target.value)}
               />
