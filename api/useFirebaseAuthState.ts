@@ -1,37 +1,83 @@
 import { initAuthCreds, BufferJSON } from '@whiskeysockets/baileys';
-import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { collection, deleteDoc, doc, getDocs, setDoc } from 'firebase/firestore';
 import { dbNode as db } from './firebase-node.js';
 
 export const useFirebaseAuthState = async (sessionId: string) => {
   const collectionName = 'whatsapp_auth';
-  
-  const writeData = async (data: any, id: string) => {
-    const docRef = doc(db, collectionName, `${sessionId}_${id}`);
-    await setDoc(docRef, { data: JSON.parse(JSON.stringify(data, BufferJSON.replacer)) });
+  const prefix = `${sessionId}_`;
+  const cache = new Map<string, any>();
+  const pendingWrites = new Set<Promise<void>>();
+
+  // Preload all existing session keys in ONE Firestore batch read (saves 20-50 roundtrips per request)
+  try {
+    const snap = await getDocs(collection(db, collectionName));
+    snap.forEach((d) => {
+      if (d.id.startsWith(prefix)) {
+        const key = d.id.slice(prefix.length);
+        const raw = d.data()?.data;
+        if (raw !== undefined && raw !== null) {
+          try {
+            cache.set(key, JSON.parse(JSON.stringify(raw), BufferJSON.reviver));
+          } catch {
+            // ignore corrupted entry
+          }
+        }
+      }
+    });
+  } catch (err) {
+    console.error('Failed to preload WhatsApp auth state:', err);
+  }
+
+  const track = (p: Promise<void>) => {
+    pendingWrites.add(p);
+    p.finally(() => {
+      pendingWrites.delete(p);
+    });
+    return p;
   };
 
-  const readData = async (id: string) => {
-    try {
-      const docRef = doc(db, collectionName, `${sessionId}_${id}`);
-      const snap = await getDoc(docRef);
-      if (snap.exists()) {
-        const parsed = JSON.parse(JSON.stringify(snap.data().data), BufferJSON.reviver);
-        return parsed;
-      }
-      return null;
-    } catch (error) {
-      return null;
+  const writeData = (data: any, id: string) => {
+    cache.set(id, data);
+    const serialized = JSON.parse(JSON.stringify(data, BufferJSON.replacer));
+    const docRef = doc(db, collectionName, `${prefix}${id}`);
+    return track(
+      setDoc(docRef, { data: serialized }).catch((err) => {
+        console.error(`Failed to persist WhatsApp key "${id}":`, err);
+      })
+    );
+  };
+
+  const removeData = (id: string) => {
+    cache.delete(id);
+    const docRef = doc(db, collectionName, `${prefix}${id}`);
+    return track(
+      deleteDoc(docRef).catch((err) => {
+        console.error(`Failed to delete WhatsApp key "${id}":`, err);
+      })
+    );
+  };
+
+  const flush = async () => {
+    while (pendingWrites.size > 0) {
+      await Promise.allSettled(Array.from(pendingWrites));
     }
   };
 
-  const removeData = async (id: string) => {
+  const clearSession = async () => {
+    await flush();
+    cache.clear();
     try {
-      const docRef = doc(db, collectionName, `${sessionId}_${id}`);
-      // skip actual deletion for now to avoid accidental wipe
-    } catch (error) {}
+      const snap = await getDocs(collection(db, collectionName));
+      const deletes = snap.docs
+        .filter((d) => d.id.startsWith(prefix))
+        .map((d) => deleteDoc(d.ref));
+      await Promise.allSettled(deletes);
+    } catch (err) {
+      console.error('Failed to clear WhatsApp session:', err);
+    }
   };
 
-  const creds = await readData('creds') || initAuthCreds();
+  const creds = cache.get('creds') || initAuthCreds();
 
   return {
     state: {
@@ -39,17 +85,15 @@ export const useFirebaseAuthState = async (sessionId: string) => {
       keys: {
         get: async (type: string, ids: string[]) => {
           const data: { [key: string]: any } = {};
-          await Promise.all(
-            ids.map(async id => {
-              let value = await readData(`${type}-${id}`);
-              if (type === 'app-state-sync-key' && value) {
-                value = typeof value === 'object' && value !== null ? value : null; // sanity check
-              }
-              if (value) {
-                data[id] = value;
-              }
-            })
-          );
+          for (const id of ids) {
+            let value = cache.get(`${type}-${id}`) ?? null;
+            if (type === 'app-state-sync-key' && value) {
+              value = typeof value === 'object' && value !== null ? value : null;
+            }
+            if (value !== null && value !== undefined) {
+              data[id] = value;
+            }
+          }
           return data;
         },
         set: async (data: any) => {
@@ -61,10 +105,12 @@ export const useFirebaseAuthState = async (sessionId: string) => {
               tasks.push(value ? writeData(value, key) : removeData(key));
             }
           }
-          await Promise.all(tasks);
-        }
-      }
+          await Promise.allSettled(tasks);
+        },
+      },
     },
-    saveCreds: () => writeData(creds, 'creds')
+    saveCreds: () => writeData(creds, 'creds'),
+    flush,
+    clearSession,
   };
 };

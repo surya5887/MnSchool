@@ -8,6 +8,7 @@ import { getStudentById, updateStudent, type StudentData } from '../services/stu
 import { getClasses, type ClassData } from '../services/classService';
 import { uploadImageToCloudinary } from '../lib/cloudinary';
 import { generateNativePdfReceiptBase64 } from '../lib/pdfGenerator';
+import { pickStudentPhone, formatWhatsAppPhone, parseWhatsAppApiResponse } from '../lib/whatsappPhone';
 import { QRCodeSVG } from 'qrcode.react';
 
 import html2canvas from 'html2canvas';
@@ -226,16 +227,18 @@ const StudentProfile: React.FC = () => {
   };
 
   const handleSendWhatsAppReceipt = async (txn: any) => {
-    const phone = student.parentPhone || student.phone || student.motherPhone || student.emergencyContact;
-    if (!phone) {
-      toast.error('No contact number available for student.');
+    const phone = pickStudentPhone(student);
+    const formattedPhone = formatWhatsAppPhone(phone);
+    if (!formattedPhone) {
+      toast.error('No valid 10-digit WhatsApp number found for this student.');
       return;
     }
 
     setSendingTxnId(txn.id);
     try {
       const settings = await getSchoolSettings();
-      let template = settings?.feeReceiptTemplate || `Dear Parent,\nWe have received a fee payment of Rs. {{amount}} for your ward {{name}}.\nPlease find the attached receipt.\nThank you.\nMN Public School`;
+      const schoolLabel = settings?.schoolName || (settings as any)?.name || 'our school';
+      let template = settings?.feeReceiptTemplate || `Dear Parent,\nWe have received a fee payment of Rs. {{amount}} for your ward {{name}}.\nPlease find the attached receipt.\nThank you.\n${schoolLabel}`;
 
       let message = template
         .replace(/{{amount}}/g, txn.amount.toString())
@@ -250,10 +253,6 @@ const StudentProfile: React.FC = () => {
       } else if (txn.runningBalance !== undefined && txn.runningBalance < 0) {
         message += `\nAdvance Balance: ₹${Math.abs(txn.runningBalance)}`;
       }
-
-      let cleanPhone = phone.replace(/\D/g, '');
-      if (cleanPhone.startsWith('0')) cleanPhone = cleanPhone.substring(1);
-      const formattedPhone = cleanPhone.startsWith('91') ? cleanPhone : `91${cleanPhone}`;
 
       // Generate PDF
       const base64Pdf = await generatePdfBase64(txn);
@@ -274,12 +273,7 @@ const StudentProfile: React.FC = () => {
         })
       });
 
-      let data;
-      try {
-        data = await response.json();
-      } catch (e) {
-        throw new Error(response.status === 413 ? 'PDF is too large to send' : 'Server error: Invalid JSON response');
-      }
+      const data = await parseWhatsAppApiResponse(response);
 
       if (!response.ok) throw new Error(data?.error || 'Failed to send WhatsApp message');
 

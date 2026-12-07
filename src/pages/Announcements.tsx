@@ -1,10 +1,12 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { useNavigate } from 'react-router-dom';
 import Loader from '../components/Loader';
 import { motion } from 'framer-motion';
 import { getSchoolSettings, saveSchoolSettings } from '../services/settingsService';
 import type { SchoolSettingsData } from '../services/settingsService';
 import { Megaphone, Users, Search, CheckSquare, Square, Send, Loader2, MessageSquare, AlertCircle, Settings2, Languages, ShieldCheck, Folder, Lock } from 'lucide-react';
 import toast from 'react-hot-toast';
+import { parseWhatsAppApiResponse } from '../lib/whatsappPhone';
 
 interface Group {
   id: string;
@@ -19,6 +21,7 @@ interface Group {
 }
 
 const Announcements: React.FC = () => {
+  const navigate = useNavigate();
   const [groups, setGroups] = useState<Group[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -41,13 +44,7 @@ const Announcements: React.FC = () => {
     setError('');
     try {
       const response = await fetch('/api/whatsapp-groups');
-      const text = await response.text();
-        let data;
-        try {
-          data = JSON.parse(text);
-        } catch (e) {
-          throw new Error('WhatsApp service is not connected. Please setup WhatsApp in System Settings.');
-        }
+      const data = await parseWhatsAppApiResponse(response);
       if (!response.ok) throw new Error(data.error || 'Failed to fetch groups');
       setGroups(data.groups || []);
     } catch (err: any) {
@@ -64,7 +61,8 @@ useEffect(() => {
     const loadSettings = async () => {
       const data = await getSchoolSettings();
       setSettings(data);
-      const defaultTemplate = `Dear Parent,\nThis is a gentle reminder from MN Public School that Rs. {{due}} is currently outstanding for your ward {{name}}. Kindly clear the dues at the earliest.\nThank you.`;
+      const schoolLabel = data?.schoolName || 'our school';
+      const defaultTemplate = `Dear Parent,\nThis is a gentle reminder from ${schoolLabel} that Rs. {{due}} is currently outstanding for your ward {{name}}. Kindly clear the dues at the earliest.\nThank you.`;
       if (data && data.feeReminderTemplate) {
         setFeeTemplate(data.feeReminderTemplate);
       } else {
@@ -73,7 +71,7 @@ useEffect(() => {
       if (data && data.feeReceiptTemplate) {
         setReceiptTemplate(data.feeReceiptTemplate);
       } else {
-        setReceiptTemplate(`Dear Parent,\nWe have received a fee payment of Rs. {{amount}} for your ward {{name}}.\nPlease find the attached receipt.\nThank you.\nMN Public School`);
+        setReceiptTemplate(`Dear Parent,\nWe have received a fee payment of Rs. {{amount}} for your ward {{name}}.\nPlease find the attached receipt.\nThank you.\n${schoolLabel}`);
       }
     };
     loadSettings();
@@ -120,13 +118,8 @@ useEffect(() => {
         if (lastWord && /^[a-zA-Z]+$/.test(lastWord)) {
           try {
             const res = await fetch(`https://inputtools.google.com/request?text=${lastWord}&itc=hi-t-i0-und&num=1`);
-            const text = await res.text();
-        let data;
-        try {
-          data = JSON.parse(text);
-        } catch (e) {
-          throw new Error('WhatsApp service is not connected. Please setup WhatsApp in System Settings.');
-        }
+            const rawRes = await res.text();
+            const data = JSON.parse(rawRes);
             if (data[0] === 'SUCCESS' && data[1][0][1][0]) {
               words[lastWordIndex] = data[1][0][1][0];
               const newText = words.join('');
@@ -168,18 +161,20 @@ useEffect(() => {
           })
         });
 
-      const text = await response.text();
-        let data;
-        try {
-          data = JSON.parse(text);
-        } catch (e) {
-          throw new Error('WhatsApp service is not connected. Please setup WhatsApp in System Settings.');
-        }
+      const data = await parseWhatsAppApiResponse(response);
       
       if (!response.ok) {
+        if (response.status === 401) {
+          setError(data.error || 'WhatsApp disconnected. Please re-link in System Settings > WhatsApp API.');
+        }
         throw new Error(data.error || 'Failed to send messages');
       }
 
+      if (data.errors && data.errors.length > 0 && data.sent > 0) {
+        toast.success(`Delivered to ${data.sent}/${data.total} groups (${data.errors.length} failed).`, { id: loadingToast, duration: 5000 });
+      } else if (!data.sent) {
+        throw new Error(data.errors?.[0] || 'Could not deliver message to any selected group.');
+      } else {
         toast.success(
           <div>
             <b>Broadcast Complete!</b>
@@ -187,6 +182,7 @@ useEffect(() => {
           </div>,
           { id: loadingToast, duration: 5000 }
         );
+      }
       
       setMessage('');
       setSelectedGroups([]);
@@ -328,7 +324,23 @@ useEffect(() => {
         ) : error ? (
           <div style={{ textAlign: 'center', color: '#ef4444', padding: '40px', background: '#fef2f2', borderRadius: '16px' }}>
             <AlertCircle size={40} style={{ margin: '0 auto 16px' }} />
-            <p style={{ margin: 0, fontWeight: 600, fontSize: '1.1rem' }}>{error}</p>
+            <p style={{ margin: '0 0 16px 0', fontWeight: 600, fontSize: '1.05rem' }}>{error}</p>
+            <div style={{ display: 'flex', gap: '10px', justifyContent: 'center', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                onClick={fetchGroups}
+                style={{ background: 'white', color: '#334155', border: '1px solid #cbd5e1', padding: '10px 18px', borderRadius: '10px', fontWeight: 600, cursor: 'pointer' }}
+              >
+                Retry Sync
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate('/settings')}
+                style={{ background: '#25D366', color: 'white', border: 'none', padding: '10px 18px', borderRadius: '10px', fontWeight: 600, cursor: 'pointer' }}
+              >
+                Open WhatsApp Settings
+              </button>
+            </div>
           </div>
         ) : filteredGroups.length === 0 ? (
           <div style={{ textAlign: 'center', color: '#94a3b8', padding: '60px 0' }}>

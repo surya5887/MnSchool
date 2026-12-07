@@ -1,91 +1,73 @@
-import makeWASocket, { DisconnectReason } from '@whiskeysockets/baileys';
-import { useFirebaseAuthState } from './useFirebaseAuthState.js';
-export const maxDuration = 60; // Extend Vercel timeout to 60 seconds
+import { WhatsAppSessionError, normalizePhoneDigits, withWhatsAppSocket } from './_waClient.js';
+
+export const maxDuration = 60;
 
 export default async function handler(req: any, res: any) {
-  if (req.method !== 'POST') return res.status(405).send('Method Not Allowed');
-  
-  const { phone, message, base64Pdf, pdfName, sessionId = 'school_erp' } = req.body;
-  
-  if (!phone || !message) {
-    return res.status(400).json({ error: 'Phone and message required' });
+  if (req.method !== 'POST') return res.status(405).json({ error: 'Method Not Allowed' });
+
+  const { phone, message, base64Pdf, pdfName, sessionId = 'school_erp' } = req.body || {};
+
+  if (!phone || (!message && !base64Pdf)) {
+    return res.status(400).json({ error: 'Phone number and message content are required.' });
   }
 
   try {
-    const { state, saveCreds } = await useFirebaseAuthState(sessionId);
-    
-    // Setup proxy if WA_PROXY_URL is defined in Vercel
-    // We only want to connect, send, and disconnect immediately.
-    const sock = makeWASocket({
-      auth: state,
-      printQRInTerminal: false,
-      syncFullHistory: false, // very important for speed!
-      generateHighQualityLinkPreview: false,});
+    const rawPhone = String(phone).trim();
+    const isGroupJid = rawPhone.endsWith('@g.us');
+    const normalizedDigits = isGroupJid ? '' : normalizePhoneDigits(rawPhone);
 
-    sock.ev.on('creds.update', saveCreds);
+    const result = await withWhatsAppSocket(
+      async (sock) => {
+        let targetJid = rawPhone;
 
-    // Wait for connection to open
-    await new Promise((resolve, reject) => {
-      let isResolved = false;
-      const timeout = setTimeout(() => {
-        if (!isResolved) {
-          isResolved = true;
-          sock.end(undefined);
-          reject(new Error('Timeout: Could not connect to WhatsApp. Please check your phone internet.'));
-        }
-      }, 15000); // reduced timeout to 15s for fast feedback
+        if (!isGroupJid) {
+          const checkResults = await sock.onWhatsApp(normalizedDigits);
+          const match = Array.isArray(checkResults)
+            ? checkResults.find((item: any) => item?.exists)
+            : undefined;
 
-      sock.ev.on('connection.update', (update) => {
-        const { connection, lastDisconnect, qr } = update;
-        
-        if (qr) {
-          if (!isResolved) {
-            isResolved = true;
-            clearTimeout(timeout);
-            reject(new Error('WhatsApp Not Linked! Session expired. You need to re-scan the QR code.'));
+          if (!match?.jid) {
+            throw new WhatsAppSessionError(
+              `Number +${normalizedDigits} is not registered on WhatsApp.`,
+              400,
+              'NOT_ON_WHATSAPP'
+            );
           }
+          targetJid = match.jid;
         }
-        
-        if (connection === 'open') {
-          if (!isResolved) {
-            isResolved = true;
-            clearTimeout(timeout);
-            resolve(true);
-          }
-        } else if (connection === 'close') {
-          const statusCode = (lastDisconnect?.error as any)?.output?.statusCode;
-          // Don't reject on 515 (Restart Required), Baileys will auto-reconnect
-          if (statusCode !== 515 && !isResolved) {
-            isResolved = true;
-            clearTimeout(timeout);
-            reject(new Error('Connection closed or logged out.'));
-          }
+
+        if (base64Pdf) {
+          const rawBase64 = String(base64Pdf).includes(',')
+            ? String(base64Pdf).split(',')[1]
+            : String(base64Pdf);
+          const buffer = Buffer.from(rawBase64, 'base64');
+
+          await sock.sendMessage(targetJid, {
+            document: buffer,
+            mimetype: 'application/pdf',
+            fileName: pdfName || 'Receipt.pdf',
+            caption: message || '',
+          });
+        } else {
+          await sock.sendMessage(targetJid, { text: String(message) });
         }
-      });
+
+        return { targetJid };
+      },
+      { sessionId, timeoutMs: 25000 }
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: 'Message sent successfully',
+      recipient: result.targetJid,
     });
-
-    // Format phone number for WhatsApp (e.g., 919876543210@s.whatsapp.net)
-    const formattedPhone = `${phone}@s.whatsapp.net`;
-
-    if (base64Pdf) {
-      const buffer = Buffer.from(base64Pdf.split(',')[1] || base64Pdf, 'base64');
-      await sock.sendMessage(formattedPhone, { 
-        document: buffer, 
-        mimetype: 'application/pdf', 
-        fileName: pdfName || 'Receipt.pdf',
-        caption: message 
-      });
-    } else {
-      await sock.sendMessage(formattedPhone, { text: message });
-    }
-    
-    // Give it a moment to flush the TCP buffer before closing
-    await new Promise(resolve => setTimeout(resolve, 1500));
-    sock.end(undefined);
-    
-    return res.status(200).json({ success: true, message: 'Message sent' });
   } catch (error: any) {
-    console.error(error);
-    return res.status(500).json({ error: error.message || 'Failed to send' });
+    console.error('WhatsApp send-message error:', error);
+    const status = error instanceof WhatsAppSessionError ? error.status : 500;
+    return res.status(status).json({
+      error: error?.message || 'Failed to send WhatsApp message.',
+      code: error instanceof WhatsAppSessionError ? error.code : 'SEND_FAILED',
+    });
   }
 }

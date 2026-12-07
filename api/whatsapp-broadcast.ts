@@ -1,90 +1,62 @@
-import makeWASocket, { DisconnectReason, delay } from '@whiskeysockets/baileys';
-import { useFirebaseAuthState } from './useFirebaseAuthState.js';
+import { delay } from '@whiskeysockets/baileys';
+import { WA_SESSION_ID, WhatsAppSessionError, withWhatsAppSocket } from './_waClient.js';
 
-export const maxDuration = 60; // Max timeout
+export const maxDuration = 60;
 
 export default async function handler(req: any, res: any) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method Not Allowed' });
 
-  const { groupJids, message, sessionId = 'school_erp' } = req.body;
-  
+  const { groupJids, message, sessionId = WA_SESSION_ID } = req.body || {};
+
   if (!groupJids || !Array.isArray(groupJids) || groupJids.length === 0 || !message) {
-    return res.status(400).json({ error: 'Valid groupJids array and message required' });
+    return res.status(400).json({ error: 'Please select at least one group and enter a message.' });
   }
 
   try {
-    const { state, saveCreds } = await useFirebaseAuthState(sessionId);
-    
-    if (!state.creds || !state.creds.me) {
-      return res.status(401).json({ error: 'WhatsApp not connected.' });
-    }
+    const result = await withWhatsAppSocket(
+      async (sock) => {
+        let successCount = 0;
+        const errors: string[] = [];
 
-    const sock = makeWASocket({
-      auth: state,
-      printQRInTerminal: false,
-      syncFullHistory: false,
-      generateHighQualityLinkPreview: false,
-      browser: ['MN Public School ERP', 'Chrome', '1.0.0']
-    });
-
-    sock.ev.on('creds.update', saveCreds);
-
-    await new Promise((resolve, reject) => {
-      let isResolved = false;
-      const timeout = setTimeout(() => {
-        if (!isResolved) {
-          isResolved = true;
-          sock.end(undefined);
-          reject(new Error('Connection timeout'));
-        }
-      }, 15000);
-
-      sock.ev.on('connection.update', (update) => {
-        const { connection } = update;
-        if (connection === 'open') {
-          if (!isResolved) {
-            isResolved = true;
-            clearTimeout(timeout);
-            resolve(true);
+        for (let i = 0; i < groupJids.length; i++) {
+          const jid = groupJids[i];
+          try {
+            await sock.sendMessage(jid, { text: String(message) });
+            successCount++;
+          } catch (err: any) {
+            const msg = err?.message || 'Send failed';
+            errors.push(`${jid}: ${msg}`);
+            if (/logged\s*out|401|unauthorized/i.test(msg)) {
+              throw new WhatsAppSessionError(
+                'WhatsApp session expired during broadcast. Please re-link in System Settings.',
+                401,
+                'SESSION_EXPIRED'
+              );
+            }
           }
-        } else if (connection === 'close') {
-          const statusCode = (update.lastDisconnect?.error as any)?.output?.statusCode;
-          if (statusCode !== 515 && !isResolved) {
-            isResolved = true;
-            clearTimeout(timeout);
-            reject(new Error('Connection closed'));
+
+          if (i < groupJids.length - 1) {
+            await delay(350);
           }
         }
-      });
-    });
 
-    let successCount = 0;
-    const errors: string[] = [];
+        return { successCount, errors };
+      },
+      { sessionId, timeoutMs: 25000 }
+    );
 
-    // Send messages sequentially to avoid rate limiting
-    for (const jid of groupJids) {
-      try {
-        await sock.sendMessage(jid, { text: message });
-        successCount++;
-        await delay(500); // 500ms delay between messages
-      } catch (err: any) {
-        errors.push(`Failed for ${jid}: ${err.message}`);
-      }
-    }
-
-    // Give it a moment to save state
-    await delay(1000);
-    sock.end(undefined);
-
-    return res.status(200).json({ 
-      success: true, 
-      sent: successCount,
+    return res.status(200).json({
+      success: result.successCount > 0,
+      sent: result.successCount,
       total: groupJids.length,
-      errors: errors.length > 0 ? errors : undefined 
+      errors: result.errors.length > 0 ? result.errors : undefined,
     });
-
   } catch (error: any) {
-    console.error('Broadcast error:', error);
-    return res.status(500).json({ error: error.message || 'Failed to send broadcast.' });
+    console.error('WhatsApp broadcast error:', error);
+    const status = error instanceof WhatsAppSessionError ? error.status : 500;
+    return res.status(status).json({
+      error: error?.message || 'Failed to send broadcast.',
+      code: error instanceof WhatsAppSessionError ? error.code : 'BROADCAST_FAILED',
+    });
   }
 }
