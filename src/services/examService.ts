@@ -465,6 +465,25 @@ export const getQuestionPapersByClass = async (classId: string) => {
   }
 };
 
+export const getAllQuestionPapers = async (): Promise<QuestionPaperData[]> => {
+  try {
+    const querySnapshot = await getDocs(collection(db, QUESTION_PAPER_COLLECTION));
+    return querySnapshot.docs.map(d => ({ id: d.id, ...(d.data() as object) } as unknown as QuestionPaperData));
+  } catch (error) {
+    console.error("Error fetching all question papers: ", error);
+    return [];
+  }
+};
+
+export const deleteQuestionPaper = async (paperId: string) => {
+  try {
+    await deleteDoc(doc(db, QUESTION_PAPER_COLLECTION, paperId));
+  } catch (error) {
+    console.error("Error deleting question paper: ", error);
+    throw error;
+  }
+};
+
 export const getExamSchedulesByTerm = async (examTerm: string) => {
   try {
     const q = query(collection(db, EXAM_SCHEDULE_COLLECTION), where("examTerm", "==", examTerm));

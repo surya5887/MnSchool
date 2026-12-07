@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowLeft, Printer, Circle, Square, Triangle, Hexagon, Octagon, Star, Diamond, Minus } from 'lucide-react';
+import { getSchoolSettings, type SchoolSettingsData } from '../services/settingsService';
 
 const formatSize = (val?: string, defaultVal: string = 'inherit') => {
   if (!val) return defaultVal;
@@ -48,7 +49,14 @@ interface QuestionPaperProps {
 }
 
 const QuestionPaperPrintView: React.FC<QuestionPaperProps> = ({ paperData, onClose, mode = 'print', isEditor = false, selectedItem = null, onItemClick }) => {
+  const [schoolSettings, setSchoolSettings] = useState<SchoolSettingsData | null>(null);
   let qCounter = 1;
+
+  useEffect(() => {
+    getSchoolSettings().then(set => {
+      if (set) setSchoolSettings(set);
+    }).catch(() => {});
+  }, []);
   
   // Find all unique Google fonts used in the paper
   const usedFonts = new Set<string>();
@@ -154,10 +162,16 @@ const QuestionPaperPrintView: React.FC<QuestionPaperProps> = ({ paperData, onClo
 
       <div className="paper-container" style={{ fontSize: paperData.globalFontSize || '14px' }}>
         {/* School Header */}
-        <div style={{ textAlign: 'center', marginBottom: '20px' }}>
-          <h1 style={{ margin: '0 0 5px 0', fontSize: '24px', textTransform: 'uppercase' }}>MN PUBLIC SCHOOL</h1>
-          <h2 style={{ margin: '0 0 10px 0', fontSize: '18px' }}>{paperData.examTerm} (2026-27)</h2>
-        </div>
+        {!paperData.hideStandardHeader && (
+          <div style={{ textAlign: 'center', marginBottom: '20px' }}>
+            <h1 style={{ margin: '0 0 5px 0', fontSize: '24px', textTransform: 'uppercase' }}>
+              {schoolSettings?.schoolName || 'MN PUBLIC SCHOOL'}
+            </h1>
+            <h2 style={{ margin: '0 0 10px 0', fontSize: '18px' }}>
+              {paperData.examTerm ? `${paperData.examTerm} (${schoolSettings?.activeSession || '2026-27'})` : ''}
+            </h2>
+          </div>
+        )}
 
         {/* Paper Details Table */}
         <table className="header-table" style={{ fontSize: '15px' }}>

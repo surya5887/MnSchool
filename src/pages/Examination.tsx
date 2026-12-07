@@ -3,7 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { FileText, ArrowLeft, Save, CheckCircle, Award, FileOutput, Printer, Edit3, ShieldAlert, User, ChevronRight, Calendar, FileSignature, Plus, Trash2, Bold, Italic, Underline, Search, Image as ImageIcon, Square, Lightbulb, Settings, AlignLeft, AlignCenter, AlignRight, Circle, Triangle, Hexagon, Octagon, Star, Diamond, Minus, RotateCw, FlipHorizontal, FlipVertical, Shapes, Grid, LayoutTemplate } from 'lucide-react';
 import { getStudents, type StudentData } from '../services/studentService';
 import { getClasses, type ClassData } from '../services/classService';
-import { saveExamMark, getAllExamMarksForTerm, type ExamMarkData, saveExamSchedule, getExamSchedulesByClass, saveQuestionPaper, getQuestionPapersByClass, type ExamScheduleData, type QuestionPaperData } from '../services/examService';
+import { saveExamMark, getAllExamMarksForTerm, type ExamMarkData, saveExamSchedule, getExamSchedulesByClass, saveQuestionPaper, getAllQuestionPapers, deleteQuestionPaper, type ExamScheduleData, type QuestionPaperData } from '../services/examService';
 import ReportCardPrintView from '../components/ReportCardPrintView';
 import DocumentBuilder from '../components/DocumentBuilder';
 import TransferCertificatePrintView from '../components/TransferCertificatePrintView';
@@ -118,6 +118,18 @@ const Examination: React.FC = () => {
   const [isCustomScheduleTerm, setIsCustomScheduleTerm] = useState(false);
   const [savedMasterSchedules, setSavedMasterSchedules] = useState<ExamScheduleData[]>([]);
   const [paperData, setPaperData] = useState<QuestionPaperData | null>(null);
+  const [isCustomPaperClass, setIsCustomPaperClass] = useState(false);
+  const [customPaperClass, setCustomPaperClass] = useState('');
+  const [paperTerm, setPaperTerm] = useState('Half Yearly Exam');
+  const [isCustomPaperTerm, setIsCustomPaperTerm] = useState(false);
+  const [customPaperTerm, setCustomPaperTerm] = useState('');
+  const [paperSubject, setPaperSubject] = useState('');
+  const [isCustomPaperSubject, setIsCustomPaperSubject] = useState(false);
+  const [customPaperSubject, setCustomPaperSubject] = useState('');
+  const [savedAllPapers, setSavedAllPapers] = useState<QuestionPaperData[]>([]);
+  const [isCustomConfigClass, setIsCustomConfigClass] = useState(false);
+  const [isCustomConfigTerm, setIsCustomConfigTerm] = useState(false);
+  const [isCustomConfigSubject, setIsCustomConfigSubject] = useState(false);
 
   const scheduleTermOptions = useMemo(() => {
     const set = new Set<string>([
@@ -133,6 +145,27 @@ const Examination: React.FC = () => {
     });
     return Array.from(set);
   }, [savedMasterSchedules]);
+
+  const paperTermOptions = useMemo(() => {
+    const set = new Set<string>(scheduleTermOptions);
+    savedAllPapers.forEach(p => {
+      if (p.examTerm?.trim()) set.add(p.examTerm.trim());
+    });
+    return Array.from(set);
+  }, [scheduleTermOptions, savedAllPapers]);
+
+  const paperSubjectOptions = useMemo(() => {
+    const defaults = ['English', 'Hindi', 'Maths', 'EVS', 'Urdu', 'GK', 'Drawing', 'Science', 'Social Studies', 'Computer'];
+    const set = new Set<string>(activeSubjects.length > 0 ? activeSubjects : defaults);
+    savedAllPapers.forEach(p => {
+      if (p.subject?.trim()) set.add(p.subject.trim());
+    });
+    return Array.from(set);
+  }, [activeSubjects, savedAllPapers]);
+
+  const effectivePaperClass = (activeTab === 'papers' && isCustomPaperClass) ? customPaperClass.trim() : classFilter;
+  const effectivePaperTerm = isCustomPaperTerm ? customPaperTerm.trim() : paperTerm;
+  const effectivePaperSubject = isCustomPaperSubject ? customPaperSubject.trim() : (paperSubject || paperSubjectOptions[0] || 'English');
 
   const activeScheduleTerm = isCustomScheduleTerm ? customScheduleTerm.trim() : scheduleTerm;
 
@@ -161,6 +194,17 @@ const Examination: React.FC = () => {
       getExamSchedulesByClass('MASTER')
         .then(list => setSavedMasterSchedules(list))
         .catch(err => console.error('Error fetching master schedules:', err));
+    }
+    if (activeTab === 'papers' && view === 'main') {
+      getAllQuestionPapers()
+        .then(list => setSavedAllPapers(list))
+        .catch(err => console.error('Error fetching question papers:', err));
+      getExamSchedulesByClass('MASTER')
+        .then(list => setSavedMasterSchedules(list))
+        .catch(() => {});
+    }
+    if (activeTab !== 'papers' && isCustomPaperClass) {
+      setIsCustomPaperClass(false);
     }
   }, [activeTab, view]);
 
@@ -193,6 +237,7 @@ const Examination: React.FC = () => {
       setActiveSubjects([]);
     }
     setSectionFilter('');
+    setPaperSubject('');
   }, [classFilter, classes]);
 
   useEffect(() => {
@@ -251,7 +296,22 @@ const Examination: React.FC = () => {
   };
 
   const handleClassChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
-    setClassFilter(e.target.value);
+    const val = e.target.value;
+    if (activeTab === 'papers' && val === '__CUSTOM__') {
+      setIsCustomPaperClass(true);
+      setCustomPaperClass('');
+    } else {
+      setIsCustomPaperClass(false);
+      setClassFilter(val);
+    }
+  };
+
+  const openPaperInConfig = (paper: QuestionPaperData) => {
+    setIsCustomConfigClass(Boolean(paper.classId) && !uniqueClasses.some(c => c.className === paper.classId));
+    setIsCustomConfigTerm(Boolean(paper.examTerm) && !paperTermOptions.includes(paper.examTerm));
+    setIsCustomConfigSubject(Boolean(paper.subject) && !paperSubjectOptions.includes(paper.subject));
+    setPaperData(paper);
+    setView('paper_config');
   };
 
   const calculateGrade = (total: number) => {
@@ -543,24 +603,102 @@ const Examination: React.FC = () => {
       <motion.div initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '16px', marginBottom: '24px' }}>
           <button className="btn-secondary" style={{ padding: '8px 12px' }} onClick={() => setView('main')}><ArrowLeft size={20} /> Back</button>
-          <div><h2 style={{ margin: 0 }}>Question Paper Generator</h2><p style={{ margin: 0, color: 'var(--text-muted)' }}>Class: {classFilter} {sectionFilter}</p></div>
+          <div>
+            <h2 style={{ margin: 0 }}>Question Paper Generator</h2>
+            <p style={{ margin: 0, color: 'var(--text-muted)' }}>
+              Class: {paperData?.classId || effectivePaperClass} {paperData?.sectionId || sectionFilter}
+            </p>
           </div>
+        </div>
           
           <div className="glass-panel" style={{ padding: '24px' }}>
             {/* Header Info */}
-          <div style={{ display: 'flex', gap: '24px', flexWrap: 'wrap', marginBottom: '24px' }}>
-            <div style={{ flex: "1 1 120px" }}>
-                <label style={{ display: "block", marginBottom: "8px", color: "var(--text-muted)" }}>Exam Term</label>
-              <select className="glass-input" value={paperData?.examTerm || examType} onChange={e => setPaperData(prev => prev ? {...prev, examTerm: e.target.value} : null)}>
-                <option>Unit Test 1</option><option>Half Yearly Exam</option><option>Unit Test 2</option><option>Annual Exam</option>
+          <div style={{ display: 'flex', gap: '20px', flexWrap: 'wrap', marginBottom: '24px' }}>
+            <div style={{ flex: '1 1 180px' }}>
+              <label style={{ display: 'block', marginBottom: '8px', color: 'var(--text-muted)' }}>Class / Group</label>
+              <select
+                className="glass-input"
+                value={isCustomConfigClass ? '__CUSTOM__' : (paperData?.classId || '')}
+                onChange={e => {
+                  if (e.target.value === '__CUSTOM__') {
+                    setIsCustomConfigClass(true);
+                  } else {
+                    setIsCustomConfigClass(false);
+                    setPaperData(prev => prev ? { ...prev, classId: e.target.value } : null);
+                  }
+                }}
+              >
+                <option value="">Select Class</option>
+                {uniqueClasses.map(c => <option key={c.id} value={c.className}>{c.className}</option>)}
+                <option value="__CUSTOM__">+ Custom Class Name...</option>
               </select>
+              {isCustomConfigClass && (
+                <input
+                  type="text"
+                  className="glass-input"
+                  style={{ marginTop: '8px', marginBottom: 0 }}
+                  placeholder="e.g. PLAY & NURSERY, Class 9"
+                  value={paperData?.classId || ''}
+                  onChange={e => setPaperData(prev => prev ? { ...prev, classId: e.target.value } : null)}
+                />
+              )}
             </div>
-            <div style={{ flex: "1 1 120px" }}>
-                <label style={{ display: "block", marginBottom: "8px", color: "var(--text-muted)" }}>Subject</label>
-              <select className="glass-input" value={paperData?.subject || ''} onChange={e => setPaperData(prev => prev ? {...prev, subject: e.target.value} : null)}>
-                <option value="">Select Subject</option>
-                {activeSubjects.map(s => <option key={s} value={s}>{s}</option>)}
+            <div style={{ flex: "1 1 190px" }}>
+              <label style={{ display: "block", marginBottom: "8px", color: "var(--text-muted)" }}>Exam Term</label>
+              <select
+                className="glass-input"
+                value={isCustomConfigTerm ? '__CUSTOM__' : (paperData?.examTerm || effectivePaperTerm)}
+                onChange={e => {
+                  if (e.target.value === '__CUSTOM__') {
+                    setIsCustomConfigTerm(true);
+                  } else {
+                    setIsCustomConfigTerm(false);
+                    setPaperData(prev => prev ? { ...prev, examTerm: e.target.value } : null);
+                  }
+                }}
+              >
+                {paperTermOptions.map(term => <option key={term} value={term}>{term}</option>)}
+                <option value="__CUSTOM__">+ Custom Exam Name...</option>
               </select>
+              {isCustomConfigTerm && (
+                <input
+                  type="text"
+                  className="glass-input"
+                  style={{ marginTop: '8px', marginBottom: 0 }}
+                  placeholder="e.g. Unit 2, Monthly Test"
+                  value={paperData?.examTerm || ''}
+                  onChange={e => setPaperData(prev => prev ? { ...prev, examTerm: e.target.value } : null)}
+                />
+              )}
+            </div>
+            <div style={{ flex: "1 1 180px" }}>
+              <label style={{ display: "block", marginBottom: "8px", color: "var(--text-muted)" }}>Subject</label>
+              <select
+                className="glass-input"
+                value={isCustomConfigSubject ? '__CUSTOM__' : (paperData?.subject || '')}
+                onChange={e => {
+                  if (e.target.value === '__CUSTOM__') {
+                    setIsCustomConfigSubject(true);
+                  } else {
+                    setIsCustomConfigSubject(false);
+                    setPaperData(prev => prev ? { ...prev, subject: e.target.value } : null);
+                  }
+                }}
+              >
+                <option value="">Select Subject</option>
+                {paperSubjectOptions.map(s => <option key={s} value={s}>{s}</option>)}
+                <option value="__CUSTOM__">+ Custom Subject...</option>
+              </select>
+              {isCustomConfigSubject && (
+                <input
+                  type="text"
+                  className="glass-input"
+                  style={{ marginTop: '8px', marginBottom: 0 }}
+                  placeholder="e.g. GK & Drawing, Phonics"
+                  value={paperData?.subject || ''}
+                  onChange={e => setPaperData(prev => prev ? { ...prev, subject: e.target.value } : null)}
+                />
+              )}
             </div>
             <div style={{ flex: "1 1 120px" }}>
                 <label style={{ display: "block", marginBottom: "8px", color: "var(--text-muted)" }}>Time Allowed</label>
@@ -600,7 +738,9 @@ const Examination: React.FC = () => {
              <button className="btn-primary" onClick={async () => {
                if(paperData) {
                  setIsSaving(true);
-                 await saveQuestionPaper(paperData);
+                 const savedId = await saveQuestionPaper(paperData);
+                 setPaperData(prev => prev ? { ...prev, id: savedId } : null);
+                 getAllQuestionPapers().then(setSavedAllPapers).catch(() => {});
                  setIsSaving(false);
                  setSaved(true);
                  setTimeout(() => setSaved(false), 3000);
@@ -642,15 +782,31 @@ const Examination: React.FC = () => {
           <div className="glass-panel" style={{ padding: '20px', marginBottom: '32px', display: 'flex', gap: '24px', flexWrap: 'wrap' }}>
           <div style={{ flex: 1, minWidth: '200px' }}>
             <label style={{ display: 'block', marginBottom: '8px', color: 'var(--text-muted)' }}>Class</label>
-              <select className="glass-input" value={classFilter} onChange={handleClassChange}>
+              <select
+                className="glass-input"
+                value={activeTab === 'papers' && isCustomPaperClass ? '__CUSTOM__' : classFilter}
+                onChange={handleClassChange}
+              >
                 <option value="">Select Class</option>
                 {uniqueClasses.map(c => <option key={c.id} value={c.className}>{c.className}</option>)}
+                {activeTab === 'papers' && <option value="__CUSTOM__">+ Custom Class / Group...</option>}
               </select>
+              {activeTab === 'papers' && isCustomPaperClass && (
+                <input
+                  type="text"
+                  className="glass-input"
+                  style={{ width: '100%', marginTop: '10px', marginBottom: 0 }}
+                  placeholder="e.g. PLAY & NURSERY, Combined Primary, Class 9"
+                  value={customPaperClass}
+                  onChange={e => setCustomPaperClass(e.target.value)}
+                  autoFocus
+                />
+              )}
           </div>
           {true && (
             <div style={{ flex: 1, minWidth: '200px' }}>
               <label style={{ display: 'block', marginBottom: '8px', color: 'var(--text-muted)' }}>Section</label>
-              <select className="glass-input" value={sectionFilter} onChange={e => setSectionFilter(e.target.value)} disabled={!classFilter}>
+              <select className="glass-input" value={sectionFilter} onChange={e => setSectionFilter(e.target.value)} disabled={!classFilter || (activeTab === 'papers' && isCustomPaperClass)}>
                 <option value="">All Sections</option>
                 {activeSections.map(sec => <option key={sec} value={sec}>{sec}</option>)}
               </select>
@@ -675,7 +831,7 @@ const Examination: React.FC = () => {
         </div>
         )}
 
-      {(!classFilter && activeTab === 'papers' || (!classFilter && activeTab !== 'schedules' && activeTab !== 'papers' && !studentSearch.trim())) ? (
+      {((!classFilter && !(activeTab === 'papers' && isCustomPaperClass) && activeTab === 'papers') || (!classFilter && activeTab !== 'schedules' && activeTab !== 'papers' && !studentSearch.trim())) ? (
         <div className="glass-panel" style={{ padding: '64px', textAlign: 'center', color: 'var(--text-muted)' }}>
           <FileText size={48} style={{ opacity: 0.2, marginBottom: '16px' }} />
           <h3>{(activeTab === 'schedules' || activeTab === 'papers') ? 'No Class Selected' : 'No Class or Student Selected'}</h3>
@@ -811,25 +967,178 @@ const Examination: React.FC = () => {
             )}
 
           {/* Papers Tab */}
-          {activeTab === 'papers' && (
-            <div className="glass-panel" style={{ padding: '32px', textAlign: 'center' }}>
-              <FileSignature size={48} style={{ opacity: 0.2, marginBottom: '16px' }} />
-              <h3>Question Paper Builder for {classFilter}</h3>
-              <p style={{ color: 'var(--text-muted)', marginBottom: '24px' }}>Design premium CBSE-style question papers dynamically.</p>
-              <button className="btn-primary" onClick={async () => {
-                const existing = await getQuestionPapersByClass(classFilter);
-                const sectionPapers = existing.filter(p => (p.sectionId || '') === sectionFilter);
-                if(sectionPapers.length > 0) {
-                   setPaperData(sectionPapers[0]); // Load first one for now, ideally user selects from a list
-                } else {
-                   setPaperData({ classId: classFilter, sectionId: sectionFilter, subject: activeSubjects[0] || 'English', examTerm: examType, timeAllowed: '3 Hours', maxMarks: 100, generalInstructions: ['All questions are compulsory.', 'Read the questions carefully before answering.'], sections: [{ sectionTitle: 'SECTION A', questions: [{ text: 'Sample Question', marks: 5 }] }], createdAt: new Date().toISOString() });
-                }
-                setView('paper_config');
-              }}>
-                <FileSignature size={20} style={{ marginRight: '8px' }} /> Open Paper Builder
-              </button>
-            </div>
-          )}
+          {activeTab === 'papers' && (() => {
+            const matchingSavedPapers = effectivePaperClass
+              ? savedAllPapers.filter(p => (p.classId || '').trim().toLowerCase() === effectivePaperClass.toLowerCase() && ((p.sectionId || '') === sectionFilter || isCustomPaperClass))
+              : savedAllPapers;
+            const exactExistingPaper = effectivePaperClass
+              ? savedAllPapers.find(
+                  p =>
+                    (p.classId || '').trim().toLowerCase() === effectivePaperClass.toLowerCase() &&
+                    (p.sectionId || '') === sectionFilter &&
+                    (p.examTerm || '').trim().toLowerCase() === effectivePaperTerm.toLowerCase() &&
+                    (p.subject || '').trim().toLowerCase() === effectivePaperSubject.toLowerCase()
+                )
+              : undefined;
+
+            return (
+              <div className="glass-panel" style={{ padding: '32px', textAlign: 'center' }}>
+                <FileSignature size={48} style={{ opacity: 0.2, marginBottom: '12px' }} />
+                <h3>Question Paper Builder for {effectivePaperClass || 'Custom Class'}</h3>
+                <p style={{ color: 'var(--text-muted)', marginBottom: '22px' }}>
+                  Select Exam Term &amp; Subject (ya apna custom naam dalein) aur dynamically question paper banayein.
+                </p>
+
+                <div style={{ maxWidth: '720px', margin: '0 auto 24px auto', textAlign: 'left', background: 'rgba(255,255,255,0.45)', padding: '18px', borderRadius: '14px', border: '1px solid var(--glass-border)', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '16px' }}>
+                  <div>
+                    <label style={{ display: 'block', marginBottom: '8px', color: 'var(--text-muted)', fontWeight: 600, fontSize: '0.9rem' }}>
+                      Exam Term (or Custom Name)
+                    </label>
+                    <select
+                      className="glass-input"
+                      style={{ width: '100%', margin: 0, fontWeight: 600 }}
+                      value={isCustomPaperTerm ? '__CUSTOM__' : paperTerm}
+                      onChange={e => {
+                        if (e.target.value === '__CUSTOM__') {
+                          setIsCustomPaperTerm(true);
+                          setCustomPaperTerm('');
+                        } else {
+                          setIsCustomPaperTerm(false);
+                          setPaperTerm(e.target.value);
+                        }
+                      }}
+                    >
+                      {paperTermOptions.map(term => (
+                        <option key={term} value={term}>{term}</option>
+                      ))}
+                      <option value="__CUSTOM__">+ Custom Exam Name...</option>
+                    </select>
+                    {isCustomPaperTerm && (
+                      <input
+                        type="text"
+                        className="glass-input"
+                        style={{ width: '100%', marginTop: '8px', marginBottom: 0 }}
+                        placeholder="e.g. Unit 2, Monthly Test, Pre-Board"
+                        value={customPaperTerm}
+                        onChange={e => setCustomPaperTerm(e.target.value)}
+                      />
+                    )}
+                  </div>
+
+                  <div>
+                    <label style={{ display: 'block', marginBottom: '8px', color: 'var(--text-muted)', fontWeight: 600, fontSize: '0.9rem' }}>
+                      Subject (or Custom Name)
+                    </label>
+                    <select
+                      className="glass-input"
+                      style={{ width: '100%', margin: 0, fontWeight: 600 }}
+                      value={isCustomPaperSubject ? '__CUSTOM__' : (paperSubject || paperSubjectOptions[0] || '')}
+                      onChange={e => {
+                        if (e.target.value === '__CUSTOM__') {
+                          setIsCustomPaperSubject(true);
+                          setCustomPaperSubject('');
+                        } else {
+                          setIsCustomPaperSubject(false);
+                          setPaperSubject(e.target.value);
+                        }
+                      }}
+                    >
+                      {paperSubjectOptions.map(sub => (
+                        <option key={sub} value={sub}>{sub}</option>
+                      ))}
+                      <option value="__CUSTOM__">+ Custom Subject...</option>
+                    </select>
+                    {isCustomPaperSubject && (
+                      <input
+                        type="text"
+                        className="glass-input"
+                        style={{ width: '100%', marginTop: '8px', marginBottom: 0 }}
+                        placeholder="e.g. Phonics, Moral Science, Computer"
+                        value={customPaperSubject}
+                        onChange={e => setCustomPaperSubject(e.target.value)}
+                      />
+                    )}
+                  </div>
+                </div>
+
+                <button
+                  className="btn-primary"
+                  disabled={!effectivePaperClass || !effectivePaperTerm || !effectivePaperSubject}
+                  onClick={() => {
+                    if (!effectivePaperClass) {
+                      alert('Please select or enter a Class name first.');
+                      return;
+                    }
+                    if (!effectivePaperTerm) {
+                      alert('Please enter an Exam Term name first.');
+                      return;
+                    }
+                    if (!effectivePaperSubject) {
+                      alert('Please enter a Subject name first.');
+                      return;
+                    }
+                    if (exactExistingPaper) {
+                      openPaperInConfig(exactExistingPaper);
+                    } else {
+                      openPaperInConfig({
+                        classId: effectivePaperClass,
+                        sectionId: isCustomPaperClass ? '' : sectionFilter,
+                        subject: effectivePaperSubject,
+                        examTerm: effectivePaperTerm,
+                        timeAllowed: '3 Hours',
+                        maxMarks: 100,
+                        generalInstructions: ['All questions are compulsory.', 'Read the questions carefully before answering.'],
+                        sections: [{ sectionTitle: 'SECTION A', questions: [{ text: 'Sample Question', marks: 5 }] }],
+                        createdAt: new Date().toISOString()
+                      });
+                    }
+                  }}
+                >
+                  <FileSignature size={20} style={{ marginRight: '8px' }} />
+                  {exactExistingPaper ? `Open Saved (${effectivePaperSubject} • ${effectivePaperTerm})` : 'Create / Open Paper Builder'}
+                </button>
+
+                {matchingSavedPapers.length > 0 && (
+                  <div style={{ marginTop: '24px', paddingTop: '18px', borderTop: '1px solid rgba(0,0,0,0.06)' }}>
+                    <div style={{ fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-muted)', marginBottom: '10px' }}>
+                      Saved Papers{effectivePaperClass ? ` for ${effectivePaperClass}` : ''} (click to open):
+                    </div>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', justifyContent: 'center' }}>
+                      {matchingSavedPapers.map(p => (
+                        <div
+                          key={p.id || `${p.classId}-${p.examTerm}-${p.subject}`}
+                          style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', background: 'rgba(255,255,255,0.75)', border: '1px solid rgba(99, 102, 241, 0.25)', borderRadius: '20px', padding: '4px 10px' }}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => openPaperInConfig(p)}
+                            style={{ background: 'none', border: 'none', cursor: 'pointer', fontWeight: 600, fontSize: '0.85rem', color: 'var(--text-main)', padding: '2px 4px' }}
+                          >
+                            {isCustomPaperClass && !effectivePaperClass ? `${p.classId} • ` : ''}{p.subject} • {p.examTerm}
+                          </button>
+                          {p.id && (
+                            <button
+                              type="button"
+                              title="Delete saved paper"
+                              onClick={async (e) => {
+                                e.stopPropagation();
+                                if (!window.confirm(`Delete saved paper "${p.subject} (${p.examTerm})"?`)) return;
+                                await deleteQuestionPaper(p.id!);
+                                setSavedAllPapers(prev => prev.filter(item => item.id !== p.id));
+                              }}
+                              style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--danger)', display: 'inline-flex', padding: '2px' }}
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Marks, Reports, Certificates use Grid */}
           {(activeTab === 'reports' || activeTab === 'certificates') && (
