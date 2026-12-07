@@ -8,7 +8,8 @@ import { applySchoolBranding, DEFAULT_LOGO_URL } from '../lib/branding';
 import ProfileSidebar from './ProfileSidebar';
 import { runAutomatedBilling } from '../services/billingService';
 import { migrateMissingSessions } from '../services/migrationService';
-import { getAuditLogs, clearSpamLogs, autoLog, removeAuditTrailActivatedLog } from '../services/auditService';
+import { getAuditLogs, autoLog } from '../services/auditService';
+import { clearAllErpCache } from '../lib/erpCache';
 import { CheckCircle2, AlertCircle, RefreshCw } from 'lucide-react';
 
 const Layout: React.FC = () => {
@@ -21,7 +22,6 @@ const Layout: React.FC = () => {
       Notification.requestPermission();
     }
     setMobileMenuOpen(false);
-    fetchNotifications();
   }, [location.pathname]);
   const [activeSession, setActiveSession] = useState(localStorage.getItem('activeSession') || 'Loading...');
   const [schoolSettings, setSchoolSettings] = useState<any>(null);
@@ -53,9 +53,9 @@ const Layout: React.FC = () => {
         }
       }
 
-      // Fetch Audit Logs (Recent 10)
+      // Fetch Audit Logs (bounded to recent 25 & cached for 5 min)
       if (['Admin', 'Principal', 'Manager', 'Super Admin'].includes(authUser.role)) {
-        let logs = await getAuditLogs();
+        let logs = await getAuditLogs(25);
         
         // ROLE-BASED FILTERING: Hide Super Admin activities from everyone else
         if (authUser.role !== 'Super Admin') {
@@ -127,14 +127,23 @@ const Layout: React.FC = () => {
   };
 
   useEffect(() => {
-    // Temp cleanup
-    if (!localStorage.getItem('spam_cleared')) {
-      clearSpamLogs().then(() => localStorage.setItem('spam_cleared', 'true'));
-      removeAuditTrailActivatedLog();
-    }
     fetchNotifications();
-    const interval = setInterval(fetchNotifications, 60000); // refresh every minute
-    return () => clearInterval(interval);
+    const handleAuditAdded = () => {
+      fetchNotifications();
+    };
+    window.addEventListener('auditLogAdded', handleAuditAdded);
+
+    // Poll at most once per 5 minutes (and skip when tab is in background) to preserve Spark read quota
+    const interval = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        fetchNotifications();
+      }
+    }, 300000);
+
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('auditLogAdded', handleAuditAdded);
+    };
   }, []);
 
   const [authUser, setAuthUser] = useState<any>(
@@ -163,9 +172,11 @@ const Layout: React.FC = () => {
           localStorage.setItem('activeSession', settings.activeSession);
           
           if (['Admin', 'Principal', 'Manager', 'Super Admin'].includes(authUser.role)) {
-            const migratedCount = await migrateMissingSessions();
-            if (migratedCount > 0) {
-              console.log(`Migrated ${migratedCount} entities to active session.`);
+            if (!settings.sessionMigrationDone && localStorage.getItem('session_migration_v1_done') !== 'true') {
+              const migratedCount = await migrateMissingSessions();
+              if (migratedCount > 0) {
+                console.log(`Migrated ${migratedCount} entities to active session.`);
+              }
             }
             const count = await runAutomatedBilling();
             if (count > 0) {
@@ -347,13 +358,19 @@ const Layout: React.FC = () => {
               <motion.button 
                 whileHover={{ scale: 1.05, rotate: 180, backgroundColor: 'rgba(99, 102, 241, 0.1)' }}
                 whileTap={{ scale: 0.9 }}
-                onClick={() => {
-                  caches.keys().then((names) => {
-                    names.forEach((name) => caches.delete(name));
-                  });
+                onClick={async () => {
+                  try {
+                    await clearAllErpCache();
+                  } catch {
+                    // ignore cache errors
+                  }
+                  if ('caches' in window) {
+                    const names = await caches.keys().catch(() => [] as string[]);
+                    await Promise.all(names.map((name) => caches.delete(name)));
+                  }
                   window.location.reload();
                 }}
-                title="Hard Refresh App"
+                title="Sync & Hard Refresh App"
                 style={{
                   background: 'white',
                   border: '1px solid rgba(0,0,0,0.05)',

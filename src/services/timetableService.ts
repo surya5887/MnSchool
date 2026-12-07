@@ -1,5 +1,6 @@
 import { collection, addDoc, getDocs, query, where, updateDoc, doc, deleteDoc } from 'firebase/firestore';
 import { db } from '../lib/firebase';
+import { bumpSyncVersion, cachedFetch, invalidateCachePrefix } from '../lib/erpCache';
 
 const TIMETABLE_COLLECTION = 'timetables';
 const STRUCTURE_COLLECTION = 'timetable_structures';
@@ -130,30 +131,46 @@ export const assignPeriod = async (data: Omit<TimetableEntry, 'id'>) => {
         ...payload,
       } as any);
     }
+    await invalidateCachePrefix('timetables:');
+    await bumpSyncVersion('timetables');
   } catch (error) {
     console.error("Error assigning lecture: ", error);
     throw error;
   }
 };
 
-export const getTimetable = async (classId: string) => {
+export const getTimetable = async (classId: string, forceRefresh = false) => {
   try {
-    const q = query(
-      collection(db, TIMETABLE_COLLECTION),
-      where("classId", "==", classId)
+    return await cachedFetch<TimetableEntry[]>(
+      `timetables:class:${classId}`,
+      'timetables',
+      async () => {
+        const q = query(
+          collection(db, TIMETABLE_COLLECTION),
+          where("classId", "==", classId)
+        );
+        const querySnapshot = await getDocs(q as any);
+        return querySnapshot.docs.map(d => ({ id: d.id, ...(d.data() as object) } as unknown as TimetableEntry));
+      },
+      { forceRefresh }
     );
-    const querySnapshot = await getDocs(q as any);
-    return querySnapshot.docs.map(d => ({ id: d.id, ...(d.data() as object) } as unknown as TimetableEntry));
   } catch (error) {
     console.error("Error fetching timetable: ", error);
     throw error;
   }
 };
 
-export const getAllTimetables = async (): Promise<TimetableEntry[]> => {
+export const getAllTimetables = async (forceRefresh = false): Promise<TimetableEntry[]> => {
   try {
-    const snap = await getDocs(collection(db, TIMETABLE_COLLECTION));
-    return snap.docs.map(d => ({ id: d.id, ...(d.data() as object) } as unknown as TimetableEntry));
+    return await cachedFetch<TimetableEntry[]>(
+      'timetables:all',
+      'timetables',
+      async () => {
+        const snap = await getDocs(collection(db, TIMETABLE_COLLECTION));
+        return snap.docs.map(d => ({ id: d.id, ...(d.data() as object) } as unknown as TimetableEntry));
+      },
+      { forceRefresh }
+    );
   } catch (error) {
     console.error("Error fetching all timetables: ", error);
     return [];
@@ -169,10 +186,12 @@ export const removePeriod = async (classId: string, day: string, periodIndex: nu
       where("periodIndex", "==", periodIndex)
     );
     const querySnapshot = await getDocs(q as any);
-    
+
     if (!querySnapshot.empty) {
       const docRef = doc(db, TIMETABLE_COLLECTION, querySnapshot.docs[0].id);
       await deleteDoc(docRef);
+      await invalidateCachePrefix('timetables:');
+      await bumpSyncVersion('timetables');
     }
   } catch (error) {
     console.error("Error removing lecture: ", error);
@@ -180,38 +199,52 @@ export const removePeriod = async (classId: string, day: string, periodIndex: nu
   }
 };
 
-export const getTimetableStructure = async (classId: string): Promise<TimetableStructure | null> => {
+export const getTimetableStructure = async (classId: string, forceRefresh = false): Promise<TimetableStructure | null> => {
   try {
-    const q = query(collection(db, STRUCTURE_COLLECTION), where("classId", "==", classId));
-    const querySnapshot = await getDocs(q as any);
-    if (!querySnapshot.empty) {
-      const data = querySnapshot.docs[0].data() as any;
-      return { classId, days: data.days, periods: data.periods };
-    }
-    return null;
+    return await cachedFetch<TimetableStructure | null>(
+      `tt_structures:class:${classId}`,
+      'timetableStructures',
+      async () => {
+        const q = query(collection(db, STRUCTURE_COLLECTION), where("classId", "==", classId));
+        const querySnapshot = await getDocs(q as any);
+        if (!querySnapshot.empty) {
+          const data = querySnapshot.docs[0].data() as any;
+          return { classId, days: data.days, periods: data.periods };
+        }
+        return null;
+      },
+      { forceRefresh }
+    );
   } catch (error) {
     console.error("Error fetching timetable structure: ", error);
     throw error;
   }
 };
 
-export const getAllTimetableStructures = async (): Promise<Record<string, TimetableStructure>> => {
+export const getAllTimetableStructures = async (forceRefresh = false): Promise<Record<string, TimetableStructure>> => {
   try {
-    const snap = await getDocs(collection(db, STRUCTURE_COLLECTION));
-    const map: Record<string, TimetableStructure> = {};
-    snap.docs.forEach((d) => {
-      const data = d.data() as any;
-      if (data.classId) {
-        map[data.classId] = {
-          classId: data.classId,
-          days: Array.isArray(data.days)
-            ? data.days.map((day: any) => (typeof day === 'string' ? { name: day, isHoliday: false } : day))
-            : DEFAULT_TIMETABLE_DAYS,
-          periods: Array.isArray(data.periods) ? data.periods : DEFAULT_LECTURE_SLOTS,
-        };
-      }
-    });
-    return map;
+    return await cachedFetch<Record<string, TimetableStructure>>(
+      'tt_structures:all',
+      'timetableStructures',
+      async () => {
+        const snap = await getDocs(collection(db, STRUCTURE_COLLECTION));
+        const map: Record<string, TimetableStructure> = {};
+        snap.docs.forEach((d) => {
+          const data = d.data() as any;
+          if (data.classId) {
+            map[data.classId] = {
+              classId: data.classId,
+              days: Array.isArray(data.days)
+                ? data.days.map((day: any) => (typeof day === 'string' ? { name: day, isHoliday: false } : day))
+                : DEFAULT_TIMETABLE_DAYS,
+              periods: Array.isArray(data.periods) ? data.periods : DEFAULT_LECTURE_SLOTS,
+            };
+          }
+        });
+        return map;
+      },
+      { forceRefresh }
+    );
   } catch (error) {
     console.error("Error fetching all timetable structures: ", error);
     return {};
@@ -222,13 +255,15 @@ export const saveTimetableStructure = async (classId: string, structure: Timetab
   try {
     const q = query(collection(db, STRUCTURE_COLLECTION), where("classId", "==", classId));
     const querySnapshot = await getDocs(q as any);
-    
+
     if (!querySnapshot.empty) {
       const docRef = doc(db, STRUCTURE_COLLECTION, querySnapshot.docs[0].id);
       await updateDoc(docRef, structure as any);
     } else {
       await addDoc(collection(db, STRUCTURE_COLLECTION), { classId, ...structure });
     }
+    await invalidateCachePrefix('tt_structures:');
+    await bumpSyncVersion('timetableStructures');
   } catch (error) {
     console.error("Error saving timetable structure: ", error);
     throw error;

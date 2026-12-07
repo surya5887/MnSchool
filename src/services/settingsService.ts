@@ -1,8 +1,10 @@
-import { doc, getDoc, setDoc, updateDoc } from 'firebase/firestore';
+import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { db } from '../lib/firebase';
+import { bumpSyncVersion, cachedFetch, getSyncVersions, setCacheEntry } from '../lib/erpCache';
 
 const SETTINGS_COLLECTION = 'schoolSettings';
 const SETTINGS_DOC_ID = 'general';
+const SETTINGS_CACHE_KEY = 'settings:general';
 
 export interface SchoolSettingsData {
   schoolName: string;
@@ -25,34 +27,58 @@ export interface SchoolSettingsData {
   lastBillingMonth?: string;
   autoFeeEnabled?: boolean;
   autoTransportFeeEnabled?: boolean;
+  adminsSeeded?: boolean;
+  sessionMigrationDone?: boolean;
 }
 
-export const getSchoolSettings = async () => {
+export const getSchoolSettings = async (forceRefresh = false): Promise<SchoolSettingsData | null> => {
   try {
-    const docRef = doc(db, SETTINGS_COLLECTION, SETTINGS_DOC_ID);
-    const docSnap = await getDoc(docRef);
-    if (docSnap.exists()) {
-      return docSnap.data() as SchoolSettingsData;
-    } else {
-      return null;
-    }
+    return await cachedFetch<SchoolSettingsData | null>(
+      SETTINGS_CACHE_KEY,
+      'settings',
+      async () => {
+        const docRef = doc(db, SETTINGS_COLLECTION, SETTINGS_DOC_ID);
+        const docSnap = await getDoc(docRef);
+        if (docSnap.exists()) {
+          return docSnap.data() as SchoolSettingsData;
+        }
+        return null;
+      },
+      { forceRefresh }
+    );
   } catch (error) {
     console.error("Error fetching school settings: ", error);
     throw error;
   }
 };
 
-export const saveSchoolSettings = async (settings: SchoolSettingsData) => {
+export const saveSchoolSettings = async (settings: Partial<SchoolSettingsData> & Record<string, any>) => {
   try {
     const docRef = doc(db, SETTINGS_COLLECTION, SETTINGS_DOC_ID);
-    const docSnap = await getDoc(docRef);
-    if (docSnap.exists()) {
-      await updateDoc(docRef, settings as any);
-    } else {
-      await setDoc(docRef, settings);
-    }
+    await setDoc(docRef, settings, { merge: true });
+    const newVer = await bumpSyncVersion('settings');
+    const existing = await cachedFetch<SchoolSettingsData | null>(
+      SETTINGS_CACHE_KEY,
+      'settings',
+      async () => settings as SchoolSettingsData
+    ).catch(() => null);
+    const merged = existing ? { ...existing, ...settings } : (settings as SchoolSettingsData);
+    await setCacheEntry(SETTINGS_CACHE_KEY, merged, newVer);
   } catch (error) {
     console.error("Error saving school settings: ", error);
     throw error;
+  }
+};
+
+export const patchLocalSettingsCache = async (partial: Partial<SchoolSettingsData>) => {
+  try {
+    const versions = await getSyncVersions();
+    const ver = versions.settings ?? 0;
+    const current = await getSchoolSettings();
+    if (current) {
+      await setCacheEntry(SETTINGS_CACHE_KEY, { ...current, ...partial }, ver);
+    }
+  } catch {
+    // non-fatal
   }
 };

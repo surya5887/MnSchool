@@ -12,11 +12,11 @@ const AuditLogs: React.FC = () => {
   useEffect(() => {
     const fetchLogs = async () => {
       try {
-        const data = await getAuditLogs();
+        const data = await getAuditLogs(200);
         if (data.length === 0 && !localStorage.getItem('audit_seeded')) {
           await logAction('System', 'System', 'Audit Trail Activated & Purged Old Spam', 'Success');
           localStorage.setItem('audit_seeded', 'true');
-          const newData = await getAuditLogs();
+          const newData = await getAuditLogs(200, true);
           setLogs(newData);
         } else {
           setLogs(data);

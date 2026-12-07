@@ -1,7 +1,8 @@
-import { doc, updateDoc, deleteDoc } from 'firebase/firestore';
-import { collection, query, where, getDocs, addDoc } from 'firebase/firestore';
+import { doc, updateDoc, deleteDoc, collection, query, where, getDocs, addDoc } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import bcrypt from 'bcryptjs';
+import { getSchoolSettings, saveSchoolSettings } from './settingsService';
+import { bumpSyncVersion } from '../lib/erpCache';
 
 export const getAdminByEmail = async (email: string) => {
   const q = query(collection(db, 'staff'), where('email', '==', email));
@@ -15,6 +16,15 @@ export const getAdminByEmail = async (email: string) => {
 
 export const createDefaultAdminIfNeeded = async () => {
   try {
+    // Gate bootstrap seeding permanently so 1,000 families opening Login don't burn 5 reads/visit
+    if (localStorage.getItem('default_admins_seeded_v1') === 'true') return;
+
+    const existingSettings = await getSchoolSettings().catch(() => null);
+    if (existingSettings?.adminsSeeded) {
+      localStorage.setItem('default_admins_seeded_v1', 'true');
+      return;
+    }
+
     try {
       const oldAdminsSnap = await getDocs(collection(db, 'admins'));
       if (!oldAdminsSnap.empty) {
@@ -31,8 +41,6 @@ export const createDefaultAdminIfNeeded = async () => {
               });
             }
           }
-          // After successfully migrating (or skipping if duplicate), delete the old legacy document
-          // so it stops confusing the user.
           await deleteDoc(oldDoc.ref);
         }
       }
@@ -75,6 +83,11 @@ export const createDefaultAdminIfNeeded = async () => {
         status: 'Active'
       });
     }
+
+    localStorage.setItem('default_admins_seeded_v1', 'true');
+    if (existingSettings) {
+      await saveSchoolSettings({ adminsSeeded: true }).catch(() => {});
+    }
   } catch (error) {
     console.error('Error creating default admins', error);
   }
@@ -109,15 +122,21 @@ export const getAllAdmins = async () => {
 
 export const updateAdminCredentials = async (id: string, email: string, name: string, password?: string) => {
   const adminRef = doc(db, 'staff', id);
-  const updateData: any = { email, name };
+  const updateData: any = { email, name, updatedAt: Date.now() };
   if (password) {
     updateData.password = bcrypt.hashSync(password, 10);
   }
   await updateDoc(adminRef, updateData);
+  await bumpSyncVersion('staff');
 };
 
 export const setupInitialProfiles = async () => {
-  if (localStorage.getItem('profiles_setup')) return;
+  if (localStorage.getItem('profiles_setup') || localStorage.getItem('default_admins_seeded_v1') === 'true') return;
+  const existingSettings = await getSchoolSettings().catch(() => null);
+  if (existingSettings?.adminsSeeded) {
+    localStorage.setItem('profiles_setup', 'true');
+    return;
+  }
   const snap = await getDocs(collection(db, 'staff'));
   for (const d of snap.docs) {
     const data = d.data();

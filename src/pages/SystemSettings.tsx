@@ -1,12 +1,15 @@
 import WhatsAppSetup from './WhatsAppSetup';
 import { getAllAdmins, updateAdminCredentials } from '../services/adminService';
-import { Lock, Edit, Save, X as XIcon, Building2, Phone, Mail, Calendar, User, ShieldCheck, Settings as SettingsIcon, MessageSquare, Globe } from 'lucide-react';
+import { Lock, Edit, Save, X as XIcon, Building2, Phone, Mail, Calendar, User, ShieldCheck, Settings as SettingsIcon, MessageSquare, Globe, ArrowUpRight } from 'lucide-react';
 import React, { useState, useEffect, useRef } from 'react';
 import ImageCropperModal from '../components/ImageCropperModal';
+import Modal from '../components/Modal';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Shield, PenTool, Check } from 'lucide-react';
 import { logAction } from '../services/auditService';
 import { getStaff, type StaffData } from '../services/staffService';
+import { getClasses, getSequenceIndex } from '../services/classService';
+import { promoteAndRolloverSession, type PromotionMappingItem } from '../services/studentService';
 import { getSchoolSettings, saveSchoolSettings, type SchoolSettingsData } from '../services/settingsService';
 import { applySchoolBranding, DEFAULT_LOGO_URL } from '../lib/branding';
 import toast from 'react-hot-toast';
@@ -19,6 +22,91 @@ const SystemSettings: React.FC = () => {
   const [newSessionInput, setNewSessionInput] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [cropImageSrc, setCropImageSrc] = useState<string | null>(null);
+
+  // Annual Session Rollover & Promotion Modal State
+  const [rolloverOpen, setRolloverOpen] = useState(false);
+  const [rolloverSource, setRolloverSource] = useState('');
+  const [rolloverTarget, setRolloverTarget] = useState('');
+  const [rolloverMappings, setRolloverMappings] = useState<PromotionMappingItem[]>([]);
+  const [rolloverCarryDues, setRolloverCarryDues] = useState(true);
+  const [rolloverRunning, setRolloverRunning] = useState(false);
+  const [availableClassNames, setAvailableClassNames] = useState<string[]>([]);
+
+  const computeNextSessionLabel = (curr: string) => {
+    const match = curr.match(/^(\d{4})-(\d{4})$/);
+    if (match) {
+      const start = parseInt(match[1], 10) + 1;
+      const end = parseInt(match[2], 10) + 1;
+      return `${start}-${end}`;
+    }
+    const yr = new Date().getFullYear();
+    return `${yr}-${yr + 1}`;
+  };
+
+  const openRolloverModal = async () => {
+    const currentSess = settings?.activeSession || localStorage.getItem('activeSession') || '2026-2027';
+    setRolloverSource(currentSess);
+    setRolloverTarget(computeNextSessionLabel(currentSess));
+    try {
+      const clsList = await getClasses(currentSess);
+      const uniqueNames = Array.from(new Set(clsList.map(c => c.className.trim()).filter(Boolean)))
+        .sort((a, b) => getSequenceIndex(a) - getSequenceIndex(b));
+      setAvailableClassNames(uniqueNames);
+      setRolloverMappings(
+        uniqueNames.map((name, idx) => ({
+          sourceClassName: name,
+          targetClassName: idx < uniqueNames.length - 1 ? uniqueNames[idx + 1] : '__GRADUATED__'
+        }))
+      );
+      setRolloverOpen(true);
+    } catch (err) {
+      console.error('Error loading classes for rollover:', err);
+      toast.error('Failed to load classes for current session');
+    }
+  };
+
+  const handleRunRollover = async () => {
+    if (!settings) return;
+    const src = rolloverSource.trim();
+    const tgt = rolloverTarget.trim();
+    if (!src || !tgt || src === tgt) {
+      toast.error('Source and target sessions must be different and non-empty.');
+      return;
+    }
+    setRolloverRunning(true);
+    try {
+      const res = await promoteAndRolloverSession({
+        sourceSession: src,
+        targetSession: tgt,
+        mappings: rolloverMappings,
+        carryForwardDues: rolloverCarryDues,
+      });
+
+      const nextSessions = settings.academicSessions?.includes(tgt)
+        ? settings.academicSessions
+        : [...(settings.academicSessions || []), tgt];
+
+      const updatedSettings: SchoolSettingsData = {
+        ...settings,
+        academicSessions: nextSessions,
+        activeSession: tgt,
+      };
+      await saveSchoolSettings(updatedSettings);
+      setSettings(updatedSettings);
+      localStorage.setItem('activeSession', tgt);
+      window.dispatchEvent(new Event('settingsUpdated'));
+
+      toast.success(
+        `Session ${tgt} activated! Promoted ${res.promotedCount} students, preserved ${res.graduatedCount} alumni forever, copied ${res.classesCreated} classes.`
+      );
+      setRolloverOpen(false);
+    } catch (err) {
+      console.error('Rollover failed:', err);
+      toast.error('Session rollover failed. Check console for details.');
+    } finally {
+      setRolloverRunning(false);
+    }
+  };
 
   const onFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
@@ -288,6 +376,18 @@ const SystemSettings: React.FC = () => {
                         </button>
                       </div>
                     </div>
+
+                    <div style={{ gridColumn: '1 / -1', background: 'linear-gradient(135deg, rgba(99,102,241,0.08), rgba(168,85,247,0.08))', padding: '18px 20px', borderRadius: '18px', border: '1px solid rgba(99,102,241,0.2)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '16px' }}>
+                      <div>
+                        <div style={{ fontWeight: 700, fontSize: '0.98rem', color: 'var(--text-main)' }}>Annual Session Rollover & Student Promotion</div>
+                        <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginTop: '4px' }}>
+                          Naya saal shuru karne par baccho ko next class me promote karein aur passed-out / left students ko lifetime alumni archive me save rakhein.
+                        </div>
+                      </div>
+                      <button type="button" className="btn-primary" style={{ borderRadius: '12px', padding: '10px 18px', display: 'flex', alignItems: 'center', gap: '6px' }} onClick={openRolloverModal}>
+                        <ArrowUpRight size={18} /> Promote & Start Next Session
+                      </button>
+                    </div>
                     
                     <div style={{ gridColumn: '1 / -1', marginTop: '16px' }}>
                         <button className="btn-primary" style={{ width: '100%', padding: '16px', borderRadius: '16px', fontSize: '1.05rem', display: 'flex', justifyContent: 'center', gap: '8px', boxShadow: '0 8px 20px rgba(99, 102, 241, 0.3)', position: 'relative', overflow: 'hidden' }} disabled={isSaving} onClick={async () => {
@@ -519,6 +619,66 @@ const SystemSettings: React.FC = () => {
           onCropComplete={onCropComplete}
         />
       )}
+
+      <Modal isOpen={rolloverOpen} onClose={() => !rolloverRunning && setRolloverOpen(false)} title="Annual Session Rollover & Promotion">
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          <div style={{ background: 'rgba(99,102,241,0.08)', padding: '12px 14px', borderRadius: '12px', fontSize: '0.85rem', color: '#3730a3' }}>
+            Current active students get promoted to their next class in the new session with full history preserved. Graduated students stay safely saved forever in the Alumni Archive (using zero extra daily reads).
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+            <div>
+              <label style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-muted)', display: 'block', marginBottom: '6px' }}>From Session</label>
+              <input type="text" className="glass-input" value={rolloverSource} readOnly style={{ opacity: 0.8 }} />
+            </div>
+            <div>
+              <label style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-muted)', display: 'block', marginBottom: '6px' }}>To New Session</label>
+              <input type="text" className="glass-input" value={rolloverTarget} onChange={e => setRolloverTarget(e.target.value)} placeholder="e.g. 2027-2028" />
+            </div>
+          </div>
+
+          {rolloverMappings.length > 0 && (
+            <div>
+              <label style={{ fontSize: '0.82rem', fontWeight: 700, color: 'var(--text-main)', display: 'block', marginBottom: '8px' }}>Class Progression Mapping</label>
+              <div style={{ maxHeight: '240px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '8px', paddingRight: '4px' }}>
+                {rolloverMappings.map((m, idx) => (
+                  <div key={m.sourceClassName} style={{ display: 'flex', alignItems: 'center', gap: '10px', background: '#f8fafc', padding: '8px 12px', borderRadius: '10px', border: '1px solid #e2e8f0' }}>
+                    <span style={{ flex: 1, fontWeight: 600, fontSize: '0.9rem' }}>{m.sourceClassName}</span>
+                    <span style={{ color: '#64748b' }}>→</span>
+                    <select
+                      className="glass-input"
+                      style={{ flex: 1, marginBottom: 0, padding: '6px 10px' }}
+                      value={m.targetClassName}
+                      onChange={e => {
+                        const updated = [...rolloverMappings];
+                        updated[idx] = { ...updated[idx], targetClassName: e.target.value };
+                        setRolloverMappings(updated);
+                      }}
+                    >
+                      {availableClassNames.map(cName => (
+                        <option key={cName} value={cName}>{cName}</option>
+                      ))}
+                      <option value="__GRADUATED__">Graduated / Alumni (Archive Forever)</option>
+                    </select>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <label style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: '0.88rem', fontWeight: 600, cursor: 'pointer', padding: '8px 4px' }}>
+            <input type="checkbox" checked={rolloverCarryDues} onChange={e => setRolloverCarryDues(e.target.checked)} style={{ width: '18px', height: '18px', accentColor: 'var(--primary)' }} />
+            Carry forward unpaid dues from {rolloverSource} as opening balance in {rolloverTarget}
+          </label>
+
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px', marginTop: '8px' }}>
+            <button type="button" className="btn-secondary" disabled={rolloverRunning} onClick={() => setRolloverOpen(false)}>Cancel</button>
+            <button type="button" className="btn-primary" disabled={rolloverRunning} onClick={handleRunRollover}>
+              {rolloverRunning ? 'Promoting & Saving...' : 'Confirm & Promote Session'}
+            </button>
+          </div>
+        </div>
+      </Modal>
 
     </>
   );

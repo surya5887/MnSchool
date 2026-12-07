@@ -21,6 +21,9 @@ const getPngDimensions = (buffer: Buffer): { width: number; height: number } | n
   return null;
 };
 
+let cachedSettings: { schoolName?: string; shortName?: string; logoUrl?: string } | null = null;
+let cachedSettingsAt = 0;
+
 export default async function handler(req: any, res: any) {
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     return res.status(405).send('Method Not Allowed');
@@ -31,21 +34,24 @@ export default async function handler(req: any, res: any) {
   let logoUrl = '';
 
   try {
-    const docRef = doc(db, 'schoolSettings', 'general');
-    const snap = await getDoc(docRef);
-    if (snap.exists()) {
-      const data = snap.data() || {};
-      if (typeof data.schoolName === 'string' && data.schoolName.trim()) {
-        schoolName = data.schoolName.trim();
-      }
-      if (typeof data.shortName === 'string' && data.shortName.trim()) {
-        shortName = data.shortName.trim();
-      } else {
-        shortName = schoolName;
-      }
-      if (typeof data.logoUrl === 'string' && data.logoUrl.trim()) {
-        logoUrl = data.logoUrl.trim();
-      }
+    let data = cachedSettings;
+    if (!data || Date.now() - cachedSettingsAt > 120_000) {
+      const docRef = doc(db, 'schoolSettings', 'general');
+      const snap = await getDoc(docRef);
+      data = snap.exists() ? (snap.data() || {}) : {};
+      cachedSettings = data;
+      cachedSettingsAt = Date.now();
+    }
+    if (typeof data.schoolName === 'string' && data.schoolName.trim()) {
+      schoolName = data.schoolName.trim();
+    }
+    if (typeof data.shortName === 'string' && data.shortName.trim()) {
+      shortName = data.shortName.trim();
+    } else {
+      shortName = schoolName;
+    }
+    if (typeof data.logoUrl === 'string' && data.logoUrl.trim()) {
+      logoUrl = data.logoUrl.trim();
     }
   } catch (error) {
     console.error('Error building dynamic manifest:', error);

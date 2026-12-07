@@ -1,8 +1,12 @@
-import { collection, getDocs, doc, updateDoc } from 'firebase/firestore';
+import { collection, getDocs, doc, writeBatch } from 'firebase/firestore';
 import { db } from '../lib/firebase';
+import { bumpSyncVersion } from '../lib/erpCache';
+import { saveSchoolSettings } from './settingsService';
 
-export const migrateMissingSessions = async () => {
+export const migrateMissingSessions = async (): Promise<number> => {
   try {
+    if (localStorage.getItem('session_migration_v1_done') === 'true') return 0;
+
     const activeSession = localStorage.getItem('activeSession');
     if (!activeSession) return 0;
 
@@ -10,21 +14,26 @@ export const migrateMissingSessions = async () => {
     let updatedCount = 0;
 
     for (const colName of collectionsToMigrate) {
-      const colRef = collection(db, colName);
-      const snapshot = await getDocs(colRef);
-      
-      const batchPromises = snapshot.docs.map(async (document) => {
-        const data = document.data();
-        if (!data.session) {
-          const docRef = doc(db, colName, document.id);
-          await updateDoc(docRef, { session: activeSession });
+      const snapshot = await getDocs(collection(db, colName));
+      const docsNeedingUpdate = snapshot.docs.filter((d) => !d.data().session);
+      const CHUNK = 400;
+      for (let i = 0; i < docsNeedingUpdate.length; i += CHUNK) {
+        const batch = writeBatch(db);
+        docsNeedingUpdate.slice(i, i + CHUNK).forEach((d) => {
+          batch.update(doc(db, colName, d.id), { session: activeSession });
           updatedCount++;
-        }
-      });
-      
-      await Promise.all(batchPromises);
+        });
+        await batch.commit();
+      }
     }
-    
+
+    localStorage.setItem('session_migration_v1_done', 'true');
+    await saveSchoolSettings({ sessionMigrationDone: true }).catch(() => {});
+
+    if (updatedCount > 0) {
+      await bumpSyncVersion('students', 'classes', 'transactions');
+    }
+
     return updatedCount;
   } catch (error) {
     console.error("Migration failed:", error);

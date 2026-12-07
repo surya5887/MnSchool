@@ -8,6 +8,7 @@ import BlockCanvas from './BlockCanvas/BlockCanvas';
 import { KIDS_TEMPLATES, createBlockFromTemplate } from '../services/KidsTemplates';
 import type { KidsTemplateConfig } from '../services/KidsTemplates';
 import KidsActivityEditor from './BlockCanvas/KidsActivityEditor';
+import { compressImageToDataUrl } from '../lib/imageUtils';
 
 export const FONT_OPTIONS = [
   { value: 'Arial', label: 'Arial', style: 'Arial, sans-serif' },
@@ -350,16 +351,22 @@ const LivePaperBuilder: React.FC<Props> = ({ paperData, setPaperData }) => {
                               <div>
                                 <label style={{ fontSize: '10px', color: '#64748b' }}>Image (Local File)</label>
                                 <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-                                  <input type="file" accept="image/*" style={{ fontSize: '11px', width: '180px' }} onChange={e => {
+                                  <input type="file" accept="image/*" style={{ fontSize: '11px', width: '180px' }} onChange={async e => {
                                     const file = e.target.files?.[0];
                                     if (file) {
-                                      const reader = new FileReader();
-                                      reader.onload = (ev) => {
+                                      try {
+                                        const compressed = await compressImageToDataUrl(file, {
+                                          maxWidth: 320,
+                                          maxHeight: 320,
+                                          quality: 0.72,
+                                          maxChars: 70_000,
+                                        });
                                         const newImages = [...(q.optionImages || [])];
-                                        newImages[optIdx] = ev.target?.result as string;
+                                        newImages[optIdx] = compressed;
                                         updateQuestion(selectedItem.sIdx, selectedItem.qIdx!, { optionImages: newImages });
-                                      };
-                                      reader.readAsDataURL(file);
+                                      } catch {
+                                        alert('Failed to compress image.');
+                                      }
                                     }
                                   }} />
                                   {q.optionImages?.[optIdx] && (
@@ -570,15 +577,22 @@ const LivePaperBuilder: React.FC<Props> = ({ paperData, setPaperData }) => {
                             <div style={{ flex: '1 1 100%' }}>
                               <label style={{ fontSize: '10px', color: '#64748b' }}>Select Local Image</label>
                               <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-                                <input type="file" accept="image/*" style={{ fontSize: '11px', width: '100%' }} onChange={e => {
+                                <input type="file" accept="image/*" style={{ fontSize: '11px', width: '100%' }} onChange={async e => {
                                   const file = e.target.files?.[0];
                                   if (file) {
-                                    const reader = new FileReader();
-                                    reader.onload = (ev) => {
-                                      const newImages = [...q.images!]; newImages[iIdx].url = ev.target?.result as string;
+                                    try {
+                                      const compressed = await compressImageToDataUrl(file, {
+                                        maxWidth: 600,
+                                        maxHeight: 600,
+                                        quality: 0.72,
+                                        maxChars: 110_000,
+                                      });
+                                      const newImages = [...q.images!];
+                                      newImages[iIdx].url = compressed;
                                       updateQuestion(selectedItem.sIdx, selectedItem.qIdx!, { images: newImages });
-                                    };
-                                    reader.readAsDataURL(file);
+                                    } catch {
+                                      alert('Failed to compress image.');
+                                    }
                                   }
                                 }} />
                               </div>

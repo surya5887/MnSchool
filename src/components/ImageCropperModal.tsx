@@ -54,14 +54,14 @@ async function getCroppedImg(
     return canvas.toDataURL('image/png');
   };
 
-  // Prefer crisp 512x512 for PWA icons; step down only if Firestore doc size would get too large
-  for (const size of [512, 384, 256]) {
+  // Keep crisp transparent PNG >=192px while capping Firestore doc payload & egress (~<=160 KB base64)
+  for (const size of [384, 256, 192]) {
     const dataUrl = renderCircularAtSize(size);
-    if (dataUrl.length <= 550000 || size === 256) {
+    if (dataUrl.length <= 160000 || size === 192) {
       return dataUrl;
     }
   }
-  return renderCircularAtSize(256);
+  return renderCircularAtSize(192);
 }
 
 const ImageCropperModal: React.FC<ImageCropperModalProps> = ({ imageSrc, onClose, onCropComplete }) => {

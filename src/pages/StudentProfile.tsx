@@ -116,9 +116,9 @@ const StudentProfile: React.FC = () => {
   useEffect(() => {
     if (student && studentClass?.id && student.sectionId) {
       const fetchStudentAtt = async () => {
-        const activeSession = localStorage.getItem('activeSession') || '2026-2027';
+        const activeSession = student.session || localStorage.getItem('activeSession') || '2026-2027';
         try {
-          const allAtt = await getAllAttendanceForClass(studentClass.id, student.sectionId, activeSession);
+          const allAtt = await getAllAttendanceForClass(studentClass.id!, student.sectionId, activeSession);
           const filtered = allAtt.filter(r => r.date.startsWith(studentMonth));
           setAttendanceRecords(filtered);
         } catch (e) {
@@ -189,11 +189,11 @@ const StudentProfile: React.FC = () => {
           setStudent(studentData);
           setEditData(studentData);
 
-          const classes = await getClasses();
+          const classes = await getClasses(studentData.session);
           const cls = classes.find(c => c.id === studentData.classId || (c.className && studentData.classId && c.className.trim().toLowerCase() === studentData.classId.trim().toLowerCase()));
           if (cls) setStudentClass(cls);
 
-          const txns = await getTransactions({ studentId: id });
+          const txns = await getTransactions({ studentId: id, session: studentData.session || undefined });
           setTransactions(txns);
 
           const settings = await getSchoolSettings();
@@ -217,7 +217,8 @@ const StudentProfile: React.FC = () => {
   const generatePdfBase64 = async (txn: any): Promise<string> => {
     return new Promise(async (resolve, reject) => {
       try {
-        const base64 = await generateNativePdfReceiptBase64(student, txn, studentClass?.className || student.classId || 'Unknown', await getSchoolSettings());
+        const resolvedSettings = schoolSettings || await getSchoolSettings();
+        const base64 = await generateNativePdfReceiptBase64(student, txn, studentClass?.className || student.classId || 'Unknown', resolvedSettings);
         resolve(base64);
       } catch (err) {
         console.error("PDF Gen Error:", err);
@@ -236,7 +237,7 @@ const StudentProfile: React.FC = () => {
 
     setSendingTxnId(txn.id);
     try {
-      const settings = await getSchoolSettings();
+      const settings = schoolSettings || await getSchoolSettings();
       const schoolLabel = settings?.schoolName || (settings as any)?.name || 'our school';
       let template = settings?.feeReceiptTemplate || `Dear Parent,\nWe have received a fee payment of Rs. {{amount}} for your ward {{name}}.\nPlease find the attached receipt.\nThank you.\n${schoolLabel}`;
 
@@ -291,7 +292,7 @@ const StudentProfile: React.FC = () => {
   const handlePrintReceipt = async (txn: any) => {
     try {
       const toastId = toast.loading("Generating receipt...");
-      const settings = await getSchoolSettings();
+      const settings = schoolSettings || await getSchoolSettings();
       const base64 = await generateNativePdfReceiptBase64(student, txn, studentClass?.className || student.classId || 'Unknown', settings);
 
       const schoolName = (settings?.schoolName || (settings as any)?.name || 'School').replace(/[^a-zA-Z0-9]/g, '_');
@@ -328,11 +329,12 @@ const StudentProfile: React.FC = () => {
         date: newPayment.date,
         description: newPayment.description || 'Fee Payment',
         paymentMethod: newPayment.paymentMethod,
-        studentId: id
+        studentId: id,
+        session: student?.session || undefined
       });
       setIsPaymentModalOpen(false);
       setNewPayment({ amount: '', description: '', paymentMethod: 'Cash', date: getISTDateTimeLocalString() });
-      const txns = await getTransactions({ studentId: id });
+      const txns = await getTransactions({ studentId: id, session: student?.session || undefined });
       setTransactions(txns);
     } catch (error) {
       console.error("Error recording payment", error);
@@ -366,11 +368,12 @@ const StudentProfile: React.FC = () => {
         amount: Math.abs(Number(newFine.amount)),
         date: newFine.date,
         description: `[${newFine.type}] ${newFine.description}`,
-        studentId: id
+        studentId: id,
+        session: student?.session || undefined
       });
       setIsFineModalOpen(false);
       setNewFine({ amount: '', description: '', type: 'Late Fine', date: getISTDateTimeLocalString() });
-      const txns = await getTransactions({ studentId: id });
+      const txns = await getTransactions({ studentId: id, session: student?.session || undefined });
       setTransactions(txns);
     } catch (error) {
       console.error("Error adding charge", error);
@@ -398,7 +401,7 @@ const StudentProfile: React.FC = () => {
       setEditTxnData(null);
       setEditTxnPassword('');
       setEditTxnError('');
-      const txns = await getTransactions({ studentId: id! });
+      const txns = await getTransactions({ studentId: id!, session: student?.session || undefined });
       setTransactions(txns);
     } catch (error) {
       console.error(error);
@@ -419,7 +422,7 @@ const StudentProfile: React.FC = () => {
       setIsDeleteTxnModalOpen(false);
       setDeleteTxnId(null);
       setDeleteTxnPassword('');
-      const txns = await getTransactions({ studentId: id! });
+      const txns = await getTransactions({ studentId: id!, session: student?.session || undefined });
       setTransactions(txns);
     } catch (error) {
       console.error("Error deleting transaction", error);

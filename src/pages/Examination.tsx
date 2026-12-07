@@ -3,7 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { FileText, ArrowLeft, Save, CheckCircle, Award, FileOutput, Printer, Edit3, ShieldAlert, User, ChevronRight, Calendar, FileSignature, Plus, Trash2, Bold, Italic, Underline, Search, Image as ImageIcon, Square, Lightbulb, Settings, AlignLeft, AlignCenter, AlignRight, Circle, Triangle, Hexagon, Octagon, Star, Diamond, Minus, RotateCw, FlipHorizontal, FlipVertical, Shapes, Grid, LayoutTemplate } from 'lucide-react';
 import { getStudents, type StudentData } from '../services/studentService';
 import { getClasses, type ClassData } from '../services/classService';
-import { saveExamMark, getAllExamMarksForTerm, type ExamMarkData, saveExamSchedule, getExamSchedulesByClass, saveQuestionPaper, getAllQuestionPapers, deleteQuestionPaper, type ExamScheduleData, type QuestionPaperData } from '../services/examService';
+import { getExamMarksByStudent, batchSaveExamMarks, saveExamSchedule, getExamSchedulesByClass, saveQuestionPaper, getAllQuestionPapers, deleteQuestionPaper, type ExamMarkData, type ExamScheduleData, type QuestionPaperData } from '../services/examService';
 import ReportCardPrintView from '../components/ReportCardPrintView';
 import DocumentBuilder from '../components/DocumentBuilder';
 import TransferCertificatePrintView from '../components/TransferCertificatePrintView';
@@ -108,7 +108,6 @@ const Examination: React.FC = () => {
   const [isSaving, setIsSaving] = useState(false);
   
   const [showPrintView, setShowPrintView] = useState(false);
-  const [printMarks, setPrintMarks] = useState<ExamMarkData[]>([]);
 
   // Advanced States
   const [scheduleData, setScheduleData] = useState<ExamScheduleData | null>(null);
@@ -265,10 +264,10 @@ const Examination: React.FC = () => {
   }, [classFilter, sectionFilter, studentSearch, students]);
 
   useEffect(() => {
-    if ((view === 'marks_config' || view === 'report_config') && selectedStudent && examType) {
+    if ((view === 'marks_config' || view === 'report_config') && selectedStudent?.id && examType) {
       const fetchMarks = async () => {
-        const marksData = await getAllExamMarksForTerm(examType);
-        const studentMarks = marksData.filter(m => m.studentId === selectedStudent.id);
+        const allStudentMarks = await getExamMarksByStudent(selectedStudent.id!);
+        const studentMarks = allStudentMarks.filter(m => m.examTerm === examType);
         const newMap: Record<string, { theory: number; practical: number }> = {};
         studentMarks.forEach(m => {
           newMap[m.subject] = { theory: m.theoryMarks, practical: m.practicalMarks };
@@ -277,7 +276,7 @@ const Examination: React.FC = () => {
       };
       fetchMarks();
     }
-    }, [view, selectedStudent, examType, showPrintView]);
+  }, [view, selectedStudent, examType, showPrintView]);
 
   const handleMarkChange = (subject: string, type: 'theory' | 'practical', value: string) => {
     let numVal = parseInt(value, 10);
@@ -330,17 +329,17 @@ const Examination: React.FC = () => {
     if (!selectedStudent) return;
     setIsSaving(true);
     try {
-      const promises = Object.keys(marksMap).map(subject => {
+      const marksToSave: ExamMarkData[] = Object.keys(marksMap).map(subject => {
         const marks = marksMap[subject];
-        return saveExamMark({
+        return {
           studentId: selectedStudent.id!,
           examTerm: examType,
           subject,
           theoryMarks: marks.theory || 0,
           practicalMarks: marks.practical || 0
-        });
+        };
       });
-      await Promise.all(promises);
+      await batchSaveExamMarks(marksToSave);
       setSaved(true);
       setTimeout(() => setSaved(false), 3000);
       setView('main');
@@ -352,9 +351,7 @@ const Examination: React.FC = () => {
     }
   };
 
-  const handlePrintReportCard = async () => {
-    const allMarks = await getAllExamMarksForTerm(examType);
-    setPrintMarks(allMarks);
+  const handlePrintReportCard = () => {
     setShowPrintView(true);
   };
 

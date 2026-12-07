@@ -1,7 +1,23 @@
-import { collection, addDoc, getDocs } from 'firebase/firestore';
+import {
+  collection,
+  addDoc,
+  getDocs,
+  query,
+  orderBy,
+  limit,
+  where,
+  writeBatch,
+  deleteDoc,
+  doc,
+} from 'firebase/firestore';
 import { db } from '../lib/firebase';
 
 const AUDIT_COLLECTION = 'audit_logs';
+const AUDIT_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes L1 cache
+
+let cachedAuditLogs: AuditLogData[] | null = null;
+let cachedAuditLimit = 0;
+let cachedAuditAt = 0;
 
 export interface AuditLogData {
   id?: string;
@@ -13,10 +29,19 @@ export interface AuditLogData {
   status: 'Success' | 'Failed';
 }
 
-
 let cachedIpInfo = '';
 export const getClientInfo = async (): Promise<string> => {
-  // Enhanced Device and Browser detection
+  if (cachedIpInfo) return cachedIpInfo;
+  try {
+    const sessionCached = sessionStorage.getItem('mn_client_info_cache');
+    if (sessionCached) {
+      cachedIpInfo = sessionCached;
+      return sessionCached;
+    }
+  } catch {
+    // ignore storage errors
+  }
+
   let device = "";
   let browser = "";
   const ua = navigator.userAgent;
@@ -36,7 +61,7 @@ export const getClientInfo = async (): Promise<string> => {
         device = hints.platform;
         if (hints.model) device += ` ${hints.model}`;
       }
-    } catch (e) { /* ignore */ }
+    } catch { /* ignore */ }
   }
 
   if (!device) {
@@ -59,10 +84,11 @@ export const getClientInfo = async (): Promise<string> => {
   })();
   if (cachedLoc) {
     (window as any).latestLocation = cachedLoc;
-    return `${fullDevice} | ${cachedLoc}`;
+    cachedIpInfo = `${fullDevice} | ${cachedLoc}`;
+    try { sessionStorage.setItem('mn_client_info_cache', cachedIpInfo); } catch {}
+    return cachedIpInfo;
   }
 
-  // Only query geolocation silently if permission is already granted (never trigger surprise prompts)
   try {
     let canReadGeo = true;
     if (navigator.permissions?.query) {
@@ -75,17 +101,19 @@ export const getClientInfo = async (): Promise<string> => {
     const pos = await new Promise<GeolocationPosition>((resolve, reject) => {
       navigator.geolocation.getCurrentPosition(resolve, reject, { enableHighAccuracy: false, timeout: 5000, maximumAge: 300000 });
     });
-    const lat = pos.coords.latitude;
-    const lon = pos.coords.longitude;
-    const formatted = `GPS: ${lat.toFixed(5)},${lon.toFixed(5)}`;
+    const formatted = `GPS: ${pos.coords.latitude.toFixed(5)},${pos.coords.longitude.toFixed(5)}`;
     (window as any).latestLocation = formatted;
-    return `${fullDevice} | ${formatted}`;
-  } catch (err) {
+    cachedIpInfo = `${fullDevice} | ${formatted}`;
+    try { sessionStorage.setItem('mn_client_info_cache', cachedIpInfo); } catch {}
+    return cachedIpInfo;
+  } catch {
     try {
       const res = await fetch('https://ipapi.co/json/');
       const data = await res.json();
-      return `${fullDevice} | ${data.ip} (${data.city || 'Unknown'})`;
-    } catch (e) {
+      cachedIpInfo = `${fullDevice} | ${data.ip} (${data.city || 'Unknown'})`;
+      try { sessionStorage.setItem('mn_client_info_cache', cachedIpInfo); } catch {}
+      return cachedIpInfo;
+    } catch {
       return `${fullDevice} | Unknown Location`;
     }
   }
@@ -101,60 +129,100 @@ export const logAction = async (user: string, role: string, action: string, stat
       ip: await getClientInfo(),
       status
     };
-    await addDoc(collection(db, AUDIT_COLLECTION), data as any);
+    const docRef = await addDoc(collection(db, AUDIT_COLLECTION), data as any);
+    const created: AuditLogData = { id: docRef.id, ...data };
+    if (cachedAuditLogs) {
+      cachedAuditLogs = [created, ...cachedAuditLogs].slice(0, Math.max(50, cachedAuditLimit));
+    }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('auditLogAdded', { detail: created }));
+    }
   } catch (error) {
     console.error("Error logging action: ", error);
   }
 };
 
-import { deleteDoc, doc } from 'firebase/firestore';
-
 export const clearSpamLogs = async () => {
   try {
-    const querySnapshot = await getDocs(collection(db, AUDIT_COLLECTION));
+    const querySnapshot = await getDocs(query(collection(db, AUDIT_COLLECTION), limit(200)));
+    const batch = writeBatch(db);
+    let count = 0;
     for (const d of querySnapshot.docs) {
-      if (d.data().action === 'Updated Core Settings' || d.data().action.includes('Fee Collected') || d.data().action.includes('Expense Logged')) {
-        await deleteDoc(doc(db, AUDIT_COLLECTION, d.id));
+      const act = String(d.data().action || '');
+      if (act === 'Updated Core Settings' || act.includes('Fee Collected') || act.includes('Expense Logged')) {
+        batch.delete(doc(db, AUDIT_COLLECTION, d.id));
+        count++;
       }
     }
-    console.log('Spam cleared');
+    if (count > 0) await batch.commit();
   } catch (e) { console.error(e); }
 };
 
-export const getAuditLogs = async () => {
+const cleanupExpiredAuditLogsOncePerDay = async () => {
   try {
-    const querySnapshot = await getDocs(collection(db, AUDIT_COLLECTION));
-    const results = querySnapshot.docs.map(doc => ({ id: doc.id, ...(doc.data() as object) } as unknown as AuditLogData));
-    
-    // Auto-cleanup: if any log is older than 30 days, delete it
-    const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
-    const now = Date.now();
-    
-    const toDelete = results.filter(log => {
-      const logTime = new Date(log.time).getTime();
-      if (isNaN(logTime)) return false;
-      return (now - logTime) > THIRTY_DAYS_MS;
-    });
-    
-    if (toDelete.length > 0) {
-      // Background delete so it doesn't block the UI
-      Promise.all(toDelete.map(log => deleteDoc(doc(db, AUDIT_COLLECTION, log.id!)))).catch(e => console.error("Error cleaning up old logs", e));
+    const todayKey = new Date().toISOString().split('T')[0];
+    if (localStorage.getItem('audit_cleanup_day') === todayKey) return;
+    localStorage.setItem('audit_cleanup_day', todayKey);
+
+    const thirtyDaysAgoIso = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+    const expiredQ = query(
+      collection(db, AUDIT_COLLECTION),
+      where('time', '<', thirtyDaysAgoIso),
+      limit(100)
+    );
+    const snap = await getDocs(expiredQ);
+    if (!snap.empty) {
+      const batch = writeBatch(db);
+      snap.docs.forEach((d) => batch.delete(doc(db, AUDIT_COLLECTION, d.id)));
+      await batch.commit();
+    }
+  } catch (e) {
+    console.warn('Skipped daily audit cleanup:', e);
+  }
+};
+
+export const getAuditLogs = async (maxLimit: number = 50, forceRefresh = false): Promise<AuditLogData[]> => {
+  try {
+    if (
+      !forceRefresh &&
+      cachedAuditLogs &&
+      cachedAuditLimit >= maxLimit &&
+      Date.now() - cachedAuditAt < AUDIT_CACHE_TTL_MS
+    ) {
+      return cachedAuditLogs.slice(0, maxLimit);
     }
 
-    // Only return valid/recent logs
-    const validResults = results.filter(log => {
+    const q = query(
+      collection(db, AUDIT_COLLECTION),
+      orderBy('time', 'desc'),
+      limit(maxLimit)
+    );
+    const querySnapshot = await getDocs(q);
+    const results = querySnapshot.docs.map(
+      (d) => ({ id: d.id, ...(d.data() as object) } as unknown as AuditLogData)
+    );
+
+    // Run 30-day expiry cleanup in background at most ONCE per day (never per poll!)
+    cleanupExpiredAuditLogsOncePerDay().catch(() => {});
+
+    const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
+    const now = Date.now();
+    const validResults = results.filter((log) => {
       const logTime = new Date(log.time).getTime();
-      if (isNaN(logTime)) return true; // keep invalid dates so they aren't hidden forever
-      return (now - logTime) <= THIRTY_DAYS_MS;
+      if (isNaN(logTime)) return true;
+      return now - logTime <= THIRTY_DAYS_MS;
     });
-    
-    // Sort descending by time
+
     validResults.sort((a, b) => {
       const timeA = new Date(a.time).getTime();
       const timeB = new Date(b.time).getTime();
       return (isNaN(timeB) ? 0 : timeB) - (isNaN(timeA) ? 0 : timeA);
     });
-    
+
+    cachedAuditLogs = validResults;
+    cachedAuditLimit = maxLimit;
+    cachedAuditAt = Date.now();
+
     return validResults;
   } catch (error) {
     console.error("Error fetching audit logs: ", error);
@@ -179,11 +247,11 @@ export const autoLog = async (action: string, status: 'Success' | 'Failed' = 'Su
 
 export const removeAuditTrailActivatedLog = async () => {
   try {
-    const snap = await getDocs(collection(db, AUDIT_COLLECTION));
+    const snap = await getDocs(query(collection(db, AUDIT_COLLECTION), limit(100)));
     for (const d of snap.docs) {
       if (d.data().action && d.data().action.includes('Audit Trail Activated')) {
         await deleteDoc(doc(db, AUDIT_COLLECTION, d.id));
       }
     }
-  } catch (e) {}
+  } catch {}
 };

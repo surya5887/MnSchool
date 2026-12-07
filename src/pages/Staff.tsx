@@ -5,7 +5,7 @@ import { UserPlus, Briefcase, Trash2, Mail, Phone, Search, Users, Shield, Gradua
 import { useNavigate } from 'react-router-dom';
 import { exportToCSV } from '../utils/exportUtils';
 import { Download } from 'lucide-react';
-import { getStaff, addStaff, deleteStaff, type StaffData } from '../services/staffService';
+import { getStaff, addStaff, deleteStaffBatch, type StaffData } from '../services/staffService';
 import { uploadImageToCloudinary, uploadFileToCloudinary } from '../lib/cloudinary';
 import Modal from '../components/Modal';
 import Loader from '../components/Loader';
@@ -62,9 +62,7 @@ const Staff: React.FC = () => {
   const [debugLog, setDebugLog] = useState('');
 
   const fetchStaff = async () => {
-        try {
-      try { await createDefaultAdminIfNeeded(); } catch(e: any) { }
-
+    try {
       const data = await getStaff();
       setAllStaff(data || []);
       setLoading(false);
@@ -124,9 +122,7 @@ const Staff: React.FC = () => {
     }
     setDeleteError('');
     try {
-      for (const id of staffToDelete) {
-        await deleteStaff(id);
-      }
+      await deleteStaffBatch(staffToDelete);
       setStaffToDelete([]);
       setIsDeleteModalOpen(false);
       setDeletePassword('');

@@ -4,6 +4,7 @@ import { motion, useDragControls } from 'framer-motion';
 import { Image, Type, Printer, Bold, Italic, Underline, AlignLeft, AlignCenter, AlignRight, Trash2, Upload, Palette, Save, Circle, Square, Move } from 'lucide-react';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { db } from '../lib/firebase';
+import { compressImageToDataUrl } from '../lib/imageUtils';
 import toast from 'react-hot-toast';
 
 interface DocElement {
@@ -241,21 +242,26 @@ const DocumentBuilder: React.FC = () => {
     }
   };
 
-  const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onload = (e) => {
-        setElements([...elements, {
-          id: Date.now().toString(),
-          type: 'image',
-          x: 100, y: 100,
-          src: e.target?.result as string,
-          width: 150, height: 150,
-          shape: 'square'
-        }]);
-      };
-      reader.readAsDataURL(file);
+    if (!file) return;
+    try {
+      const compressedSrc = await compressImageToDataUrl(file, {
+        maxWidth: 650,
+        maxHeight: 650,
+        quality: 0.75,
+        maxChars: 130_000,
+      });
+      setElements([...elements, {
+        id: Date.now().toString(),
+        type: 'image',
+        x: 100, y: 100,
+        src: compressedSrc,
+        width: 150, height: 150,
+        shape: 'square'
+      }]);
+    } catch {
+      toast.error('Failed to process image');
     }
   };
 

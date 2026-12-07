@@ -1,10 +1,14 @@
-import { getStudents, updateStudent } from './studentService';
+import { doc, runTransaction, writeBatch } from 'firebase/firestore';
+import { db } from '../lib/firebase';
+import { getStudents, type StudentData } from './studentService';
 import { getClasses } from './classService';
 import { getVehicles } from './transportService';
-import { addTransaction, getTransactions } from './financeService';
+import { batchAddTransactions, type TransactionData } from './financeService';
 import { getSchoolSettings } from './settingsService';
+import { autoLog } from './auditService';
+import { bumpSyncVersion, invalidateCachePrefix } from '../lib/erpCache';
 
-export const runAutomatedBilling = async () => {
+export const runAutomatedBilling = async (): Promise<number> => {
   try {
     const settings = await getSchoolSettings();
     const isAutoFee = settings?.autoFeeEnabled ?? false;
@@ -12,123 +16,169 @@ export const runAutomatedBilling = async () => {
 
     if (!isAutoFee && !isAutoTransport) return 0;
 
-    const [students, classes, vehicles, txns] = await Promise.all([
+    const activeSession = settings?.activeSession || localStorage.getItem('activeSession') || '';
+    const today = new Date();
+    const currentYear = today.getFullYear();
+    const currentMonth = today.getMonth() + 1;
+    const currentMonthKey = `${currentYear}-${currentMonth.toString().padStart(2, '0')}`;
+
+    const [students, classes, vehicles] = await Promise.all([
       getStudents(),
       getClasses(),
       getVehicles(),
-      getTransactions()
     ]);
-    
-    const activeStudents = students.filter(s => s.status === 'Active');
+
+    const activeStudents = students.filter((s) => s.status === 'Active');
     if (activeStudents.length === 0) return 0;
 
-    const classMap = new Map();
-    classes.forEach(c => {
-      classMap.set(c.id, c.monthlyBaseFee || 0);
-      classMap.set(c.className, c.monthlyBaseFee || 0);
-    });
-
-    const transportMap = new Map();
-    if (typeof vehicles !== 'undefined') {
-       vehicles.forEach(v => {
-         const fee = parseInt(String(v.monthlyFee).replace(/\D/g, '')) || 0;
-         transportMap.set(v.route, fee);
-       });
-    }
-
-    const today = new Date();
-    const currentYear = today.getFullYear();
-    const currentMonth = today.getMonth() + 1; // 1-12
-        
-    const currentMonthKey = `${currentYear}-${currentMonth.toString().padStart(2, '0')}`;
-    const monthNames = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-    const monthName = monthNames[today.getMonth()];
-
-    // Pre-calculate balances for all students
-    const studentBalances = new Map<string, number>();
-    txns.forEach(t => {
-      if (t.studentId) {
-        let currentBalance = studentBalances.get(t.studentId) || 0;
-        if (t.type === 'Charge') currentBalance += t.amount;
-        else if (t.type === 'Income' || t.type === 'Discount') currentBalance -= t.amount;
-        studentBalances.set(t.studentId, currentBalance);
-      }
-    });
-
-    let generatedCount = 0;
-
-    for (const student of activeStudents) {
-      if (!student.id || !student.classId) continue;
-      
-      const billedMonths = student.billedMonths || [];
-            
-      // Also ensure admission date isn't in the future compared to current month
-      if (student.admissionDate) {
-        const adminDate = new Date(student.admissionDate);
-        if (adminDate.getFullYear() > currentYear || (adminDate.getFullYear() === currentYear && adminDate.getMonth() > today.getMonth())) {
-          continue; 
+    // Fast filter BEFORE acquiring any lock or writing to Firestore
+    const candidates = activeStudents.filter((s) => {
+      if (!s.id || !s.classId) return false;
+      const billedMonths = s.billedMonths || [];
+      if (billedMonths.includes(currentMonthKey)) return false;
+      if (s.admissionDate) {
+        const adminDate = new Date(s.admissionDate);
+        if (
+          adminDate.getFullYear() > currentYear ||
+          (adminDate.getFullYear() === currentYear && adminDate.getMonth() > today.getMonth())
+        ) {
+          return false;
         }
       }
+      return true;
+    });
 
-      // --- 1. BASE FEE LOGIC ---
-      if (!billedMonths.includes(currentMonthKey)) {
+    if (candidates.length === 0) return 0;
+
+    // Short distributed lease lock prevents 2 admins opening ERP at 9:00 AM on the 1st from double-charging
+    const safeSession = (activeSession || 'default').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const lockRef = doc(db, 'schoolSettings', `billingLock_${safeSession}_${currentMonthKey}`);
+    const now = Date.now();
+    const acquired = await runTransaction(db, async (tx) => {
+      const snap = await tx.get(lockRef);
+      const data = snap.exists() ? snap.data() : null;
+      if (data?.inProgress && now - Number(data.lockedAt || 0) < 120_000) {
+        return false;
+      }
+      tx.set(lockRef, { inProgress: true, lockedAt: now }, { merge: true });
+      return true;
+    }).catch(() => true);
+
+    if (!acquired) return 0;
+
+    try {
+      const classMap = new Map<string, number>();
+      classes.forEach((c) => {
+        if (c.id) classMap.set(c.id, c.monthlyBaseFee || 0);
+        if (c.className) classMap.set(c.className, c.monthlyBaseFee || 0);
+      });
+
+      const transportMap = new Map<string, number>();
+      vehicles.forEach((v) => {
+        const fee = parseInt(String(v.monthlyFee).replace(/\D/g, ''), 10) || 0;
+        transportMap.set(v.route, fee);
+      });
+
+      const monthNames = [
+        'January', 'February', 'March', 'April', 'May', 'June',
+        'July', 'August', 'September', 'October', 'November', 'December',
+      ];
+      const monthName = monthNames[today.getMonth()];
+      const todayIso = today.toISOString();
+
+      const txnsToCreate: TransactionData[] = [];
+      const studentUpdates: Array<{ id: string; billedMonths: string[] }> = [];
+
+      for (const student of candidates) {
+        if (!student.id) continue;
         let baseFee = classMap.get(student.classId) || 0;
-        let generated = false;
-        let currentBalance = studentBalances.get(student.id) || 0;
-        
-        // Apply discount if any
+        let generatedForStudent = false;
+
         if (baseFee > 0 && student.discountPercent && student.discountPercent > 0) {
           const discount = (baseFee * student.discountPercent) / 100;
           baseFee = Math.max(0, baseFee - discount);
         }
-        
+
         if (baseFee > 0 && isAutoFee) {
-          await addTransaction({
+          txnsToCreate.push({
             type: 'Charge',
             category: 'Monthly Fee',
             amount: baseFee,
-            date: today.toISOString(),
+            date: todayIso,
             description: `${monthName} ${currentYear} Base Fee`,
             studentId: student.id,
-            chargeType: 'Base Fee'
-          }, true);
-          currentBalance += baseFee;
-          generated = true;
+            chargeType: 'Base Fee',
+            session: activeSession || undefined,
+          });
+          generatedForStudent = true;
         }
 
-        // Process Transport Fee if applicable
-        if (student.transportRoute && student.transportRoute !== 'Not Required' && student.transportRoute !== '' && isAutoTransport) {
+        if (
+          student.transportRoute &&
+          student.transportRoute !== 'Not Required' &&
+          student.transportRoute !== '' &&
+          isAutoTransport
+        ) {
           const tFee = transportMap.get(student.transportRoute) || 0;
           if (tFee > 0) {
-            await addTransaction({
+            txnsToCreate.push({
               type: 'Charge',
               category: 'Transport Fee',
               amount: tFee,
-              date: today.toISOString(),
+              date: todayIso,
               description: `${monthName} ${currentYear} Transport/Bus Fee`,
               studentId: student.id,
-              chargeType: 'Transport Fee'
-            }, true);
-            currentBalance += tFee;
-            generated = true;
+              chargeType: 'Transport Fee',
+              session: activeSession || undefined,
+            });
+            generatedForStudent = true;
           }
         }
 
-        if (generated) {
-          const updatedBilledMonths = [...billedMonths, currentMonthKey];
-          await updateStudent(student.id, { billedMonths: updatedBilledMonths });
-          generatedCount++;
-          studentBalances.set(student.id, currentBalance);
+        if (generatedForStudent) {
+          studentUpdates.push({
+            id: student.id,
+            billedMonths: [...(student.billedMonths || []), currentMonthKey],
+          });
         }
       }
 
-      // --- 2. LATE FINE LOGIC REMOVED --- 
-        // Late fines are disabled to prevent unexpected automatic charges.
-    }
+      if (txnsToCreate.length > 0) {
+        await batchAddTransactions(txnsToCreate);
 
-    return generatedCount;
+        // Update all billedMonths in chunked writeBatch (1 batch commit per 400 students)
+        const CHUNK = 400;
+        const updatedAt = Date.now();
+        for (let i = 0; i < studentUpdates.length; i += CHUNK) {
+          const batch = writeBatch(db);
+          studentUpdates.slice(i, i + CHUNK).forEach((u) => {
+            batch.update(doc(db, 'students', u.id), {
+              billedMonths: u.billedMonths,
+              updatedAt,
+            });
+          });
+          await batch.commit();
+        }
+        await invalidateCachePrefix('students:');
+        await bumpSyncVersion('students');
+        await autoLog(
+          `Auto-Billing generated ${txnsToCreate.length} fee charges for ${studentUpdates.length} students (${monthName} ${currentYear})`,
+          'Success',
+          true
+        );
+      }
+
+      return studentUpdates.length;
+    } finally {
+      await runTransaction(db, async (tx) => {
+        tx.set(lockRef, { inProgress: false, lastCompletedAt: Date.now() }, { merge: true });
+      }).catch(() => {});
+    }
   } catch (error) {
     console.error("Error in automated billing:", error);
     return 0;
   }
 };
+
+// Re-export StudentData type reference cleanly if needed externally
+export type { StudentData };

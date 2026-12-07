@@ -1,15 +1,40 @@
 import { autoLog } from './auditService';
-import { collection, addDoc, getDocs, getDoc, doc, updateDoc, deleteDoc, query, where } from 'firebase/firestore';
+import {
+  collection,
+  addDoc,
+  getDocs,
+  getDoc,
+  doc,
+  updateDoc,
+  deleteDoc,
+  query,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import bcrypt from 'bcryptjs';
-
+import {
+  bumpSyncVersion,
+  cachedFetch,
+  deltaSyncSessionList,
+  getCacheEntry,
+  getSyncVersions,
+  invalidateCachePrefix,
+  patchCachedArray,
+} from '../lib/erpCache';
 
 const STUDENTS_COLLECTION = 'students';
+const getStudentsCacheKey = (session: string | null) => `students:${session || 'ALL'}`;
 
-let cachedStudents: StudentData[] | null = null;
-let lastFetchTime = 0;
-const CACHE_TTL = 5 * 60 * 1000; // 5 minutes
-
+export interface SessionHistoryEntry {
+  session: string;
+  classId: string;
+  className?: string;
+  sectionId: string;
+  rollNumber?: number;
+  outcome: 'Promoted' | 'Graduated' | 'Left';
+  recordedAt: string;
+}
 
 export interface StudentData {
   id?: string;
@@ -35,7 +60,11 @@ export interface StudentData {
   photoUrl?: string;
   documents?: { name: string; url: string }[];
   status?: 'Active' | 'Inactive';
+  alumniStatus?: 'Graduated' | 'Left';
+  leftSession?: string;
+  sessionHistory?: SessionHistoryEntry[];
   createdAt?: string;
+  updatedAt?: number;
   aadharNumber?: string;
   feeGroup?: string;
   transportRoute?: string;
@@ -64,33 +93,45 @@ export interface StudentData {
 
 export const addStudent = async (studentData: StudentData) => {
   try {
-    cachedStudents = null; // Invalidate cache
-    studentData.createdAt = new Date().toISOString();
-    studentData.status = studentData.status || 'Active';
-    
+    const payload: StudentData = {
+      ...studentData,
+      createdAt: studentData.createdAt || new Date().toISOString(),
+      updatedAt: Date.now(),
+      status: studentData.status || 'Active',
+    };
+
     // Auto-generate password: NAMEYYYY (First Name + Birth Year)
-    if (!studentData.password) {
-      const firstName = studentData.firstName ? studentData.firstName.trim().toUpperCase() : 'STUDENT';
+    if (!payload.password) {
+      const firstName = payload.firstName ? payload.firstName.trim().toUpperCase() : 'STUDENT';
       let year = '0000';
-      if (studentData.dob) {
-        const d = new Date(studentData.dob);
+      if (payload.dob) {
+        const d = new Date(payload.dob);
         if (!isNaN(d.getFullYear())) {
           year = d.getFullYear().toString();
         }
       }
-      studentData.password = `${firstName}${year}`;
-    }
-    
-    // Hash the password securely
-    studentData.password = bcrypt.hashSync(studentData.password, 10);
-    
-    const activeSession = localStorage.getItem('activeSession');
-    if (activeSession && !studentData.session) {
-      studentData.session = activeSession;
+      payload.password = `${firstName}${year}`;
     }
 
-    const docRef = await addDoc(collection(db, STUDENTS_COLLECTION), studentData as any);
-    await autoLog(`Admitted new student: ${studentData.firstName} ${studentData.lastName}`);
+    // Hash the password securely
+    payload.password = bcrypt.hashSync(payload.password, 10);
+
+    const activeSession = localStorage.getItem('activeSession');
+    if (activeSession && !payload.session) {
+      payload.session = activeSession;
+    }
+
+    const docRef = await addDoc(collection(db, STUDENTS_COLLECTION), payload as any);
+    const created: StudentData = { ...payload, id: docRef.id };
+    const newVer = await bumpSyncVersion('students');
+    await patchCachedArray<StudentData>(
+      getStudentsCacheKey(created.session || null),
+      'students',
+      newVer,
+      (list) => [created, ...list]
+    );
+    await invalidateCachePrefix('students:alumni');
+    await autoLog(`Admitted new student: ${payload.firstName} ${payload.lastName}`);
     return docRef.id;
   } catch (error) {
     console.error("Error adding student: ", error);
@@ -98,38 +139,39 @@ export const addStudent = async (studentData: StudentData) => {
   }
 };
 
-export const getStudents = async (filters?: { classId?: string; sectionId?: string }) => {
+export const getStudents = async (
+  filters?: { classId?: string; sectionId?: string; session?: string },
+  forceRefresh = false
+): Promise<StudentData[]> => {
   try {
-    const activeSession = localStorage.getItem('activeSession');
-    
-    if (cachedStudents && (Date.now() - lastFetchTime < CACHE_TTL)) {
-      let result = activeSession ? cachedStudents.filter(s => s.session === activeSession) : cachedStudents;
-      if (filters?.classId) result = result.filter(s => s.classId === filters.classId);
-      if (filters?.sectionId) result = result.filter(s => s.sectionId === filters.sectionId);
-      return result;
-    }
+    const activeSession = filters?.session || localStorage.getItem('activeSession');
 
-    let q = collection(db, STUDENTS_COLLECTION);
-    const conditions = [];
-    
-    if (activeSession) {
-      conditions.push(where("session", "==", activeSession));
-    }
-    
-    if (conditions.length > 0) {
-      q = query(q, ...conditions) as any;
-    }
-    
-    const querySnapshot = await getDocs(q as any);
-    const allStudents = querySnapshot.docs.map(doc => ({ id: doc.id, ...(doc.data() as object) } as unknown as StudentData));
-    
-    cachedStudents = allStudents;
-    lastFetchTime = Date.now();
-    
-    let result = allStudents;
-    if (filters?.classId) result = result.filter(s => s.classId === filters.classId);
-    if (filters?.sectionId) result = result.filter(s => s.sectionId === filters.sectionId);
-    
+    const sessionStudents = await deltaSyncSessionList<StudentData>({
+      cacheKey: getStudentsCacheKey(activeSession),
+      domain: 'students',
+      deleteDomain: 'studentsDelete',
+      activeSession,
+      forceRefresh,
+      fetchFullSession: async () => {
+        const baseCol = collection(db, STUDENTS_COLLECTION);
+        const q = activeSession ? query(baseCol, where("session", "==", activeSession)) : query(baseCol);
+        const snap = await getDocs(q);
+        return snap.docs.map(
+          (d) => ({ id: d.id, ...(d.data() as object) } as unknown as StudentData)
+        );
+      },
+      fetchUpdatedSince: async (sinceMs: number) => {
+        const q = query(collection(db, STUDENTS_COLLECTION), where("updatedAt", ">", sinceMs));
+        const snap = await getDocs(q);
+        return snap.docs.map(
+          (d) => ({ id: d.id, ...(d.data() as object) } as unknown as StudentData)
+        );
+      },
+    });
+
+    let result = sessionStudents;
+    if (filters?.classId) result = result.filter((s) => s.classId === filters.classId);
+    if (filters?.sectionId) result = result.filter((s) => s.sectionId === filters.sectionId);
     return result;
   } catch (error) {
     console.error("Error fetching students: ", error);
@@ -137,15 +179,53 @@ export const getStudents = async (filters?: { classId?: string; sectionId?: stri
   }
 };
 
-export const getStudentById = async (id: string) => {
+/**
+ * Fetches archived/inactive alumni & left students across ALL historical sessions on demand.
+ * Never loaded automatically in Dashboard/Attendance so active Spark reads stay near 0.
+ */
+export const getAlumniStudents = async (forceRefresh = false): Promise<StudentData[]> => {
   try {
+    return await cachedFetch<StudentData[]>(
+      'students:alumni',
+      'students',
+      async () => {
+        const q = query(collection(db, STUDENTS_COLLECTION), where("status", "==", "Inactive"));
+        const snap = await getDocs(q);
+        return snap.docs.map(
+          (d) => ({ id: d.id, ...(d.data() as object) } as unknown as StudentData)
+        );
+      },
+      { forceRefresh, deleteDomain: 'studentsDelete' }
+    );
+  } catch (error) {
+    console.error("Error fetching alumni students: ", error);
+    throw error;
+  }
+};
+
+export const getStudentById = async (id: string, forceRefresh = false): Promise<StudentData | null> => {
+  try {
+    if (!forceRefresh) {
+      const activeSession = localStorage.getItem('activeSession');
+      const versions = await getSyncVersions();
+      const cached = await getCacheEntry<StudentData[]>(getStudentsCacheKey(activeSession));
+      if (
+        cached &&
+        Array.isArray(cached.value) &&
+        cached.version === (versions.students ?? 0) &&
+        (cached.deleteVersion ?? 0) === (versions.studentsDelete ?? 0)
+      ) {
+        const hit = cached.value.find((s) => s.id === id);
+        if (hit) return hit;
+      }
+    }
+
     const docRef = doc(db, STUDENTS_COLLECTION, id);
     const docSnap = await getDoc(docRef);
     if (docSnap.exists()) {
       return { id: docSnap.id, ...docSnap.data() } as StudentData;
-    } else {
-      return null;
     }
+    return null;
   } catch (error) {
     console.error("Error fetching student: ", error);
     throw error;
@@ -154,12 +234,21 @@ export const getStudentById = async (id: string) => {
 
 export const updateStudent = async (id: string, updateData: Partial<StudentData>) => {
   try {
-    cachedStudents = null; // Invalidate cache
-    if (updateData.password && !updateData.password.startsWith('$2a$') && !updateData.password.startsWith('$2b$')) {
-      updateData.password = bcrypt.hashSync(updateData.password, 10);
+    const payload = { ...updateData, updatedAt: Date.now() };
+    if (payload.password && !payload.password.startsWith('$2a$') && !payload.password.startsWith('$2b$')) {
+      payload.password = bcrypt.hashSync(payload.password, 10);
     }
     const docRef = doc(db, STUDENTS_COLLECTION, id);
-    await updateDoc(docRef, updateData as any);
+    await updateDoc(docRef, payload as any);
+    const newVer = await bumpSyncVersion('students');
+    const activeSession = localStorage.getItem('activeSession');
+    await patchCachedArray<StudentData>(
+      getStudentsCacheKey(activeSession),
+      'students',
+      newVer,
+      (list) => list.map((s) => (s.id === id ? { ...s, ...payload } : s))
+    );
+    await invalidateCachePrefix('students:alumni');
   } catch (error) {
     console.error("Error updating student: ", error);
     throw error;
@@ -168,13 +257,265 @@ export const updateStudent = async (id: string, updateData: Partial<StudentData>
 
 export const deleteStudent = async (id: string) => {
   try {
-    cachedStudents = null; // Invalidate cache
-    const docRef = doc(db, STUDENTS_COLLECTION, id);
-    await deleteDoc(docRef);
+    await deleteDoc(doc(db, STUDENTS_COLLECTION, id));
+    const versions = await getSyncVersions();
+    const newDelVer = await bumpSyncVersion('studentsDelete');
+    const activeSession = localStorage.getItem('activeSession');
+    await patchCachedArray<StudentData>(
+      getStudentsCacheKey(activeSession),
+      'students',
+      versions.students ?? 0,
+      (list) => list.filter((s) => s.id !== id),
+      newDelVer
+    );
+    await invalidateCachePrefix('students:alumni');
   } catch (error) {
     console.error("Error deleting student: ", error);
     throw error;
   }
 };
 
-export const updateStudentPassword = async (id: string, password: string) => { const docRef = doc(db, STUDENTS_COLLECTION, id); await updateDoc(docRef, { password }); };
+export const deleteStudentsBatch = async (ids: string[]) => {
+  if (ids.length === 0) return;
+  try {
+    const CHUNK = 400;
+    for (let i = 0; i < ids.length; i += CHUNK) {
+      const batch = writeBatch(db);
+      ids.slice(i, i + CHUNK).forEach((id) => batch.delete(doc(db, STUDENTS_COLLECTION, id)));
+      await batch.commit();
+    }
+    const versions = await getSyncVersions();
+    const newDelVer = await bumpSyncVersion('studentsDelete');
+    const idSet = new Set(ids);
+    const activeSession = localStorage.getItem('activeSession');
+    await patchCachedArray<StudentData>(
+      getStudentsCacheKey(activeSession),
+      'students',
+      versions.students ?? 0,
+      (list) => list.filter((s) => !s.id || !idSet.has(s.id)),
+      newDelVer
+    );
+    await invalidateCachePrefix('students:alumni');
+  } catch (error) {
+    console.error("Error batch deleting students: ", error);
+    throw error;
+  }
+};
+
+export const updateStudentPassword = async (id: string, password: string) => {
+  const hashed =
+    password && !password.startsWith('$2a$') && !password.startsWith('$2b$')
+      ? bcrypt.hashSync(password, 10)
+      : password;
+  const updatedAt = Date.now();
+  await updateDoc(doc(db, STUDENTS_COLLECTION, id), { password: hashed, updatedAt });
+  const newVer = await bumpSyncVersion('students');
+  const activeSession = localStorage.getItem('activeSession');
+  await patchCachedArray<StudentData>(
+    getStudentsCacheKey(activeSession),
+    'students',
+    newVer,
+    (list) => list.map((s) => (s.id === id ? { ...s, password: hashed, updatedAt } : s))
+  );
+};
+
+export interface PromotionMappingItem {
+  sourceClassName: string;
+  targetClassName: string; // '__GRADUATED__' means archive/alumni
+}
+
+export interface SessionRolloverParams {
+  sourceSession: string;
+  targetSession: string;
+  mappings: PromotionMappingItem[];
+  carryForwardDues?: boolean;
+  excludedStudentIds?: string[]; // Students who left mid/end-year (kept permanently in sourceSession)
+}
+
+/**
+ * Lifetime Annual Session Rollover:
+ * 1. Copies class structure from sourceSession -> targetSession (if targetSession has none yet).
+ * 2. Promotes continuing Active students to targetSession & next class, appending their old year into `sessionHistory`.
+ * 3. Preserves Graduated & Left students permanently with `status: 'Inactive'` in `sourceSession` (never deleted).
+ * 4. Optionally creates 1 Opening Dues Charge in targetSession for students with unpaid sourceSession balances.
+ */
+export const promoteAndRolloverSession = async (params: SessionRolloverParams): Promise<{
+  classesCreated: number;
+  promotedCount: number;
+  graduatedCount: number;
+  duesCarriedCount: number;
+}> => {
+  const {
+    sourceSession,
+    targetSession,
+    mappings,
+    carryForwardDues = false,
+    excludedStudentIds = [],
+  } = params;
+
+  const excludedSet = new Set(excludedStudentIds);
+
+  // 1. Fetch source & target classes directly
+  const [srcClassSnap, tgtClassSnap, srcStudentSnap] = await Promise.all([
+    getDocs(query(collection(db, 'school_classes'), where('session', '==', sourceSession))),
+    getDocs(query(collection(db, 'school_classes'), where('session', '==', targetSession))),
+    getDocs(query(collection(db, STUDENTS_COLLECTION), where('session', '==', sourceSession))),
+  ]);
+
+  const targetClassMap = new Map<string, string>(); // key: className.toLowerCase() -> target doc id
+  tgtClassSnap.docs.forEach((d) => {
+    const cName = String(d.data().className || '').trim().toLowerCase();
+    if (cName) targetClassMap.set(cName, d.id);
+  });
+
+  let classesCreated = 0;
+  if (tgtClassSnap.empty && !srcClassSnap.empty) {
+    const batch = writeBatch(db);
+    srcClassSnap.docs.forEach((d) => {
+      const cData = d.data();
+      const newRef = doc(collection(db, 'school_classes'));
+      const cName = String(cData.className || '').trim();
+      batch.set(newRef, { ...cData, session: targetSession });
+      if (cName) targetClassMap.set(cName.toLowerCase(), newRef.id);
+      classesCreated++;
+    });
+    await batch.commit();
+  }
+
+  // Map old classId & className -> source class name
+  const sourceClassIdToName = new Map<string, string>();
+  srcClassSnap.docs.forEach((d) => {
+    sourceClassIdToName.set(d.id, String(d.data().className || '').trim());
+  });
+
+  const mappingBySource = new Map<string, string>();
+  mappings.forEach((m) => {
+    mappingBySource.set(m.sourceClassName.trim().toLowerCase(), m.targetClassName.trim());
+  });
+
+  // Optionally precompute source session balances if carryForwardDues is enabled
+  const dueByStudent = new Map<string, number>();
+  if (carryForwardDues) {
+    const srcTxnSnap = await getDocs(
+      query(collection(db, 'transactions'), where('session', '==', sourceSession))
+    );
+    srcTxnSnap.docs.forEach((d) => {
+      const t = d.data();
+      if (!t.studentId) return;
+      const prev = dueByStudent.get(t.studentId) || 0;
+      if (t.type === 'Charge') dueByStudent.set(t.studentId, prev + Number(t.amount || 0));
+      else if (t.type === 'Income' || t.type === 'Discount') {
+        dueByStudent.set(t.studentId, prev - Number(t.amount || 0));
+      }
+    });
+  }
+
+  const ops: Array<{ type: 'updateStudent' | 'addTxn'; ref: any; data: Record<string, any> }> = [];
+  const nowIso = new Date().toISOString();
+  const nowMs = Date.now();
+  let promotedCount = 0;
+  let graduatedCount = 0;
+  let duesCarriedCount = 0;
+
+  for (const sDoc of srcStudentSnap.docs) {
+    const s = { id: sDoc.id, ...(sDoc.data() as StudentData) };
+    if (s.status === 'Inactive') continue; // Already archived earlier
+
+    const resolvedSourceClassName =
+      sourceClassIdToName.get(s.classId) || String(s.classId || '').trim();
+    const mappedTargetName =
+      mappingBySource.get(resolvedSourceClassName.toLowerCase()) || resolvedSourceClassName;
+
+    const historyEntry: SessionHistoryEntry = {
+      session: sourceSession,
+      classId: s.classId,
+      className: resolvedSourceClassName,
+      sectionId: s.sectionId || 'A',
+      rollNumber: s.rollNumber,
+      outcome:
+        excludedSet.has(sDoc.id)
+          ? 'Left'
+          : mappedTargetName === '__GRADUATED__'
+            ? 'Graduated'
+            : 'Promoted',
+      recordedAt: nowIso,
+    };
+    const nextHistory = [...(s.sessionHistory || []), historyEntry];
+
+    if (excludedSet.has(sDoc.id) || mappedTargetName === '__GRADUATED__') {
+      ops.push({
+        type: 'updateStudent',
+        ref: sDoc.ref,
+        data: {
+          status: 'Inactive',
+          alumniStatus: excludedSet.has(sDoc.id) ? 'Left' : 'Graduated',
+          leftSession: sourceSession,
+          sessionHistory: nextHistory,
+          updatedAt: nowMs,
+        },
+      });
+      graduatedCount++;
+      continue;
+    }
+
+    const nextClassId =
+      targetClassMap.get(mappedTargetName.toLowerCase()) || mappedTargetName || s.classId;
+    const unpaid = carryForwardDues ? Math.round(dueByStudent.get(sDoc.id) || 0) : 0;
+
+    ops.push({
+      type: 'updateStudent',
+      ref: sDoc.ref,
+      data: {
+        session: targetSession,
+        classId: nextClassId,
+        previousSession: sourceSession,
+        billedMonths: [],
+        sessionHistory: nextHistory,
+        updatedAt: nowMs,
+      },
+    });
+    promotedCount++;
+
+    if (unpaid > 0) {
+      ops.push({
+        type: 'addTxn',
+        ref: doc(collection(db, 'transactions')),
+        data: {
+          type: 'Charge',
+          category: 'Previous Session Dues',
+          chargeType: 'Previous Session Balance',
+          amount: unpaid,
+          date: nowIso,
+          description: `Opening Pending Dues carried from Session ${sourceSession}`,
+          studentId: sDoc.id,
+          session: targetSession,
+          createdAt: nowIso,
+          updatedAt: nowMs,
+        },
+      });
+      duesCarriedCount++;
+    }
+  }
+
+  const CHUNK = 400;
+  for (let i = 0; i < ops.length; i += CHUNK) {
+    const batch = writeBatch(db);
+    ops.slice(i, i + CHUNK).forEach((op) => {
+      if (op.type === 'updateStudent') batch.update(op.ref, op.data);
+      else batch.set(op.ref, op.data);
+    });
+    await batch.commit();
+  }
+
+  await bumpSyncVersion('students', 'classes', 'transactions');
+  await invalidateCachePrefix('students:');
+  await invalidateCachePrefix('classes:');
+  await invalidateCachePrefix('transactions:');
+  await invalidateCachePrefix('txn_entity:');
+
+  await autoLog(
+    `Session rollover ${sourceSession} -> ${targetSession}: ${promotedCount} promoted, ${graduatedCount} archived`
+  );
+
+  return { classesCreated, promotedCount, graduatedCount, duesCarriedCount };
+};

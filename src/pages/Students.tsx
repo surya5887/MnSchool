@@ -2,10 +2,9 @@ import { verifyAdminPassword } from '../services/authService';
 import React, { useState, useEffect, useMemo } from 'react';
 import { motion } from 'framer-motion';
 import { Link, useNavigate } from 'react-router-dom';
-import { Search, Plus, Trash2, Eye } from 'lucide-react';
-import { getStudents, deleteStudent, type StudentData } from '../services/studentService';
+import { Search, Plus, Trash2, Eye, Download, Archive } from 'lucide-react';
+import { getStudents, getAlumniStudents, deleteStudentsBatch, type StudentData } from '../services/studentService';
 import { exportToCSV } from '../utils/exportUtils';
-import { Download } from 'lucide-react';
 import { getClasses, addClass, type ClassData, getSequenceIndex } from '../services/classService';
 import Modal from '../components/Modal';
 import Loader from '../components/Loader';
@@ -13,7 +12,8 @@ import Loader from '../components/Loader';
 const Students: React.FC = () => {
   const authUser = JSON.parse(sessionStorage.getItem('authUser') || localStorage.getItem('authUser') || '{}');
   const role = authUser.role || '';
-  
+
+  const [viewMode, setViewMode] = useState<'active_session' | 'alumni_archive'>('active_session');
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedClass, setSelectedClass] = useState('All');
   const [selectedSection, setSelectedSection] = useState('All');
@@ -39,13 +39,23 @@ const Students: React.FC = () => {
   const [deleteError, setDeleteError] = useState('');
 
   const fetchData = async () => {
+    setLoading(true);
     try {
-      const [studentData, classData] = await Promise.all([
-        getStudents(),
-        getClasses()
-      ]);
-      setStudents(studentData);
-      setClasses(classData);
+      if (viewMode === 'alumni_archive') {
+        const [alumniData, classData] = await Promise.all([
+          getAlumniStudents(),
+          getClasses()
+        ]);
+        setStudents(alumniData);
+        setClasses(classData);
+      } else {
+        const [studentData, classData] = await Promise.all([
+          getStudents(),
+          getClasses()
+        ]);
+        setStudents(studentData);
+        setClasses(classData);
+      }
     } catch (error) {
       console.error("Error fetching data", error);
     } finally {
@@ -53,11 +63,9 @@ const Students: React.FC = () => {
     }
   };
 
-  
-
   useEffect(() => {
     fetchData();
-  }, []);
+  }, [viewMode]);
 
   const handleAddClass = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -92,7 +100,7 @@ const Students: React.FC = () => {
     
     if (studentToDelete.length > 0) {
       try {
-        await Promise.all(studentToDelete.map(id => deleteStudent(id)));
+        await deleteStudentsBatch(studentToDelete);
         setDeleteModalOpen(false);
         setStudentToDelete([]);
         setSelectedStudents([]);
@@ -208,9 +216,21 @@ const Students: React.FC = () => {
           <h1 className="page-title">Students Directory</h1>
           <p className="page-subtitle">View and manage all registered students across the school.</p>
         </div>
-        <div style={{ display: 'flex', gap: '12px' }}>
+        <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
           {['Admin', 'Principal', 'Manager', 'Super Admin'].includes(role) && (
             <>
+              <button
+                className={viewMode === 'alumni_archive' ? 'btn-primary' : 'btn-secondary'}
+                onClick={() => {
+                  setSelectedStudents([]);
+                  setSelectedClass('All');
+                  setSelectedSection('All');
+                  setViewMode(viewMode === 'active_session' ? 'alumni_archive' : 'active_session');
+                }}
+              >
+                <Archive size={18} />
+                {viewMode === 'alumni_archive' ? 'Back to Active Session' : 'Alumni / Left Students'}
+              </button>
               <button className="btn-secondary" onClick={() => setClassModalOpen(true)}>
                 <Plus size={20} /> Add Class
               </button>
@@ -294,7 +314,7 @@ const Students: React.FC = () => {
                 checked={filteredStudents.length > 0 && selectedStudents.length === filteredStudents.length}
                 onChange={(e) => {
                   if (e.target.checked) {
-                    setSelectedStudents(filteredStudents.map(s => s.id).filter(Boolean));
+                    setSelectedStudents(filteredStudents.map(s => s.id).filter((id): id is string => Boolean(id)));
                   } else {
                     setSelectedStudents([]);
                   }
@@ -364,10 +384,14 @@ const Students: React.FC = () => {
                     </Link>
                     <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
                       <span style={{ fontSize: '0.65rem', background: '#e0e7ff', color: '#4338ca', padding: '3px 8px', borderRadius: '6px', fontWeight: 700 }}>
-                        {classes.find(c => c.id === student.classId || c.className === student.classId)?.className || student.classId}-{student.sectionId}
+                        {classes.find(c => c.id === student.classId || c.className === student.classId)?.className
+                          || student.sessionHistory?.[student.sessionHistory.length - 1]?.className
+                          || student.classId}-{student.sectionId}
                       </span>
                       <span style={{ fontSize: '0.65rem', background: student.status === 'Active' ? '#dcfce7' : '#fee2e2', color: student.status === 'Active' ? '#15803d' : '#b91c1c', padding: '3px 8px', borderRadius: '6px', fontWeight: 700 }}>
-                        {student.status || 'Active'}
+                        {student.status === 'Inactive' && student.alumniStatus
+                          ? `${student.alumniStatus}${student.leftSession || student.session ? ` (${student.leftSession || student.session})` : ''}`
+                          : (student.status || 'Active')}
                       </span>
                     </div>
                   </div>

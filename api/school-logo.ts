@@ -3,6 +3,15 @@ import fs from 'fs';
 import path from 'path';
 import { dbNode as db } from './firebase-node.js';
 
+let cachedLogoUrl: string | undefined;
+let cachedLogoAt = 0;
+const LOGO_MEM_TTL_MS = 120_000;
+
+const getLogoCacheHeader = (req: any) =>
+  req.query?.v
+    ? 'public, max-age=86400, s-maxage=86400, immutable'
+    : 'public, max-age=60, s-maxage=300, stale-while-revalidate=3600';
+
 const sendFallbackLogo = async (req: any, res: any) => {
   const localPaths = [
     path.join(process.cwd(), 'public', 'images', 'logo_circular.png'),
@@ -14,7 +23,7 @@ const sendFallbackLogo = async (req: any, res: any) => {
       if (fs.existsSync(filePath)) {
         const buf = fs.readFileSync(filePath);
         res.setHeader('Content-Type', 'image/png');
-        res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=30, stale-while-revalidate=60');
+        res.setHeader('Cache-Control', getLogoCacheHeader(req));
         return res.status(200).send(buf);
       }
     } catch {
@@ -31,7 +40,7 @@ const sendFallbackLogo = async (req: any, res: any) => {
       if (fallbackRes.ok) {
         const arrBuf = await fallbackRes.arrayBuffer();
         res.setHeader('Content-Type', 'image/png');
-        res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=30, stale-while-revalidate=60');
+        res.setHeader('Cache-Control', getLogoCacheHeader(req));
         return res.status(200).send(Buffer.from(arrBuf));
       }
     } catch {
@@ -48,9 +57,14 @@ export default async function handler(req: any, res: any) {
   }
 
   try {
-    const docRef = doc(db, 'schoolSettings', 'general');
-    const snap = await getDoc(docRef);
-    const logoUrl = snap.exists() ? (snap.data()?.logoUrl as string | undefined) : undefined;
+    let logoUrl = cachedLogoUrl;
+    if (Date.now() - cachedLogoAt > LOGO_MEM_TTL_MS || cachedLogoUrl === undefined) {
+      const docRef = doc(db, 'schoolSettings', 'general');
+      const snap = await getDoc(docRef);
+      logoUrl = snap.exists() ? ((snap.data()?.logoUrl as string | undefined) || '') : '';
+      cachedLogoUrl = logoUrl;
+      cachedLogoAt = Date.now();
+    }
 
     if (logoUrl && typeof logoUrl === 'string') {
       const dataUriMatch = logoUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,([\s\S]+)$/);
@@ -58,7 +72,7 @@ export default async function handler(req: any, res: any) {
         const mime = dataUriMatch[1];
         const buffer = Buffer.from(dataUriMatch[2].replace(/\s/g, ''), 'base64');
         res.setHeader('Content-Type', mime);
-        res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=30, stale-while-revalidate=60');
+        res.setHeader('Cache-Control', getLogoCacheHeader(req));
         return res.status(200).send(buffer);
       }
 
@@ -68,7 +82,7 @@ export default async function handler(req: any, res: any) {
           const mime = remoteRes.headers.get('content-type') || 'image/png';
           const arrBuf = await remoteRes.arrayBuffer();
           res.setHeader('Content-Type', mime);
-          res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=30, stale-while-revalidate=60');
+          res.setHeader('Cache-Control', getLogoCacheHeader(req));
           return res.status(200).send(Buffer.from(arrBuf));
         }
       }

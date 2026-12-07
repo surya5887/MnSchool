@@ -1,8 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { getSchoolSettings, type SchoolSettingsData } from '../services/settingsService';
 import type { StudentData } from '../services/studentService';
-import { getAllExamMarks, saveExamMark, type ExamMarkData } from '../services/examService';
-import { getAllReportCardMeta, saveReportCardMeta, type ReportCardMetaData } from '../services/reportCardService';
+import { getExamMarksByStudentIds, batchSaveExamMarks, type ExamMarkData } from '../services/examService';
+import { getAllReportCardMeta, getReportCardMetaByStudent, saveReportCardMeta, type ReportCardMetaData } from '../services/reportCardService';
 import { getAllAttendanceForClass } from '../services/attendanceService';
 import type { ClassData } from '../services/classService';
 import { ArrowLeft, Printer, Save, Loader } from 'lucide-react';
@@ -48,8 +48,13 @@ const ReportCardPrintView: React.FC<ReportCardProps> = ({ students, classes, cla
       if(set) setSettings(set);
 
     try {
-      const allMarks = await getAllExamMarks();
-      const allMeta = await getAllReportCardMeta(session);
+      const targetIds = students.map(s => s.id!).filter(Boolean);
+      const [allMarks, allMeta] = await Promise.all([
+        getExamMarksByStudentIds(targetIds),
+        targetIds.length === 1
+          ? getReportCardMetaByStudent(targetIds[0], session)
+          : getAllReportCardMeta(session),
+      ]);
       
       const uniqueClassSections = Array.from(new Set(students.map(s => `${s.classId}_${s.sectionId}`)));
       let allAtt: any[] = [];
@@ -130,32 +135,34 @@ const ReportCardPrintView: React.FC<ReportCardProps> = ({ students, classes, cla
     setPrintMode(mode);
     setSaving(true);
     try {
-      const promises: Promise<any>[] = [];
+      const marksToSave: ExamMarkData[] = [];
+      const metaPromises: Promise<any>[] = [];
+
       for (const student of students) {
         const studentClass = classes.find(c => c.className === className);
         let subjects = studentClass?.subjects || [];
         if (subjects.length === 0) {
           subjects = ['English', 'Hindi', 'Mathematics', 'Science', 'Social Science', 'Computer'];
         }
-        
+
         for (const subj of subjects) {
           const key = `${student.id}_${subj}`;
           const m = localMarks[key];
           if (m) {
-            promises.push(saveExamMark({
+            marksToSave.push({
               studentId: student.id as string,
               examTerm: 'Half Yearly Exam',
               subject: subj,
               theoryMarks: m.halfYearlyTerm,
               practicalMarks: m.halfYearlyPeriodic
-            }));
-            promises.push(saveExamMark({
+            });
+            marksToSave.push({
               studentId: student.id as string,
               examTerm: 'Annual Exam',
               subject: subj,
               theoryMarks: m.annualTerm,
               practicalMarks: m.annualPeriodic
-            }));
+            });
           }
         }
 
@@ -163,20 +170,20 @@ const ReportCardPrintView: React.FC<ReportCardProps> = ({ students, classes, cla
         if (mt) {
           let finalRemarks = mt.remarks;
           if (!finalRemarks) {
-             let grandTotal = 0;
-             let possibleTotal = 0;
-             subjects.forEach(subj => {
-                const k = `${student.id}_${subj}`;
-                const mk = localMarks[k];
-                if(mk) {
-                  grandTotal += mk.halfYearlyPeriodic + mk.halfYearlyTerm + mk.annualPeriodic + mk.annualTerm;
-                  possibleTotal += 200;
-                }
-             });
-             const isPass = possibleTotal > 0 && ((grandTotal/possibleTotal)*100) >= 33;
-             finalRemarks = isPass ? 'EXCELLENT' : 'NEEDS IMPROVEMENT';
+            let grandTotal = 0;
+            let possibleTotal = 0;
+            subjects.forEach(subj => {
+              const k = `${student.id}_${subj}`;
+              const mk = localMarks[k];
+              if (mk) {
+                grandTotal += mk.halfYearlyPeriodic + mk.halfYearlyTerm + mk.annualPeriodic + mk.annualTerm;
+                possibleTotal += 200;
+              }
+            });
+            const isPass = possibleTotal > 0 && ((grandTotal / possibleTotal) * 100) >= 33;
+            finalRemarks = isPass ? 'EXCELLENT' : 'NEEDS IMPROVEMENT';
           }
-          promises.push(saveReportCardMeta({
+          metaPromises.push(saveReportCardMeta({
             studentId: student.id as string,
             session,
             workEducation: mt.work,
@@ -188,10 +195,12 @@ const ReportCardPrintView: React.FC<ReportCardProps> = ({ students, classes, cla
           }));
         }
       }
-      
-      await Promise.all(promises);
-      
-      // Extremely short timeout just to allow React state to commit printMode class
+
+      await Promise.all([
+        batchSaveExamMarks(marksToSave, marks),
+        ...metaPromises,
+      ]);
+
       setTimeout(() => {
         window.print();
         setSaving(false);

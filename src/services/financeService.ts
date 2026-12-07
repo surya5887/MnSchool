@@ -1,8 +1,30 @@
 import { autoLog } from './auditService';
-import { collection, addDoc, getDocs, query, where, doc, updateDoc, deleteDoc } from 'firebase/firestore';
+import {
+  collection,
+  addDoc,
+  getDocs,
+  query,
+  where,
+  doc,
+  updateDoc,
+  deleteDoc,
+  runTransaction,
+  writeBatch,
+  getDoc,
+} from 'firebase/firestore';
 import { db } from '../lib/firebase';
+import {
+  bumpSyncVersion,
+  cachedFetch,
+  deltaSyncSessionList,
+  getCacheEntry,
+  getSyncVersions,
+  invalidateCachePrefix,
+  patchCachedArray,
+} from '../lib/erpCache';
 
 const TRANSACTIONS_COLLECTION = 'transactions';
+const getTxnSessionKey = (session: string | null) => `transactions:${session || 'ALL'}`;
 
 export interface TransactionData {
   id?: string;
@@ -18,37 +40,75 @@ export interface TransactionData {
   chargeType?: string; // Custom charge type name e.g. "Exam Fee", "Lab Fee"
   createdAt?: string;
   editedAt?: string;
+  updatedAt?: number;
   session?: string;
   receiptNo?: number;
 }
 
+const getNextReceiptNumber = async (session: string): Promise<number> => {
+  const safeSession = session.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const counterRef = doc(db, 'schoolSettings', `counter_receipt_${safeSession}`);
+
+  // If counter doesn't exist yet, inspect max receiptNo once so we never collide with legacy receipts
+  const snap = await getDoc(counterRef);
+  let seedMax = 0;
+  if (!snap.exists()) {
+    const q = query(
+      collection(db, TRANSACTIONS_COLLECTION),
+      where("type", "==", "Income"),
+      where("category", "==", "Fee Collection"),
+      where("session", "==", session)
+    );
+    const snapshot = await getDocs(q);
+    snapshot.forEach((d) => {
+      const rNo = d.data().receiptNo || 0;
+      if (rNo > seedMax) seedMax = rNo;
+    });
+  }
+
+  return await runTransaction(db, async (tx) => {
+    const cSnap = await tx.get(counterRef);
+    const current = cSnap.exists() ? Number(cSnap.data()?.lastReceiptNo || 0) : seedMax;
+    const next = current + 1;
+    tx.set(counterRef, { lastReceiptNo: next, session, updatedAt: Date.now() }, { merge: true });
+    return next;
+  });
+};
+
 export const addTransaction = async (data: TransactionData, isAuto: boolean = false) => {
   try {
-    data.createdAt = new Date().toISOString();
+    const payload: TransactionData = {
+      ...data,
+      createdAt: data.createdAt || new Date().toISOString(),
+      updatedAt: Date.now(),
+    };
     const activeSession = localStorage.getItem('activeSession');
-    if (activeSession && !data.session) {
-      data.session = activeSession;
-    }
-    
-    // Auto-generate sequential receipt number for Payments
-    if (data.type === 'Income' && data.category === 'Fee Collection') {
-      const q = query(
-        collection(db, TRANSACTIONS_COLLECTION),
-        where("type", "==", "Income"),
-        where("category", "==", "Fee Collection"),
-        where("session", "==", data.session)
-      );
-      const snapshot = await getDocs(q);
-      let maxNo = 0;
-      snapshot.forEach(doc => {
-        const rNo = doc.data().receiptNo || 0;
-        if (rNo > maxNo) maxNo = rNo;
-      });
-      data.receiptNo = maxNo + 1;
+    if (activeSession && !payload.session) {
+      payload.session = activeSession;
     }
 
-    const docRef = await addDoc(collection(db, TRANSACTIONS_COLLECTION), data as any);
-    await autoLog(data.type === "Charge" ? `Generated Due/Charge of ₹${data.amount}` : `Processed ${data.type} of ₹${data.amount}`, 'Success', isAuto);
+    // Atomic O(1) receipt number generator for Fee Collection payments
+    if (payload.type === 'Income' && payload.category === 'Fee Collection' && payload.session) {
+      payload.receiptNo = await getNextReceiptNumber(payload.session);
+    }
+
+    const docRef = await addDoc(collection(db, TRANSACTIONS_COLLECTION), payload as any);
+    const created: TransactionData = { ...payload, id: docRef.id };
+    const newVer = await bumpSyncVersion('transactions');
+    await patchCachedArray<TransactionData>(
+      getTxnSessionKey(created.session || null),
+      'transactions',
+      newVer,
+      (list) => [created, ...list]
+    );
+    await invalidateCachePrefix('txn_entity:');
+    await autoLog(
+      payload.type === "Charge"
+        ? `Generated Due/Charge of ₹${payload.amount}`
+        : `Processed ${payload.type} of ₹${payload.amount}`,
+      'Success',
+      isAuto
+    );
     return docRef.id;
   } catch (error) {
     console.error("Error adding transaction: ", error);
@@ -56,11 +116,59 @@ export const addTransaction = async (data: TransactionData, isAuto: boolean = fa
   }
 };
 
+export const batchAddTransactions = async (items: TransactionData[]): Promise<string[]> => {
+  if (items.length === 0) return [];
+  const activeSession = localStorage.getItem('activeSession');
+  const nowIso = new Date().toISOString();
+  const nowMs = Date.now();
+  const createdList: TransactionData[] = [];
+  const CHUNK = 400;
+
+  for (let i = 0; i < items.length; i += CHUNK) {
+    const slice = items.slice(i, i + CHUNK);
+    const batch = writeBatch(db);
+    for (const item of slice) {
+      const ref = doc(collection(db, TRANSACTIONS_COLLECTION));
+      const payload: TransactionData = {
+        ...item,
+        createdAt: item.createdAt || nowIso,
+        updatedAt: nowMs,
+        session: item.session || activeSession || undefined,
+      };
+      batch.set(ref, payload as any);
+      createdList.push({ ...payload, id: ref.id });
+    }
+    await batch.commit();
+  }
+
+  const newVer = await bumpSyncVersion('transactions');
+  const sessionKey = getTxnSessionKey(createdList[0]?.session || activeSession || null);
+  await patchCachedArray<TransactionData>(sessionKey, 'transactions', newVer, (list) => [
+    ...createdList,
+    ...list,
+  ]);
+  await invalidateCachePrefix('txn_entity:');
+  return createdList.map((c) => c.id!).filter(Boolean);
+};
+
 export const updateTransaction = async (id: string, updateData: Partial<TransactionData>) => {
   try {
     const docRef = doc(db, TRANSACTIONS_COLLECTION, id);
-    updateData.editedAt = new Date().toISOString();
-    await updateDoc(docRef, updateData as any);
+    const payload = {
+      ...updateData,
+      editedAt: new Date().toISOString(),
+      updatedAt: Date.now(),
+    };
+    await updateDoc(docRef, payload as any);
+    const newVer = await bumpSyncVersion('transactions');
+    const activeSession = localStorage.getItem('activeSession');
+    await patchCachedArray<TransactionData>(
+      getTxnSessionKey(activeSession),
+      'transactions',
+      newVer,
+      (list) => list.map((t) => (t.id === id ? { ...t, ...payload } : t))
+    );
+    await invalidateCachePrefix('txn_entity:');
   } catch (error) {
     console.error("Error updating transaction: ", error);
     throw error;
@@ -69,45 +177,155 @@ export const updateTransaction = async (id: string, updateData: Partial<Transact
 
 export const deleteTransaction = async (id: string) => {
   try {
-    const docRef = doc(db, TRANSACTIONS_COLLECTION, id);
-    await deleteDoc(docRef);
+    await deleteDoc(doc(db, TRANSACTIONS_COLLECTION, id));
+    const versions = await getSyncVersions();
+    const newDelVer = await bumpSyncVersion('transactionsDelete');
+    const activeSession = localStorage.getItem('activeSession');
+    await patchCachedArray<TransactionData>(
+      getTxnSessionKey(activeSession),
+      'transactions',
+      versions.transactions ?? 0,
+      (list) => list.filter((t) => t.id !== id),
+      newDelVer
+    );
+    await invalidateCachePrefix('txn_entity:');
   } catch (error) {
     console.error("Error deleting transaction: ", error);
     throw error;
   }
 };
 
-export const getTransactions = async (filters?: { type?: 'Income' | 'Expense', studentId?: string, staffId?: string, session?: string }) => {
+export const deleteTransactionsBatch = async (ids: string[]) => {
+  if (ids.length === 0) return;
   try {
-    let q = collection(db, TRANSACTIONS_COLLECTION);
-    const conditions = [];
-    
-    const activeSession = filters?.session || localStorage.getItem('activeSession');
-    if (activeSession) {
-      conditions.push(where("session", "==", activeSession));
+    const CHUNK = 400;
+    for (let i = 0; i < ids.length; i += CHUNK) {
+      const batch = writeBatch(db);
+      ids.slice(i, i + CHUNK).forEach((id) => batch.delete(doc(db, TRANSACTIONS_COLLECTION, id)));
+      await batch.commit();
     }
-    
-    if (filters?.type) {
-      conditions.push(where("type", "==", filters.type));
+    const versions = await getSyncVersions();
+    const newDelVer = await bumpSyncVersion('transactionsDelete');
+    const idSet = new Set(ids);
+    const activeSession = localStorage.getItem('activeSession');
+    await patchCachedArray<TransactionData>(
+      getTxnSessionKey(activeSession),
+      'transactions',
+      versions.transactions ?? 0,
+      (list) => list.filter((t) => !t.id || !idSet.has(t.id)),
+      newDelVer
+    );
+    await invalidateCachePrefix('txn_entity:');
+  } catch (error) {
+    console.error("Error batch deleting transactions: ", error);
+    throw error;
+  }
+};
+
+const filterAndSortTxns = (
+  txns: TransactionData[],
+  filters?: { type?: string; category?: string; studentId?: string; staffId?: string; session?: string }
+) => {
+  let result = txns;
+  if (filters?.type) result = result.filter((t) => t.type === filters.type);
+  if (filters?.category) result = result.filter((t) => t.category === filters.category);
+  if (filters?.studentId) result = result.filter((t) => t.studentId === filters.studentId);
+  if (filters?.staffId) result = result.filter((t) => t.staffId === filters.staffId);
+  if (filters?.session && filters.session !== 'ALL') {
+    result = result.filter((t) => t.session === filters.session);
+  }
+  return [...result].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+};
+
+export const getTransactions = async (
+  filters?: {
+    type?: 'Income' | 'Expense';
+    category?: string;
+    studentId?: string;
+    staffId?: string;
+    session?: string;
+  },
+  forceRefresh = false
+): Promise<TransactionData[]> => {
+  try {
+    const requestedAllSessions = filters?.session === 'ALL';
+    const targetSession = requestedAllSessions
+      ? null
+      : filters?.session || localStorage.getItem('activeSession');
+
+    // Targeted per-student or per-staff lookup:
+    // 1. If session list is already cached & synced, slice locally at 0 reads!
+    // 2. Otherwise query ONLY that studentId/staffId so parent/teacher phones never download whole school ledger.
+    if (filters?.studentId || filters?.staffId) {
+      if (!forceRefresh && !requestedAllSessions && targetSession) {
+        const versions = await getSyncVersions();
+        const cached = await getCacheEntry<TransactionData[]>(getTxnSessionKey(targetSession));
+        if (
+          cached &&
+          Array.isArray(cached.value) &&
+          cached.version === (versions.transactions ?? 0) &&
+          (cached.deleteVersion ?? 0) === (versions.transactionsDelete ?? 0)
+        ) {
+          return filterAndSortTxns(cached.value, filters);
+        }
+      }
+
+      const entityKey = filters.studentId
+        ? `txn_entity:student:${filters.studentId}:${targetSession || 'ALL'}`
+        : `txn_entity:staff:${filters.staffId}:${targetSession || 'ALL'}`;
+
+      const entityTxns = await cachedFetch<TransactionData[]>(
+        entityKey,
+        'transactions',
+        async () => {
+          const baseCol = collection(db, TRANSACTIONS_COLLECTION);
+          const q = filters.studentId
+            ? query(baseCol, where("studentId", "==", filters.studentId))
+            : query(baseCol, where("staffId", "==", filters.staffId!));
+          const snap = await getDocs(q);
+          return snap.docs.map(
+            (d) => ({ id: d.id, ...(d.data() as object) } as unknown as TransactionData)
+          );
+        },
+        { forceRefresh, deleteDomain: 'transactionsDelete' }
+      );
+
+      return filterAndSortTxns(entityTxns, {
+        ...filters,
+        session: requestedAllSessions ? 'ALL' : targetSession || undefined,
+      });
     }
-    if (filters?.studentId) {
-      conditions.push(where("studentId", "==", filters.studentId));
-    }
-    if (filters?.staffId) {
-      conditions.push(where("staffId", "==", filters.staffId));
-    }
-    
-    if (conditions.length > 0) {
-      q = query(q, ...conditions) as any;
-    }
-    
-    const querySnapshot = await getDocs(q as any);
-    const results = querySnapshot.docs.map(doc => ({ id: doc.id, ...(doc.data() as object) } as unknown as TransactionData));
-    
-    // Sort descending by date (temporary until we add firestore index)
-    results.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-    
-    return results;
+
+    // Session-level delta-synced collection
+    const sessionTxns = await deltaSyncSessionList<TransactionData>({
+      cacheKey: getTxnSessionKey(targetSession),
+      domain: 'transactions',
+      deleteDomain: 'transactionsDelete',
+      activeSession: targetSession,
+      forceRefresh,
+      fetchFullSession: async () => {
+        const baseCol = collection(db, TRANSACTIONS_COLLECTION);
+        const q = targetSession
+          ? query(baseCol, where("session", "==", targetSession))
+          : query(baseCol);
+        const snap = await getDocs(q);
+        return snap.docs.map(
+          (d) => ({ id: d.id, ...(d.data() as object) } as unknown as TransactionData)
+        );
+      },
+      fetchUpdatedSince: async (sinceMs: number) => {
+        const q = query(
+          collection(db, TRANSACTIONS_COLLECTION),
+          where("updatedAt", ">", sinceMs)
+        );
+        const snap = await getDocs(q);
+        return snap.docs.map(
+          (d) => ({ id: d.id, ...(d.data() as object) } as unknown as TransactionData)
+        );
+      },
+    });
+
+    return filterAndSortTxns(sessionTxns, filters);
   } catch (error) {
     console.error("Error fetching transactions: ", error);
     throw error;

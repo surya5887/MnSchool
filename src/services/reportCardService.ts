@@ -1,5 +1,6 @@
 import { collection, addDoc, getDocs, query, where, updateDoc, doc } from 'firebase/firestore';
 import { db } from '../lib/firebase';
+import { bumpSyncVersion, cachedFetch, invalidateCachePrefix } from '../lib/erpCache';
 
 const REPORT_CARD_META_COLLECTION = 'report_card_meta';
 
@@ -23,30 +24,67 @@ export const saveReportCardMeta = async (data: ReportCardMetaData) => {
       where("session", "==", data.session)
     );
     const querySnapshot = await getDocs(q);
-    
+
+    let savedId: string;
     if (!querySnapshot.empty) {
       const existingDoc = querySnapshot.docs[0];
       const docRef = doc(db, REPORT_CARD_META_COLLECTION, existingDoc.id);
       await updateDoc(docRef, data as any);
-      return existingDoc.id;
+      savedId = existingDoc.id;
     } else {
       const docRef = await addDoc(collection(db, REPORT_CARD_META_COLLECTION), data as any);
-      return docRef.id;
+      savedId = docRef.id;
     }
+    await invalidateCachePrefix('report_meta:');
+    await bumpSyncVersion('reportCardMeta');
+    return savedId;
   } catch (error) {
     console.error("Error saving report card meta: ", error);
     throw error;
   }
 };
 
-export const getAllReportCardMeta = async (session: string) => {
+export const getReportCardMetaByStudent = async (
+  studentId: string,
+  session: string,
+  forceRefresh = false
+): Promise<ReportCardMetaData[]> => {
   try {
-    const q = query(
-      collection(db, REPORT_CARD_META_COLLECTION),
-      where("session", "==", session)
+    return await cachedFetch<ReportCardMetaData[]>(
+      `report_meta:student:${studentId}:${session}`,
+      'reportCardMeta',
+      async () => {
+        const q = query(
+          collection(db, REPORT_CARD_META_COLLECTION),
+          where("studentId", "==", studentId),
+          where("session", "==", session)
+        );
+        const querySnapshot = await getDocs(q);
+        return querySnapshot.docs.map(d => ({ id: d.id, ...(d.data() as object) } as unknown as ReportCardMetaData));
+      },
+      { forceRefresh }
     );
-    const querySnapshot = await getDocs(q);
-    return querySnapshot.docs.map(doc => ({ id: doc.id, ...(doc.data() as object) } as unknown as ReportCardMetaData));
+  } catch (error) {
+    console.error("Error fetching student report card meta: ", error);
+    throw error;
+  }
+};
+
+export const getAllReportCardMeta = async (session: string, forceRefresh = false) => {
+  try {
+    return await cachedFetch<ReportCardMetaData[]>(
+      `report_meta:session:${session}`,
+      'reportCardMeta',
+      async () => {
+        const q = query(
+          collection(db, REPORT_CARD_META_COLLECTION),
+          where("session", "==", session)
+        );
+        const querySnapshot = await getDocs(q);
+        return querySnapshot.docs.map(doc => ({ id: doc.id, ...(doc.data() as object) } as unknown as ReportCardMetaData));
+      },
+      { forceRefresh }
+    );
   } catch (error) {
     console.error("Error fetching report card meta: ", error);
     throw error;

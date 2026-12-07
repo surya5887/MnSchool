@@ -1,13 +1,15 @@
 import { collection, addDoc, getDocs, getDoc, query, deleteDoc, doc, updateDoc, where } from 'firebase/firestore';
 import { db } from '../lib/firebase';
-
+import {
+  bumpSyncVersion,
+  cachedFetch,
+  getCacheEntry,
+  getSyncVersions,
+  patchCachedArray,
+} from '../lib/erpCache';
 
 const CLASSES_COLLECTION = 'school_classes';
-
-let cachedClasses: ClassData[] | null = null;
-let lastClassFetch = 0;
-const CLASS_CACHE_TTL = 5 * 60 * 1000;
-
+const getClassesCacheKey = (session: string | null) => `classes:${session || 'ALL'}`;
 
 export interface ClassData {
   id?: string;
@@ -30,7 +32,7 @@ export const CLASS_ORDER = [
 
 export const getSequenceIndex = (className: string) => {
   if (!className) return 999;
-  let name = className.toUpperCase();
+  const name = className.toUpperCase();
   if (name.includes('PLAY')) return -4;
   if (name.includes('NURSERY')) return -3;
   if (name.includes('L.K.G') || name === 'LKG') return -2;
@@ -42,14 +44,32 @@ export const getSequenceIndex = (className: string) => {
   return index === -1 ? 999 : index;
 };
 
+const sortClassesList = (classes: ClassData[]) => {
+  classes.forEach(c => {
+    if (c.className) c.className = c.className.trim();
+  });
+  classes.sort((a, b) => {
+    const diff = getSequenceIndex(a.className) - getSequenceIndex(b.className);
+    if (diff !== 0) return diff;
+    const secA = (a.sections && a.sections.length > 0) ? a.sections[0] : '';
+    const secB = (b.sections && b.sections.length > 0) ? b.sections[0] : '';
+    return secA.localeCompare(secB);
+  });
+  return classes;
+};
+
 export const addClass = async (data: Omit<ClassData, 'id'>) => {
   try {
-    cachedClasses = null; // Invalidate cache
     const activeSession = localStorage.getItem('activeSession');
     if (activeSession && !data.session) {
       data.session = activeSession;
     }
     const docRef = await addDoc(collection(db, CLASSES_COLLECTION), data);
+    const created: ClassData = { ...data, id: docRef.id };
+    const newVer = await bumpSyncVersion('classes');
+    await patchCachedArray<ClassData>(getClassesCacheKey(created.session || null), 'classes', newVer, (list) =>
+      sortClassesList([...list, created])
+    );
     return docRef.id;
   } catch (error) {
     console.error("Error adding class: ", error);
@@ -57,39 +77,25 @@ export const addClass = async (data: Omit<ClassData, 'id'>) => {
   }
 };
 
-export const getClasses = async (): Promise<ClassData[]> => {
+export const getClasses = async (sessionOverride?: string, forceRefresh = false): Promise<ClassData[]> => {
   try {
-    const activeSession = localStorage.getItem('activeSession');
-    if (cachedClasses && (Date.now() - lastClassFetch < CLASS_CACHE_TTL)) {
-       return activeSession ? cachedClasses.filter(c => c.session === activeSession) : cachedClasses;
-    }
-
-    let q = query(collection(db, CLASSES_COLLECTION));
-    if (activeSession) {
-      q = query(collection(db, CLASSES_COLLECTION), where("session", "==", activeSession));
-    }
-    const querySnapshot = await getDocs(q);
-    let classes = querySnapshot.docs.map(doc => ({ id: doc.id, ...(doc.data() as object) } as unknown as ClassData));
-      
-    classes.forEach(c => {
-      if (c.className) {
-        c.className = c.className.trim();
-      }
-    });
-
-    // Smart sort by className then by section
-    classes.sort((a, b) => {
-      const diff = getSequenceIndex(a.className) - getSequenceIndex(b.className);
-      if (diff !== 0) return diff;
-      const secA = (a.sections && a.sections.length > 0) ? a.sections[0] : '';
-      const secB = (b.sections && b.sections.length > 0) ? b.sections[0] : '';
-      return secA.localeCompare(secB);
-    });
-    
-    cachedClasses = classes;
-    lastClassFetch = Date.now();
-    
-    return classes;
+    const activeSession = sessionOverride || localStorage.getItem('activeSession');
+    return await cachedFetch<ClassData[]>(
+      getClassesCacheKey(activeSession),
+      'classes',
+      async () => {
+        let q = query(collection(db, CLASSES_COLLECTION));
+        if (activeSession) {
+          q = query(collection(db, CLASSES_COLLECTION), where("session", "==", activeSession));
+        }
+        const querySnapshot = await getDocs(q);
+        const classes = querySnapshot.docs.map(
+          d => ({ id: d.id, ...(d.data() as object) } as unknown as ClassData)
+        );
+        return sortClassesList(classes);
+      },
+      { forceRefresh, deleteDomain: 'classesDelete' }
+    );
   } catch (error) {
     console.error("Error fetching classes: ", error);
     throw error;
@@ -98,8 +104,17 @@ export const getClasses = async (): Promise<ClassData[]> => {
 
 export const deleteClass = async (docId: string) => {
   try {
-    cachedClasses = null; // Invalidate cache
     await deleteDoc(doc(db, CLASSES_COLLECTION, docId));
+    const versions = await getSyncVersions();
+    const newDelVer = await bumpSyncVersion('classesDelete');
+    const activeSession = localStorage.getItem('activeSession');
+    await patchCachedArray<ClassData>(
+      getClassesCacheKey(activeSession),
+      'classes',
+      versions.classes ?? 0,
+      (list) => list.filter(c => c.id !== docId),
+      newDelVer
+    );
   } catch (error) {
     console.error("Error deleting class: ", error);
     throw error;
@@ -108,9 +123,13 @@ export const deleteClass = async (docId: string) => {
 
 export const updateClass = async (id: string, data: Partial<ClassData>) => {
   try {
-    cachedClasses = null; // Invalidate cache
     const docRef = doc(db, CLASSES_COLLECTION, id);
     await updateDoc(docRef, data);
+    const newVer = await bumpSyncVersion('classes');
+    const activeSession = localStorage.getItem('activeSession');
+    await patchCachedArray<ClassData>(getClassesCacheKey(activeSession), 'classes', newVer, (list) =>
+      sortClassesList(list.map(c => (c.id === id ? { ...c, ...data } : c)))
+    );
   } catch (error) {
     console.error("Error updating class: ", error);
     throw error;
@@ -119,6 +138,18 @@ export const updateClass = async (id: string, data: Partial<ClassData>) => {
 
 export const getClassById = async (id: string): Promise<ClassData | null> => {
   try {
+    const activeSession = localStorage.getItem('activeSession');
+    const versions = await getSyncVersions();
+    const cached = await getCacheEntry<ClassData[]>(getClassesCacheKey(activeSession));
+    if (
+      cached &&
+      cached.version === (versions.classes ?? 0) &&
+      (cached.deleteVersion ?? 0) === (versions.classesDelete ?? 0)
+    ) {
+      const hit = cached.value.find(c => c.id === id);
+      if (hit) return hit;
+    }
+
     const docRef = doc(db, CLASSES_COLLECTION, id);
     const docSnap = await getDoc(docRef);
     if (docSnap.exists()) {

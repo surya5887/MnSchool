@@ -5,13 +5,12 @@ import { motion } from 'framer-motion';
 import { Users, GraduationCap, IndianRupee, TrendingUp, Clock, AlertTriangle, FileText, CheckCircle2, BarChart2, Activity, Calendar, PieChart as PieChartIcon, School, UserCheck, Shield } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, ResponsiveContainer, PieChart, Pie, Cell, Legend } from 'recharts';
 import { getStudents, type StudentData } from '../services/studentService';
-import { getTransactions, type TransactionData } from '../services/financeService';
+import { getTransactions, batchAddTransactions, type TransactionData } from '../services/financeService';
 import { getStaff, type StaffData } from '../services/staffService';
 import { getClasses, type ClassData } from '../services/classService';
-import { getAttendance } from '../services/attendanceService';
+import { getAttendanceForDate } from '../services/attendanceService';
 import { getSchoolSettings, saveSchoolSettings, type SchoolSettingsData } from '../services/settingsService';
 import { getVehicles, type VehicleData } from '../services/transportService';
-import { addTransaction } from '../services/financeService';
 import {
   getAllTimetables,
   getAllTimetableStructures,
@@ -98,48 +97,60 @@ const Dashboard: React.FC = () => {
   useEffect(() => {
     const fetchData = async () => {
       try {
-        const [studentsData, staffData, txnsData, classesData, settingsData, vehiclesData] = await Promise.all([
-          getStudents(),
-          getStaff(),
-          getTransactions(),
-          getClasses(),
-          getSchoolSettings(),
-          getVehicles()
-        ]);
-        
-        setStudents(studentsData);
-        setStaff(staffData);
-        setTransactions(txnsData);
-        setClasses(classesData);
-        setSettings(settingsData);
-        setVehicles(vehiclesData);
+        const today = new Date().toISOString().split('T')[0];
 
         if (isTeacher) {
-          const [ttData, structData] = await Promise.all([
+          const [studentsData, classesData, settingsData, ttData, structData, dailyAtt] = await Promise.all([
+            getStudents(),
+            getClasses(),
+            getSchoolSettings(),
             getAllTimetables(),
-            getAllTimetableStructures()
+            getAllTimetableStructures(),
+            getAttendanceForDate(today),
           ]);
+          setStudents(studentsData);
+          setClasses(classesData);
+          setSettings(settingsData);
           setAllTimetables(ttData);
           setAllStructures(structData);
+
+          const attendanceMap: Record<string, string> = {};
+          dailyAtt.forEach(record => {
+            if (record.records) {
+              Object.entries(record.records).forEach(([studentId, status]) => {
+                attendanceMap[studentId] = status as string;
+              });
+            }
+          });
+          setTodayAttendance(attendanceMap);
+        } else {
+          const [studentsData, staffData, txnsData, classesData, settingsData, vehiclesData, dailyAtt] = await Promise.all([
+            getStudents(),
+            getStaff(),
+            getTransactions(),
+            getClasses(),
+            getSchoolSettings(),
+            getVehicles(),
+            getAttendanceForDate(today),
+          ]);
+
+          setStudents(studentsData);
+          setStaff(staffData);
+          setTransactions(txnsData);
+          setClasses(classesData);
+          setSettings(settingsData);
+          setVehicles(vehiclesData);
+
+          const attendanceMap: Record<string, string> = {};
+          dailyAtt.forEach(record => {
+            if (record.records) {
+              Object.entries(record.records).forEach(([studentId, status]) => {
+                attendanceMap[studentId] = status as string;
+              });
+            }
+          });
+          setTodayAttendance(attendanceMap);
         }
-
-        const today = new Date().toISOString().split('T')[0];
-        // Fetch all attendance for today across all classes
-        const { collection, query, where, getDocs } = await import('firebase/firestore');
-        const { db } = await import('../lib/firebase');
-        const q = query(collection(db, 'attendance'), where('date', '==', today));
-        const snap = await getDocs(q);
-        const attendanceMap: Record<string, string> = {};
-        snap.forEach(doc => {
-          const data = doc.data();
-          if (data.records) {
-            Object.entries(data.records).forEach(([studentId, status]) => {
-              attendanceMap[studentId] = status as string;
-            });
-          }
-        });
-        setTodayAttendance(attendanceMap);
-
       } catch (error) {
         console.error("Error fetching dashboard data:", error);
       } finally {
@@ -154,24 +165,25 @@ const Dashboard: React.FC = () => {
     if (!window.confirm(`Are you sure you want to generate automated fees for ${currentMonthStr}?`)) return;
     setBillingLoading(true);
     try {
-      let feesGenerated = 0;
+      const todayStr = new Date().toISOString().split('T')[0];
+      const toCreate: TransactionData[] = [];
       for (const student of students) {
         if (student.status === 'Inactive') continue;
         const studentClass = classes.find(c => c.id === student.classId || c.className === student.classId);
         if (studentClass && studentClass.monthlyBaseFee) {
-          await addTransaction({
+          toCreate.push({
             type: 'Charge',
             category: 'Monthly Tuition Fee',
             amount: studentClass.monthlyBaseFee,
-            date: new Date().toISOString().split('T')[0],
+            date: todayStr,
             description: `Tuition Fee for ${currentMonthStr}`,
             studentId: student.id,
             chargeType: 'Tuition Fee'
           });
-          feesGenerated++;
         }
       }
-      alert(`Successfully generated ${feesGenerated} fee records for ${currentMonthStr}.`);
+      await batchAddTransactions(toCreate);
+      alert(`Successfully generated ${toCreate.length} fee records for ${currentMonthStr}.`);
       window.location.reload();
     } catch (err) {
       console.error(err);
@@ -293,16 +305,23 @@ const Dashboard: React.FC = () => {
     .filter(t => t.type === 'Income' && t.date.startsWith(today))
     .reduce((sum, t) => sum + t.amount, 0);
 
-  let totalPendingDues = 0;
-  students.forEach(student => {
-    const studentTxns = transactions.filter(t => t.studentId === student.id);
-    let currentBal = 0;
-    studentTxns.forEach(t => {
-      if (t.type === 'Charge') currentBal += t.amount;
-      else if (t.type === 'Income' || t.type === 'Discount') currentBal -= t.amount;
+  const totalPendingDues = useMemo(() => {
+    if (isTeacher) return 0;
+    const balMap = new Map<string, number>();
+    transactions.forEach(t => {
+      if (!t.studentId) return;
+      const prev = balMap.get(t.studentId) || 0;
+      if (t.type === 'Charge') balMap.set(t.studentId, prev + t.amount);
+      else if (t.type === 'Income' || t.type === 'Discount') balMap.set(t.studentId, prev - t.amount);
     });
-    if (currentBal > 0) totalPendingDues += currentBal;
-  });
+    let total = 0;
+    students.forEach(student => {
+      if (student.status === 'Inactive' || !student.id) return;
+      const bal = balMap.get(student.id) || 0;
+      if (bal > 0) total += bal;
+    });
+    return total;
+  }, [isTeacher, students, transactions]);
 
   const recentActivities = transactions.slice(0, 5).map(t => {
     let actionLabel = 'Transaction';

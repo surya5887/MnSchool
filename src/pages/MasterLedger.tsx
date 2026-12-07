@@ -3,7 +3,7 @@ import React, { useState, useEffect } from 'react';
 import Loader from '../components/Loader';
 import { motion } from 'framer-motion';
 import { Download, TrendingUp, TrendingDown, BookOpen, Plus, Trash2, Edit } from 'lucide-react';
-import { getTransactions, addTransaction, deleteTransaction, updateTransaction, type TransactionData } from '../services/financeService';
+import { getTransactions, addTransaction, deleteTransaction, deleteTransactionsBatch, updateTransaction, type TransactionData } from '../services/financeService';
 import { getStudents, type StudentData } from '../services/studentService';
 import { getClasses, type ClassData } from '../services/classService';
 import { getSchoolSettings } from '../services/settingsService';
@@ -72,8 +72,8 @@ const MasterLedger: React.FC = () => {
       
       const [data, stData, clData] = await Promise.all([
         getTransactions({ session }),
-        getStudents(),
-        getClasses()
+        getStudents({ session }),
+        getClasses(session)
       ]);
       data.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
       setTransactions(data);
@@ -136,9 +136,7 @@ const MasterLedger: React.FC = () => {
     }
     
     try {
-      for (const id of selectedIds) {
-        await deleteTransaction(id);
-      }
+      await deleteTransactionsBatch(selectedIds);
       setIsBulkDeleteModalOpen(false);
       setSelectedIds([]);
       setDeletePassword('');

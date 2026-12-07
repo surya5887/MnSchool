@@ -1,5 +1,6 @@
-import { collection, addDoc, getDocs, query, where, updateDoc, deleteDoc, doc } from 'firebase/firestore';
+import { collection, addDoc, getDocs, query, where, updateDoc, deleteDoc, doc, writeBatch } from 'firebase/firestore';
 import { db } from '../lib/firebase';
+import { bumpSyncVersion, cachedFetch, invalidateCachePrefix } from '../lib/erpCache';
 
 const EXAM_MARKS_COLLECTION = 'exam_marks';
 
@@ -14,7 +15,6 @@ export interface ExamMarkData {
 
 export const saveExamMark = async (data: ExamMarkData) => {
   try {
-    // Check if it already exists to update
     const q = query(
       collection(db, EXAM_MARKS_COLLECTION),
       where("studentId", "==", data.studentId),
@@ -22,60 +22,164 @@ export const saveExamMark = async (data: ExamMarkData) => {
       where("subject", "==", data.subject)
     );
     const querySnapshot = await getDocs(q as any);
-    
+
+    let savedId: string;
     if (!querySnapshot.empty) {
-      // Update existing
       const existingDoc = querySnapshot.docs[0];
       const docRef = doc(db, EXAM_MARKS_COLLECTION, existingDoc.id);
       await updateDoc(docRef, {
         theoryMarks: data.theoryMarks,
         practicalMarks: data.practicalMarks
       });
-      return existingDoc.id;
+      savedId = existingDoc.id;
     } else {
-      // Add new
       const docRef = await addDoc(collection(db, EXAM_MARKS_COLLECTION), data as any);
-      return docRef.id;
+      savedId = docRef.id;
     }
+    await invalidateCachePrefix('exam_marks:');
+    await bumpSyncVersion('examMarks');
+    return savedId;
   } catch (error) {
     console.error("Error saving exam mark: ", error);
     throw error;
   }
 };
 
-export const getExamMarks = async (examTerm: string, subject: string) => {
+export const batchSaveExamMarks = async (
+  marksList: ExamMarkData[],
+  existingMarks?: ExamMarkData[]
+): Promise<void> => {
+  if (marksList.length === 0) return;
+  const known = existingMarks || (await getExamMarksByStudentIds(Array.from(new Set(marksList.map((m) => m.studentId)))));
+  const existingByComposite = new Map<string, string>();
+  known.forEach((m) => {
+    if (m.id) existingByComposite.set(`${m.studentId}__${m.examTerm}__${m.subject}`, m.id);
+  });
+
+  const CHUNK = 400;
+  for (let i = 0; i < marksList.length; i += CHUNK) {
+    const batch = writeBatch(db);
+    for (const item of marksList.slice(i, i + CHUNK)) {
+      const existingId = existingByComposite.get(`${item.studentId}__${item.examTerm}__${item.subject}`);
+      if (existingId) {
+        batch.update(doc(db, EXAM_MARKS_COLLECTION, existingId), {
+          theoryMarks: item.theoryMarks,
+          practicalMarks: item.practicalMarks,
+        });
+      } else {
+        const ref = doc(collection(db, EXAM_MARKS_COLLECTION));
+        batch.set(ref, {
+          studentId: item.studentId,
+          examTerm: item.examTerm,
+          subject: item.subject,
+          theoryMarks: item.theoryMarks,
+          practicalMarks: item.practicalMarks,
+        });
+      }
+    }
+    await batch.commit();
+  }
+
+  await invalidateCachePrefix('exam_marks:');
+  await bumpSyncVersion('examMarks');
+};
+
+export const getExamMarksByStudent = async (studentId: string, forceRefresh = false): Promise<ExamMarkData[]> => {
   try {
-    const q = query(
-      collection(db, EXAM_MARKS_COLLECTION),
-      where("examTerm", "==", examTerm),
-      where("subject", "==", subject)
+    return await cachedFetch<ExamMarkData[]>(
+      `exam_marks:student:${studentId}`,
+      'examMarks',
+      async () => {
+        const q = query(collection(db, EXAM_MARKS_COLLECTION), where("studentId", "==", studentId));
+        const querySnapshot = await getDocs(q as any);
+        return querySnapshot.docs.map(d => ({ id: d.id, ...(d.data() as object) } as unknown as ExamMarkData));
+      },
+      { forceRefresh }
     );
-    const querySnapshot = await getDocs(q as any);
-    return querySnapshot.docs.map(doc => ({ id: doc.id, ...(doc.data() as object) } as unknown as ExamMarkData));
+  } catch (error) {
+    console.error("Error fetching student exam marks: ", error);
+    throw error;
+  }
+};
+
+export const getExamMarksByStudentIds = async (studentIds: string[], forceRefresh = false): Promise<ExamMarkData[]> => {
+  const uniqueIds = Array.from(new Set(studentIds.filter(Boolean))).sort();
+  if (uniqueIds.length === 0) return [];
+  if (uniqueIds.length === 1) return getExamMarksByStudent(uniqueIds[0], forceRefresh);
+
+  const cacheKey = `exam_marks:group:${uniqueIds.join(',')}`;
+  return await cachedFetch<ExamMarkData[]>(
+    cacheKey,
+    'examMarks',
+    async () => {
+      const all: ExamMarkData[] = [];
+      const CHUNK = 30; // Firestore 'in' query max 30 values (single-field, no composite index needed)
+      for (let i = 0; i < uniqueIds.length; i += CHUNK) {
+        const slice = uniqueIds.slice(i, i + CHUNK);
+        const q = query(collection(db, EXAM_MARKS_COLLECTION), where("studentId", "in", slice));
+        const snap = await getDocs(q as any);
+        snap.docs.forEach(d => all.push({ id: d.id, ...(d.data() as object) } as unknown as ExamMarkData));
+      }
+      return all;
+    },
+    { forceRefresh }
+  );
+};
+
+export const getExamMarks = async (examTerm: string, subject: string, forceRefresh = false) => {
+  try {
+    return await cachedFetch<ExamMarkData[]>(
+      `exam_marks:term_subj:${examTerm}:${subject}`,
+      'examMarks',
+      async () => {
+        const q = query(
+          collection(db, EXAM_MARKS_COLLECTION),
+          where("examTerm", "==", examTerm),
+          where("subject", "==", subject)
+        );
+        const querySnapshot = await getDocs(q as any);
+        return querySnapshot.docs.map(doc => ({ id: doc.id, ...(doc.data() as object) } as unknown as ExamMarkData));
+      },
+      { forceRefresh }
+    );
   } catch (error) {
     console.error("Error fetching exam marks: ", error);
     throw error;
   }
 };
 
-export const getAllExamMarksForTerm = async (examTerm: string) => {
+export const getAllExamMarksForTerm = async (examTerm: string, forceRefresh = false) => {
   try {
-    const q = query(
-      collection(db, EXAM_MARKS_COLLECTION),
-      where("examTerm", "==", examTerm)
+    return await cachedFetch<ExamMarkData[]>(
+      `exam_marks:term:${examTerm}`,
+      'examMarks',
+      async () => {
+        const q = query(
+          collection(db, EXAM_MARKS_COLLECTION),
+          where("examTerm", "==", examTerm)
+        );
+        const querySnapshot = await getDocs(q as any);
+        return querySnapshot.docs.map(doc => ({ id: doc.id, ...(doc.data() as object) } as unknown as ExamMarkData));
+      },
+      { forceRefresh }
     );
-    const querySnapshot = await getDocs(q as any);
-    return querySnapshot.docs.map(doc => ({ id: doc.id, ...(doc.data() as object) } as unknown as ExamMarkData));
   } catch (error) {
     console.error("Error fetching all exam marks for term: ", error);
     throw error;
   }
 };
 
-export const getAllExamMarks = async () => {
+export const getAllExamMarks = async (forceRefresh = false) => {
   try {
-    const querySnapshot = await getDocs(collection(db, EXAM_MARKS_COLLECTION));
-    return querySnapshot.docs.map(doc => ({ id: doc.id, ...(doc.data() as object) } as unknown as ExamMarkData));
+    return await cachedFetch<ExamMarkData[]>(
+      'exam_marks:all',
+      'examMarks',
+      async () => {
+        const querySnapshot = await getDocs(collection(db, EXAM_MARKS_COLLECTION));
+        return querySnapshot.docs.map(doc => ({ id: doc.id, ...(doc.data() as object) } as unknown as ExamMarkData));
+      },
+      { forceRefresh }
+    );
   } catch (error) {
     console.error("Error fetching all exam marks: ", error);
     throw error;
@@ -376,15 +480,19 @@ export const saveExamSchedule = async (data: ExamScheduleData) => {
     if (data.feeDueText !== undefined) payload.feeDueText = data.feeDueText;
     if (data.engRules !== undefined) payload.engRules = data.engRules;
     if (data.hinRules !== undefined) payload.hinRules = data.hinRules;
-    
+
+    let savedId: string;
     if (!querySnapshot.empty) {
       const docRef = doc(db, EXAM_SCHEDULE_COLLECTION, querySnapshot.docs[0].id);
       await updateDoc(docRef, payload);
-      return querySnapshot.docs[0].id;
+      savedId = querySnapshot.docs[0].id;
     } else {
       const docRef = await addDoc(collection(db, EXAM_SCHEDULE_COLLECTION), payload);
-      return docRef.id;
+      savedId = docRef.id;
     }
+    await invalidateCachePrefix('exam_schedules:');
+    await bumpSyncVersion('examSchedules');
+    return savedId;
   } catch (error) {
     console.error("Error saving exam schedule: ", error);
     throw error;
@@ -394,17 +502,26 @@ export const saveExamSchedule = async (data: ExamScheduleData) => {
 export const deleteExamSchedule = async (scheduleId: string) => {
   try {
     await deleteDoc(doc(db, EXAM_SCHEDULE_COLLECTION, scheduleId));
+    await invalidateCachePrefix('exam_schedules:');
+    await bumpSyncVersion('examSchedules');
   } catch (error) {
     console.error("Error deleting exam schedule: ", error);
     throw error;
   }
 };
 
-export const getExamSchedulesByClass = async (classId: string) => {
+export const getExamSchedulesByClass = async (classId: string, forceRefresh = false) => {
   try {
-    const q = query(collection(db, EXAM_SCHEDULE_COLLECTION), where("classId", "==", classId));
-    const querySnapshot = await getDocs(q);
-    return querySnapshot.docs.map(doc => ({ id: doc.id, ...(doc.data() as object) } as unknown as ExamScheduleData));
+    return await cachedFetch<ExamScheduleData[]>(
+      `exam_schedules:class:${classId}`,
+      'examSchedules',
+      async () => {
+        const q = query(collection(db, EXAM_SCHEDULE_COLLECTION), where("classId", "==", classId));
+        const querySnapshot = await getDocs(q);
+        return querySnapshot.docs.map(doc => ({ id: doc.id, ...(doc.data() as object) } as unknown as ExamScheduleData));
+      },
+      { forceRefresh }
+    );
   } catch (error) {
     console.error("Error fetching exam schedules: ", error);
     throw error;
@@ -436,39 +553,56 @@ export const saveQuestionPaper = async (data: QuestionPaperData) => {
       where("examTerm", "==", cleanData.examTerm)
     );
     const querySnapshot = await getDocs(q);
-    
+
+    let savedId: string;
     if (!querySnapshot.empty) {
       const docRef = doc(db, QUESTION_PAPER_COLLECTION, querySnapshot.docs[0].id);
-      // Update existing paper
       const updateData = { ...cleanData };
       delete updateData.id;
       await updateDoc(docRef, updateData as any);
-      return querySnapshot.docs[0].id;
+      savedId = querySnapshot.docs[0].id;
     } else {
       const docRef = await addDoc(collection(db, QUESTION_PAPER_COLLECTION), cleanData as any);
-      return docRef.id;
+      savedId = docRef.id;
     }
+    await invalidateCachePrefix('question_papers:');
+    await bumpSyncVersion('questionPapers');
+    return savedId;
   } catch (error) {
     console.error("Error saving question paper: ", error);
     throw error;
   }
 };
 
-export const getQuestionPapersByClass = async (classId: string) => {
+export const getQuestionPapersByClass = async (classId: string, forceRefresh = false) => {
   try {
-    const q = query(collection(db, QUESTION_PAPER_COLLECTION), where("classId", "==", classId));
-    const querySnapshot = await getDocs(q);
-    return querySnapshot.docs.map(doc => ({ id: doc.id, ...(doc.data() as object) } as unknown as QuestionPaperData));
+    return await cachedFetch<QuestionPaperData[]>(
+      `question_papers:class:${classId}`,
+      'questionPapers',
+      async () => {
+        const q = query(collection(db, QUESTION_PAPER_COLLECTION), where("classId", "==", classId));
+        const querySnapshot = await getDocs(q);
+        return querySnapshot.docs.map(doc => ({ id: doc.id, ...(doc.data() as object) } as unknown as QuestionPaperData));
+      },
+      { forceRefresh }
+    );
   } catch (error) {
     console.error("Error fetching question papers: ", error);
     throw error;
   }
 };
 
-export const getAllQuestionPapers = async (): Promise<QuestionPaperData[]> => {
+export const getAllQuestionPapers = async (forceRefresh = false): Promise<QuestionPaperData[]> => {
   try {
-    const querySnapshot = await getDocs(collection(db, QUESTION_PAPER_COLLECTION));
-    return querySnapshot.docs.map(d => ({ id: d.id, ...(d.data() as object) } as unknown as QuestionPaperData));
+    return await cachedFetch<QuestionPaperData[]>(
+      'question_papers:all',
+      'questionPapers',
+      async () => {
+        const querySnapshot = await getDocs(collection(db, QUESTION_PAPER_COLLECTION));
+        return querySnapshot.docs.map(d => ({ id: d.id, ...(d.data() as object) } as unknown as QuestionPaperData));
+      },
+      { forceRefresh }
+    );
   } catch (error) {
     console.error("Error fetching all question papers: ", error);
     return [];
@@ -478,17 +612,26 @@ export const getAllQuestionPapers = async (): Promise<QuestionPaperData[]> => {
 export const deleteQuestionPaper = async (paperId: string) => {
   try {
     await deleteDoc(doc(db, QUESTION_PAPER_COLLECTION, paperId));
+    await invalidateCachePrefix('question_papers:');
+    await bumpSyncVersion('questionPapers');
   } catch (error) {
     console.error("Error deleting question paper: ", error);
     throw error;
   }
 };
 
-export const getExamSchedulesByTerm = async (examTerm: string) => {
+export const getExamSchedulesByTerm = async (examTerm: string, forceRefresh = false) => {
   try {
-    const q = query(collection(db, EXAM_SCHEDULE_COLLECTION), where("examTerm", "==", examTerm));
-    const snapshot = await getDocs(q);
-    return snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as ExamScheduleData));
+    return await cachedFetch<ExamScheduleData[]>(
+      `exam_schedules:term:${examTerm}`,
+      'examSchedules',
+      async () => {
+        const q = query(collection(db, EXAM_SCHEDULE_COLLECTION), where("examTerm", "==", examTerm));
+        const snapshot = await getDocs(q);
+        return snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as ExamScheduleData));
+      },
+      { forceRefresh }
+    );
   } catch (error) {
     console.error("Error fetching schedules by term: ", error);
     return [];

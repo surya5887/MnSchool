@@ -3,7 +3,7 @@ import Loader from '../components/Loader';
 import Modal from '../components/Modal';
 import { motion } from 'framer-motion';
 import { CalendarCheck, Save, Search, Download, CheckCircle, XCircle, Circle } from 'lucide-react';
-import { getStudents, type StudentData } from '../services/studentService';
+import { getStudents, getStudentById, type StudentData } from '../services/studentService';
 import { getClasses, type ClassData, getSequenceIndex } from '../services/classService';
 import { exportToCSV } from '../utils/exportUtils';
 import { getAllAttendanceForClass } from '../services/attendanceService';
@@ -77,18 +77,25 @@ const Attendance: React.FC = () => {
   useEffect(() => {
     const fetchInitialData = async () => {
       try {
-        const [studentData, classData] = await Promise.all([
-          getStudents(),
-          getClasses()
-        ]);
-        setStudents(studentData);
-        setClasses(classData);
-      setLoading(false);
+        if (role === 'Student' && authUser.id) {
+          const [studentData, classData] = await Promise.all([
+            getStudentById(authUser.id),
+            getClasses(),
+          ]);
+          setStudents(studentData ? [studentData] : []);
+          setClasses(classData);
+        } else {
+          const [studentData, classData] = await Promise.all([
+            getStudents(),
+            getClasses(),
+          ]);
+          setStudents(studentData);
+          setClasses(classData);
+        }
+        setLoading(false);
       } catch (error) {
         console.error("Error fetching data", error);
-      setLoading(false);
-      } finally {
-        
+        setLoading(false);
       }
     };
     fetchInitialData();

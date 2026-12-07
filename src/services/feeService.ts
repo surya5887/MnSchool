@@ -1,5 +1,6 @@
 import { collection, addDoc, getDocs } from 'firebase/firestore';
 import { db } from '../lib/firebase';
+import { bumpSyncVersion, cachedFetch, invalidateCachePrefix } from '../lib/erpCache';
 
 const FEES_COLLECTION = 'feeGroups';
 const FEE_TYPES_COLLECTION = 'feeTypes';
@@ -20,10 +21,17 @@ export interface FeeGroup {
 }
 
 // Fee Types
-export const getFeeTypes = async () => {
+export const getFeeTypes = async (forceRefresh = false) => {
   try {
-    const querySnapshot = await getDocs(collection(db, FEE_TYPES_COLLECTION));
-    return querySnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as FeeType));
+    return await cachedFetch<FeeType[]>(
+      'fee_meta:types',
+      'settings',
+      async () => {
+        const querySnapshot = await getDocs(collection(db, FEE_TYPES_COLLECTION));
+        return querySnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as FeeType));
+      },
+      { forceRefresh }
+    );
   } catch (error) {
     console.error("Error fetching fee types:", error);
     throw error;
@@ -33,6 +41,8 @@ export const getFeeTypes = async () => {
 export const addFeeType = async (data: FeeType) => {
   try {
     const docRef = await addDoc(collection(db, FEE_TYPES_COLLECTION), data);
+    await invalidateCachePrefix('fee_meta:');
+    await bumpSyncVersion('settings');
     return docRef.id;
   } catch (error) {
     console.error("Error adding fee type:", error);
@@ -41,10 +51,17 @@ export const addFeeType = async (data: FeeType) => {
 };
 
 // Fee Groups
-export const getFeeGroups = async () => {
+export const getFeeGroups = async (forceRefresh = false) => {
   try {
-    const querySnapshot = await getDocs(collection(db, FEES_COLLECTION));
-    return querySnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as FeeGroup));
+    return await cachedFetch<FeeGroup[]>(
+      'fee_meta:groups',
+      'settings',
+      async () => {
+        const querySnapshot = await getDocs(collection(db, FEES_COLLECTION));
+        return querySnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as FeeGroup));
+      },
+      { forceRefresh }
+    );
   } catch (error) {
     console.error("Error fetching fee groups:", error);
     throw error;
@@ -54,6 +71,8 @@ export const getFeeGroups = async () => {
 export const addFeeGroup = async (data: FeeGroup) => {
   try {
     const docRef = await addDoc(collection(db, FEES_COLLECTION), data);
+    await invalidateCachePrefix('fee_meta:');
+    await bumpSyncVersion('settings');
     return docRef.id;
   } catch (error) {
     console.error("Error adding fee group:", error);
