@@ -125,6 +125,6 @@ export default async function handler(req: any, res: any) {
   };
 
   res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
-  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+  res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=300, stale-while-revalidate=3600');
   return res.status(200).send(JSON.stringify(manifest, null, 2));
 }

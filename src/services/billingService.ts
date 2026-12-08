@@ -1,4 +1,4 @@
-import { doc, runTransaction, writeBatch } from 'firebase/firestore';
+import { doc, runTransaction, writeBatch, serverTimestamp } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { getStudents, type StudentData } from './studentService';
 import { getClasses } from './classService';
@@ -155,6 +155,7 @@ export const runAutomatedBilling = async (): Promise<number> => {
             batch.update(doc(db, 'students', u.id), {
               billedMonths: u.billedMonths,
               updatedAt,
+              serverUpdatedAt: serverTimestamp(),
             });
           });
           await batch.commit();

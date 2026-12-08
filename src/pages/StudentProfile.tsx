@@ -6,7 +6,7 @@ import { motion } from 'framer-motion';
 import { IndianRupee, Plus, FileText, AlertTriangle, ArrowLeft, Camera, X, Edit, Save, Trash2, Printer, GraduationCap, User, Phone, Calendar, Activity, MapPin, Mail, Hash, Shield, Bus, Heart, Users, CheckCircle, Droplet, Clock, Send, Circle, XCircle, CreditCard } from 'lucide-react';
 import { getStudentById, updateStudent, type StudentData } from '../services/studentService';
 import { getClasses, type ClassData } from '../services/classService';
-import { uploadImageToCloudinary } from '../lib/cloudinary';
+import { uploadImageToCloudinary, uploadFileToCloudinary } from '../lib/cloudinary';
 import { generateNativePdfReceiptBase64 } from '../lib/pdfGenerator';
 import { pickStudentPhone, formatWhatsAppPhone, parseWhatsAppApiResponse } from '../lib/whatsappPhone';
 import { QRCodeSVG } from 'qrcode.react';
@@ -462,16 +462,37 @@ const StudentProfile: React.FC = () => {
         finalPhotoUrl = '';
       }
 
-      const updatedData = { ...editData, photoUrl: finalPhotoUrl };
+      // Preserve existing docs minus removed ones, and upload newly attached docs
+      const remainingDocs = (editData.documents || []).filter(
+        (d) => !docsToRemove.includes(d.url)
+      );
+      const uploadedNewDocs: { name: string; url: string }[] = [];
+      for (const item of newDocs) {
+        if (item.file) {
+          const url = await uploadFileToCloudinary(item.file);
+          uploadedNewDocs.push({ name: item.name, url });
+        }
+      }
+      const finalDocuments = [...remainingDocs, ...uploadedNewDocs];
+
+      const updatedData = {
+        ...editData,
+        photoUrl: finalPhotoUrl,
+        documents: finalDocuments,
+      };
       if (!updatedData.password || updatedData.password.startsWith('$2a$') || updatedData.password.startsWith('$2b$')) {
         delete updatedData.password;
       }
 
       await updateStudent(id, updatedData);
       setStudent(updatedData as StudentData);
+      setEditData(updatedData);
       setIsEditing(false);
       setNewPhotoFile(null);
       setNewPhotoPreview(null);
+      setNewDocs([]);
+      setDocsToRemove([]);
+      toast.success("Profile updated successfully!");
     } catch (e) {
       console.error("Error updating profile", e);
       toast.error("Failed to update profile");

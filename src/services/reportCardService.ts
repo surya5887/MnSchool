@@ -56,11 +56,12 @@ export const getReportCardMetaByStudent = async (
       async () => {
         const q = query(
           collection(db, REPORT_CARD_META_COLLECTION),
-          where("studentId", "==", studentId),
-          where("session", "==", session)
+          where("studentId", "==", studentId)
         );
         const querySnapshot = await getDocs(q);
-        return querySnapshot.docs.map(d => ({ id: d.id, ...(d.data() as object) } as unknown as ReportCardMetaData));
+        return querySnapshot.docs
+          .map(d => ({ id: d.id, ...(d.data() as object) } as unknown as ReportCardMetaData))
+          .filter(m => !m.session || m.session === session);
       },
       { forceRefresh }
     );

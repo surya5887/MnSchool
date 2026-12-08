@@ -1,10 +1,10 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { motion, useDragControls } from 'framer-motion';
-import { Image, Type, Printer, Bold, Italic, Underline, AlignLeft, AlignCenter, AlignRight, Trash2, Upload, Palette, Save, Circle, Square, Move } from 'lucide-react';
+import { Image, Type, Printer, Bold, Italic, Underline, AlignLeft, AlignCenter, AlignRight, Trash2, Upload, Palette, Circle, Square, Move } from 'lucide-react';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { compressImageToDataUrl } from '../lib/imageUtils';
+import { bumpSyncVersion, cachedFetch, setCacheEntry } from '../lib/erpCache';
 import toast from 'react-hot-toast';
 
 interface DocElement {
@@ -56,8 +56,6 @@ const DraggableElement: React.FC<{
     elements: DocElement[],
     setElements: (els: DocElement[]) => void
 }> = ({ el, printing, selectedId, setSelectedId, elements, setElements }) => {
-    const initialContent = useRef(el.content || 'Click to edit text');
-    
     // Custom drag logic
     const isDragging = useRef(false);
     const startPos = useRef({x: 0, y: 0});
@@ -97,7 +95,7 @@ const DraggableElement: React.FC<{
         <div
             id={`draggable-wrapper-${el.id}`}
             onClick={(e) => { e.stopPropagation(); if (el.type !== 'text') setSelectedId(el.id); }}
-            onFocus={(e) => {
+            onFocus={() => {
                 if (el.type === 'text') setSelectedId(el.id);
             }}
             onBlur={(e) => {
@@ -180,10 +178,17 @@ const DocumentBuilder: React.FC = () => {
   useEffect(() => {
     const loadTemplate = async () => {
       try {
-        const docRef = doc(db, 'schoolSettings', 'documentBuilderTemplate');
-        const snap = await getDoc(docRef);
-        if (snap.exists() && snap.data().bgImage) {
-          setBgImage(snap.data().bgImage);
+        const bgUrl = await cachedFetch<string | null>(
+          'settings:document_template',
+          'settings',
+          async () => {
+            const docRef = doc(db, 'schoolSettings', 'documentBuilderTemplate');
+            const snap = await getDoc(docRef);
+            return snap.exists() ? (snap.data().bgImage || null) : null;
+          }
+        );
+        if (bgUrl) {
+          setBgImage(bgUrl);
         }
       } catch(e) {
         console.error("Error loading template", e);
@@ -199,19 +204,21 @@ const DocumentBuilder: React.FC = () => {
       const canvas = document.createElement('canvas');
       let w = img.width;
       let h = img.height;
-      if (w > 1200) {
-        h = (1200 / w) * h;
-        w = 1200;
+      if (w > 1000) {
+        h = (1000 / w) * h;
+        w = 1000;
       }
       canvas.width = w;
       canvas.height = h;
       const ctx = canvas.getContext('2d');
       if (ctx) {
         ctx.drawImage(img, 0, 0, w, h);
-        const compressed = canvas.toDataURL('image/jpeg', 0.7);
+        const compressed = canvas.toDataURL('image/jpeg', 0.65);
         setBgImage(compressed);
         try {
           await setDoc(doc(db, 'schoolSettings', 'documentBuilderTemplate'), { bgImage: compressed });
+          const newVer = await bumpSyncVersion('settings');
+          await setCacheEntry('settings:document_template', compressed, newVer);
           toast.success("Template saved to server!");
         } catch(e) {
           console.error(e);
@@ -236,6 +243,8 @@ const DocumentBuilder: React.FC = () => {
     setBgImage(null);
     try {
       await setDoc(doc(db, 'schoolSettings', 'documentBuilderTemplate'), { bgImage: null });
+      const newVer = await bumpSyncVersion('settings');
+      await setCacheEntry('settings:document_template', null, newVer);
       toast.success("Template deleted!");
     } catch(e) {
         console.error(e);

@@ -1,9 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
-import { Library as LibraryIcon, Plus, Search, Book, UserCheck, Clock, Users, ArrowRightLeft, Calendar, FileText, CheckCircle, AlertTriangle, Download, X, DollarSign } from 'lucide-react';
+import { Library as LibraryIcon, Plus, Search, Book, UserCheck, Clock, Users, ArrowRightLeft, AlertTriangle, DollarSign } from 'lucide-react';
 import Modal from '../components/Modal';
 import { 
-  getBooks, addBook, updateBook, deleteBook,
+  getBooks, addBook,
   getExternalMembers, addExternalMember,
   getCirculationLogs, issueBook, returnBook,
   getReadingRoomLogs, checkInReadingRoom, checkOutReadingRoom
@@ -95,7 +95,10 @@ const Library: React.FC = () => {
       const book = books.find(b => b.id === issueData.bookId);
       if(!book) return;
       let mName = '';
-      if(issueData.memberType === 'Internal') mName = students.find(s => s.id === issueData.memberId)?.name || '';
+      if(issueData.memberType === 'Internal') {
+        const stu = students.find(s => s.id === issueData.memberId);
+        mName = stu ? `${stu.firstName || ''} ${stu.lastName || ''}`.trim() : '';
+      }
       else if(issueData.memberType === 'Staff') mName = staffList.find(s => s.id === issueData.memberId)?.name || '';
       else if(issueData.memberType === 'External') mName = members.find(s => s.id === issueData.memberId)?.name || '';
       
@@ -137,7 +140,10 @@ const Library: React.FC = () => {
     e.preventDefault();
     try {
       let mName = '';
-      if(readingData.memberType === 'Internal') mName = students.find(s => s.id === readingData.memberId)?.name || '';
+      if(readingData.memberType === 'Internal') {
+        const stu = students.find(s => s.id === readingData.memberId);
+        mName = stu ? `${stu.firstName || ''} ${stu.lastName || ''}`.trim() : '';
+      }
       else if(readingData.memberType === 'Staff') mName = staffList.find(s => s.id === readingData.memberId)?.name || '';
       else if(readingData.memberType === 'External') mName = members.find(s => s.id === readingData.memberId)?.name || '';
       
@@ -426,7 +432,7 @@ const Library: React.FC = () => {
             <label>Select Member</label>
             <select required className="glass-input" value={issueData.memberId || ''} onChange={e => setIssueData({...issueData, memberId: e.target.value})}>
               <option value="">-- Select --</option>
-              {issueData.memberType === 'Internal' && students.map(s => <option key={s.id} value={s.id}>{s.name} ({s.classId} {s.sectionId})</option>)}
+              {issueData.memberType === 'Internal' && students.map(s => <option key={s.id} value={s.id}>{`${s.firstName || ''} ${s.lastName || ''}`.trim()} ({s.classId} {s.sectionId})</option>)}
               {issueData.memberType === 'Staff' && staffList.map(s => <option key={s.id} value={s.id}>{s.name} ({s.role})</option>)}
               {issueData.memberType === 'External' && members.filter(m => m.isActive).map(s => <option key={s.id} value={s.id}>{s.name} ({s.memberId})</option>)}
             </select>
@@ -471,7 +477,7 @@ const Library: React.FC = () => {
             <label>Select Member</label>
             <select required className="glass-input" value={readingData.memberId || ''} onChange={e => setReadingData({...readingData, memberId: e.target.value})}>
               <option value="">-- Select --</option>
-              {readingData.memberType === 'Internal' && students.map(s => <option key={s.id} value={s.id}>{s.name} ({s.classId} {s.sectionId})</option>)}
+              {readingData.memberType === 'Internal' && students.map(s => <option key={s.id} value={s.id}>{`${s.firstName || ''} ${s.lastName || ''}`.trim()} ({s.classId} {s.sectionId})</option>)}
               {readingData.memberType === 'Staff' && staffList.map(s => <option key={s.id} value={s.id}>{s.name} ({s.role})</option>)}
               {readingData.memberType === 'External' && members.filter(m => m.isActive).map(s => <option key={s.id} value={s.id}>{s.name} ({s.memberId})</option>)}
             </select>

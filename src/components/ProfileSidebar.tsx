@@ -1,8 +1,11 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { X, Save, User, Phone, Camera, Edit3 } from 'lucide-react';
-import { doc, getDoc, updateDoc, setDoc } from 'firebase/firestore';
+import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { db } from '../lib/firebase';
+import { getStaffById, updateStaff } from '../services/staffService';
+import { getStudentById, updateStudent } from '../services/studentService';
+import { compressImageToDataUrl } from '../lib/imageUtils';
 import toast from 'react-hot-toast';
 
 interface ProfileSidebarProps {
@@ -14,96 +17,102 @@ interface ProfileSidebarProps {
 const ProfileSidebar: React.FC<ProfileSidebarProps> = ({ isOpen, onClose, authUser }) => {
   const [loading, setLoading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  
+
   const [profileData, setProfileData] = useState({
     name: '',
     phone: '',
     photoUrl: ''
   });
 
-  const getCollectionName = (role: string) => {
-    if (['Admin', 'Principal', 'Manager', 'Super Admin'].includes(role)) return 'admins';
-    if (role === 'Teacher') return 'staff';
-    if (role === 'Student') return 'students';
-    return 'admins';
-  };
+  const isStudentRole = authUser?.role === 'Student';
 
   useEffect(() => {
     const fetchProfile = async () => {
       if (!isOpen || !authUser?.id) return;
       try {
-        const collectionName = getCollectionName(authUser.role);
-        const docRef = doc(db, collectionName, authUser.id);
-        const docSnap = await getDoc(docRef);
-        if (docSnap.exists()) {
-          const data = docSnap.data();
-          setProfileData({
-            name: data.name || (data.firstName ? `${data.firstName} ${data.lastName}` : ''),
-            phone: data.phone || data.mobile || '',
-            photoUrl: data.photoUrl || data.photo || ''
-          });
+        if (isStudentRole) {
+          const studentData = await getStudentById(authUser.id);
+          if (studentData) {
+            setProfileData({
+              name: `${studentData.firstName || ''} ${studentData.lastName || ''}`.trim(),
+              phone: studentData.phone || '',
+              photoUrl: studentData.photoUrl || ''
+            });
+          }
+        } else {
+          // Staff & Admin roles are stored in 'staff'; fall back to legacy 'admins' only if not in 'staff'
+          const staffData = await getStaffById(authUser.id);
+          if (staffData) {
+            setProfileData({
+              name: staffData.name || '',
+              phone: staffData.phone || '',
+              photoUrl: staffData.photoUrl || ''
+            });
+          } else {
+            const legacySnap = await getDoc(doc(db, 'admins', authUser.id));
+            if (legacySnap.exists()) {
+              const data = legacySnap.data();
+              setProfileData({
+                name: data.name || '',
+                phone: data.phone || data.mobile || '',
+                photoUrl: data.photoUrl || data.photo || ''
+              });
+            }
+          }
         }
       } catch (error) {
         console.error("Error fetching profile", error);
       }
     };
     fetchProfile();
-  }, [isOpen, authUser]);
+  }, [isOpen, authUser, isStudentRole]);
 
-  const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      const img = new Image();
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        const MAX_WIDTH = 300;
-        const scaleSize = MAX_WIDTH / img.width;
-        canvas.width = MAX_WIDTH;
-        canvas.height = img.height * scaleSize;
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-          const base64 = canvas.toDataURL('image/jpeg', 0.8);
-          setProfileData({ ...profileData, photoUrl: base64 });
-        }
-      };
-      if (typeof event.target?.result === 'string') {
-        img.src = event.target.result;
-      }
-    };
-    reader.readAsDataURL(file);
+    try {
+      const compressed = await compressImageToDataUrl(file, {
+        maxWidth: 300,
+        maxHeight: 300,
+        quality: 0.72,
+        maxChars: 60_000,
+      });
+      setProfileData((prev) => ({ ...prev, photoUrl: compressed }));
+    } catch {
+      toast.error('Failed to process profile image.');
+    }
   };
 
   const handleSave = async () => {
     setLoading(true);
     try {
-      const collectionName = getCollectionName(authUser.role);
-      const docRef = doc(db, collectionName, authUser.id);
-      
-      const updatePayload: any = {
-        phone: profileData.phone,
-      };
-
-      if (profileData.photoUrl) {
-         updatePayload.photoUrl = profileData.photoUrl;
-      }
-
-      if (collectionName === 'students') {
-        const parts = profileData.name.split(' ');
-        updatePayload.firstName = parts[0] || '';
-        updatePayload.lastName = parts.slice(1).join(' ') || '';
+      if (isStudentRole) {
+        const parts = profileData.name.trim().split(' ');
+        const payload: Record<string, any> = {
+          phone: profileData.phone,
+          firstName: parts[0] || '',
+          lastName: parts.slice(1).join(' ') || '',
+        };
+        if (profileData.photoUrl) payload.photoUrl = profileData.photoUrl;
+        await updateStudent(authUser.id, payload);
       } else {
-        updatePayload.name = profileData.name;
-      }
+        const staffDoc = await getStaffById(authUser.id).catch(() => null);
+        const payload: Record<string, any> = {
+          name: profileData.name,
+          phone: profileData.phone,
+        };
+        if (profileData.photoUrl) payload.photoUrl = profileData.photoUrl;
 
-      await setDoc(docRef, updatePayload, { merge: true });
+        if (staffDoc) {
+          await updateStaff(authUser.id, payload);
+        } else {
+          await setDoc(doc(db, 'admins', authUser.id), payload, { merge: true });
+        }
+      }
 
       const updatedUser = { ...authUser, name: profileData.name };
       if (profileData.photoUrl) updatedUser.photoUrl = profileData.photoUrl;
-      
+
       localStorage.setItem('authUser', JSON.stringify(updatedUser));
       sessionStorage.setItem('authUser', JSON.stringify(updatedUser));
       window.dispatchEvent(new Event('storage'));
@@ -112,7 +121,6 @@ const ProfileSidebar: React.FC<ProfileSidebarProps> = ({ isOpen, onClose, authUs
       onClose();
     } catch (error) {
       console.error("Failed to update profile", error);
-      toast.error("An error occurred while saving.");
       toast.error("Failed to update profile");
     } finally {
       setLoading(false);

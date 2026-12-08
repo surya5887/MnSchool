@@ -1,4 +1,4 @@
-import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
 import { db } from './firebase';
 
 export type SyncDomain =
@@ -46,8 +46,11 @@ const DEFAULT_MAX_STALE_MS = 12 * 60 * 60 * 1000; // 12 hours safety net
 
 let cachedSyncVersions: SyncVersionsMap | null = null;
 let cachedSyncVersionsAt = 0;
+let lastKnownServerTimeMs = 0;
 let syncVersionsInFlight: Promise<SyncVersionsMap> | null = null;
 let idbPromise: Promise<IDBDatabase | null> | null = null;
+
+export const getServerClockMs = (): number => lastKnownServerTimeMs;
 
 const openCacheDb = (): Promise<IDBDatabase | null> => {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
@@ -149,8 +152,18 @@ export const getSyncVersions = async (forceRefresh = false): Promise<SyncVersion
   const promise = (async (): Promise<SyncVersionsMap> => {
     try {
       const snap = await getDoc(doc(db, 'schoolSettings', 'syncVersions'));
-      const data = snap.exists() ? (snap.data() as SyncVersionsMap) : {};
-      cachedSyncVersions = data || {};
+      const raw = snap.exists() ? (snap.data() as Record<string, any>) : {};
+      const serverTs = raw?.lastServerTime;
+      if (serverTs && typeof serverTs.toMillis === 'function') {
+        lastKnownServerTimeMs = serverTs.toMillis();
+      }
+      const cleanVersions: SyncVersionsMap = {};
+      for (const k of Object.keys(raw)) {
+        if (k !== 'lastServerTime' && typeof raw[k] === 'number') {
+          cleanVersions[k as SyncDomain] = raw[k];
+        }
+      }
+      cachedSyncVersions = cleanVersions;
       cachedSyncVersionsAt = Date.now();
       return cachedSyncVersions;
     } catch (err) {
@@ -169,15 +182,19 @@ export const getSyncVersions = async (forceRefresh = false): Promise<SyncVersion
 
 export const bumpSyncVersion = async (...domains: SyncDomain[]): Promise<number> => {
   const now = Date.now();
-  const patch: SyncVersionsMap = {};
+  const patch: Record<string, any> = {};
   for (const domain of domains) {
     patch[domain] = now;
   }
-  cachedSyncVersions = { ...(cachedSyncVersions || {}), ...patch };
+  cachedSyncVersions = { ...(cachedSyncVersions || {}), ...(patch as SyncVersionsMap) };
   cachedSyncVersionsAt = now;
 
   try {
+    patch.lastServerTime = serverTimestamp();
     await setDoc(doc(db, 'schoolSettings', 'syncVersions'), patch, { merge: true });
+    if (lastKnownServerTimeMs > 0) {
+      lastKnownServerTimeMs = Math.max(lastKnownServerTimeMs, now);
+    }
   } catch (err) {
     console.warn('Failed to bump Firestore syncVersions:', err);
   }
@@ -361,13 +378,14 @@ export const deltaSyncSessionList = async <
         Boolean(existing) &&
         Array.isArray(existing?.value) &&
         existing!.deleteVersion === serverDelVer &&
-        Boolean(existing!.lastSyncAt) &&
+        Boolean(existing!.lastSyncAt && existing!.lastSyncAt > 0) &&
+        getServerClockMs() > 0 &&
         Date.now() - existing!.cachedAt < maxFullStaleMs;
 
       if (canDeltaSync && existing?.lastSyncAt) {
         try {
-          const cursorMs = existing.lastSyncAt - 10_000;
-          const syncStartedAt = Date.now();
+          const cursorMs = Math.max(0, existing.lastSyncAt - 30_000);
+          const syncServerTime = getServerClockMs();
           const changedDocs = await fetchUpdatedSince(cursorMs);
 
           // Safety guard: if server version changed yet 0 changedDocs came back, fall back cleanly to full fetch
@@ -376,7 +394,11 @@ export const deltaSyncSessionList = async <
             for (const item of existing.value) {
               if (item.id) byId.set(item.id, item);
             }
+            let maxDocUpdatedAt = syncServerTime;
             for (const updated of changedDocs) {
+              if (typeof updated.updatedAt === 'number' && updated.updatedAt > maxDocUpdatedAt) {
+                maxDocUpdatedAt = updated.updatedAt;
+              }
               if (!updated.id) continue;
               const matchesSession = !activeSession || updated.session === activeSession;
               if (matchesSession) {
@@ -389,7 +411,7 @@ export const deltaSyncSessionList = async <
             const merged = Array.from(byId.values());
             await setCacheEntry(cacheKey, merged, serverVer, {
               deleteVersion: serverDelVer,
-              lastSyncAt: syncStartedAt,
+              lastSyncAt: maxDocUpdatedAt,
             });
             return merged;
           }
@@ -399,11 +421,16 @@ export const deltaSyncSessionList = async <
       }
 
       // Full session fetch
-      const syncStartedAt = Date.now();
       const fresh = await fetchFullSession();
+      let syncCursor = getServerClockMs();
+      for (const item of fresh) {
+        if (typeof item.updatedAt === 'number' && item.updatedAt > syncCursor) {
+          syncCursor = item.updatedAt;
+        }
+      }
       await setCacheEntry(cacheKey, fresh, serverVer, {
         deleteVersion: serverDelVer,
-        lastSyncAt: syncStartedAt,
+        lastSyncAt: syncCursor,
       });
       return fresh;
     } finally {

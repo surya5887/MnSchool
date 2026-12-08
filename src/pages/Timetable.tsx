@@ -90,7 +90,10 @@ const Timetable: React.FC = () => {
   useEffect(() => {
     const initData = async () => {
       try {
-        const [classData, staffData] = await Promise.all([getClasses(), getStaff()]);
+        const [classData, staffData] = await Promise.all([
+          getClasses(),
+          role === 'Student' ? Promise.resolve([] as StaffData[]) : getStaff(),
+        ]);
         setClasses(classData);
         setStaffList(staffData.filter(s => s.status === 'Active'));
         if (role === 'Teacher') {

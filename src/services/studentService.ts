@@ -10,6 +10,8 @@ import {
   query,
   where,
   writeBatch,
+  serverTimestamp,
+  Timestamp,
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import bcrypt from 'bcryptjs';
@@ -121,7 +123,10 @@ export const addStudent = async (studentData: StudentData) => {
       payload.session = activeSession;
     }
 
-    const docRef = await addDoc(collection(db, STUDENTS_COLLECTION), payload as any);
+    const docRef = await addDoc(collection(db, STUDENTS_COLLECTION), {
+      ...payload,
+      serverUpdatedAt: serverTimestamp(),
+    } as any);
     const created: StudentData = { ...payload, id: docRef.id };
     const newVer = await bumpSyncVersion('students');
     await patchCachedArray<StudentData>(
@@ -137,6 +142,14 @@ export const addStudent = async (studentData: StudentData) => {
     console.error("Error adding student: ", error);
     throw error;
   }
+};
+
+const normalizeStudentDoc = (docSnap: any): StudentData => {
+  const raw = docSnap.data() as Record<string, any>;
+  const serverMs = raw.serverUpdatedAt?.toMillis?.() ?? raw.updatedAt ?? 0;
+  const copy = { ...raw };
+  delete copy.serverUpdatedAt;
+  return { id: docSnap.id, ...copy, updatedAt: serverMs } as unknown as StudentData;
 };
 
 export const getStudents = async (
@@ -156,16 +169,15 @@ export const getStudents = async (
         const baseCol = collection(db, STUDENTS_COLLECTION);
         const q = activeSession ? query(baseCol, where("session", "==", activeSession)) : query(baseCol);
         const snap = await getDocs(q);
-        return snap.docs.map(
-          (d) => ({ id: d.id, ...(d.data() as object) } as unknown as StudentData)
-        );
+        return snap.docs.map(normalizeStudentDoc);
       },
       fetchUpdatedSince: async (sinceMs: number) => {
-        const q = query(collection(db, STUDENTS_COLLECTION), where("updatedAt", ">", sinceMs));
-        const snap = await getDocs(q);
-        return snap.docs.map(
-          (d) => ({ id: d.id, ...(d.data() as object) } as unknown as StudentData)
+        const q = query(
+          collection(db, STUDENTS_COLLECTION),
+          where("serverUpdatedAt", ">", Timestamp.fromMillis(sinceMs))
         );
+        const snap = await getDocs(q);
+        return snap.docs.map(normalizeStudentDoc);
       },
     });
 
@@ -239,7 +251,7 @@ export const updateStudent = async (id: string, updateData: Partial<StudentData>
       payload.password = bcrypt.hashSync(payload.password, 10);
     }
     const docRef = doc(db, STUDENTS_COLLECTION, id);
-    await updateDoc(docRef, payload as any);
+    await updateDoc(docRef, { ...payload, serverUpdatedAt: serverTimestamp() } as any);
     const newVer = await bumpSyncVersion('students');
     const activeSession = localStorage.getItem('activeSession');
     await patchCachedArray<StudentData>(
@@ -308,7 +320,11 @@ export const updateStudentPassword = async (id: string, password: string) => {
       ? bcrypt.hashSync(password, 10)
       : password;
   const updatedAt = Date.now();
-  await updateDoc(doc(db, STUDENTS_COLLECTION, id), { password: hashed, updatedAt });
+  await updateDoc(doc(db, STUDENTS_COLLECTION, id), {
+    password: hashed,
+    updatedAt,
+    serverUpdatedAt: serverTimestamp(),
+  });
   const newVer = await bumpSyncVersion('students');
   const activeSession = localStorage.getItem('activeSession');
   await patchCachedArray<StudentData>(
@@ -452,6 +468,7 @@ export const promoteAndRolloverSession = async (params: SessionRolloverParams): 
           leftSession: sourceSession,
           sessionHistory: nextHistory,
           updatedAt: nowMs,
+          serverUpdatedAt: serverTimestamp(),
         },
       });
       graduatedCount++;
@@ -472,6 +489,7 @@ export const promoteAndRolloverSession = async (params: SessionRolloverParams): 
         billedMonths: [],
         sessionHistory: nextHistory,
         updatedAt: nowMs,
+        serverUpdatedAt: serverTimestamp(),
       },
     });
     promotedCount++;
@@ -491,6 +509,7 @@ export const promoteAndRolloverSession = async (params: SessionRolloverParams): 
           session: targetSession,
           createdAt: nowIso,
           updatedAt: nowMs,
+          serverUpdatedAt: serverTimestamp(),
         },
       });
       duesCarriedCount++;

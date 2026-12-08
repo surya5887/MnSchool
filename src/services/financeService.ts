@@ -11,6 +11,8 @@ import {
   runTransaction,
   writeBatch,
   getDoc,
+  serverTimestamp,
+  Timestamp,
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import {
@@ -53,17 +55,26 @@ const getNextReceiptNumber = async (session: string): Promise<number> => {
   const snap = await getDoc(counterRef);
   let seedMax = 0;
   if (!snap.exists()) {
-    const q = query(
-      collection(db, TRANSACTIONS_COLLECTION),
-      where("type", "==", "Income"),
-      where("category", "==", "Fee Collection"),
-      where("session", "==", session)
-    );
-    const snapshot = await getDocs(q);
-    snapshot.forEach((d) => {
-      const rNo = d.data().receiptNo || 0;
-      if (rNo > seedMax) seedMax = rNo;
-    });
+    const cached = await getCacheEntry<TransactionData[]>(getTxnSessionKey(session));
+    if (cached && Array.isArray(cached.value)) {
+      cached.value.forEach((t) => {
+        if (t.type === 'Income' && t.category === 'Fee Collection' && (t.receiptNo || 0) > seedMax) {
+          seedMax = t.receiptNo || 0;
+        }
+      });
+    } else {
+      const q = query(
+        collection(db, TRANSACTIONS_COLLECTION),
+        where("type", "==", "Income"),
+        where("category", "==", "Fee Collection"),
+        where("session", "==", session)
+      );
+      const snapshot = await getDocs(q);
+      snapshot.forEach((d) => {
+        const rNo = d.data().receiptNo || 0;
+        if (rNo > seedMax) seedMax = rNo;
+      });
+    }
   }
 
   return await runTransaction(db, async (tx) => {
@@ -92,7 +103,10 @@ export const addTransaction = async (data: TransactionData, isAuto: boolean = fa
       payload.receiptNo = await getNextReceiptNumber(payload.session);
     }
 
-    const docRef = await addDoc(collection(db, TRANSACTIONS_COLLECTION), payload as any);
+    const docRef = await addDoc(collection(db, TRANSACTIONS_COLLECTION), {
+      ...payload,
+      serverUpdatedAt: serverTimestamp(),
+    } as any);
     const created: TransactionData = { ...payload, id: docRef.id };
     const newVer = await bumpSyncVersion('transactions');
     await patchCachedArray<TransactionData>(
@@ -135,7 +149,10 @@ export const batchAddTransactions = async (items: TransactionData[]): Promise<st
         updatedAt: nowMs,
         session: item.session || activeSession || undefined,
       };
-      batch.set(ref, payload as any);
+      batch.set(ref, {
+        ...payload,
+        serverUpdatedAt: serverTimestamp(),
+      } as any);
       createdList.push({ ...payload, id: ref.id });
     }
     await batch.commit();
@@ -159,7 +176,10 @@ export const updateTransaction = async (id: string, updateData: Partial<Transact
       editedAt: new Date().toISOString(),
       updatedAt: Date.now(),
     };
-    await updateDoc(docRef, payload as any);
+    await updateDoc(docRef, {
+      ...payload,
+      serverUpdatedAt: serverTimestamp(),
+    } as any);
     const newVer = await bumpSyncVersion('transactions');
     const activeSession = localStorage.getItem('activeSession');
     await patchCachedArray<TransactionData>(
@@ -296,6 +316,14 @@ export const getTransactions = async (
       });
     }
 
+const normalizeTxnDoc = (d: any): TransactionData => {
+  const raw = d.data() as Record<string, any>;
+  const serverMs = raw.serverUpdatedAt?.toMillis?.() ?? raw.updatedAt ?? 0;
+  const copy = { ...raw };
+  delete copy.serverUpdatedAt;
+  return { id: d.id, ...copy, updatedAt: serverMs } as unknown as TransactionData;
+};
+
     // Session-level delta-synced collection
     const sessionTxns = await deltaSyncSessionList<TransactionData>({
       cacheKey: getTxnSessionKey(targetSession),
@@ -309,19 +337,15 @@ export const getTransactions = async (
           ? query(baseCol, where("session", "==", targetSession))
           : query(baseCol);
         const snap = await getDocs(q);
-        return snap.docs.map(
-          (d) => ({ id: d.id, ...(d.data() as object) } as unknown as TransactionData)
-        );
+        return snap.docs.map(normalizeTxnDoc);
       },
       fetchUpdatedSince: async (sinceMs: number) => {
         const q = query(
           collection(db, TRANSACTIONS_COLLECTION),
-          where("updatedAt", ">", sinceMs)
+          where("serverUpdatedAt", ">", Timestamp.fromMillis(sinceMs))
         );
         const snap = await getDocs(q);
-        return snap.docs.map(
-          (d) => ({ id: d.id, ...(d.data() as object) } as unknown as TransactionData)
-        );
+        return snap.docs.map(normalizeTxnDoc);
       },
     });
 
