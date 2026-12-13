@@ -12,10 +12,12 @@ export interface ExamMarkData {
   subject: string;
   theoryMarks: number;
   practicalMarks: number;
+  session?: string;
 }
 
 export const saveExamMark = async (data: ExamMarkData) => {
   try {
+    const activeSession = data.session || (await resolveActiveSession()) || '';
     const q = query(
       collection(db, EXAM_MARKS_COLLECTION),
       where("studentId", "==", data.studentId),
@@ -23,18 +25,25 @@ export const saveExamMark = async (data: ExamMarkData) => {
       where("subject", "==", data.subject)
     );
     const querySnapshot = await getDocs(q as any);
+    const docs = querySnapshot.docs as any[];
+    const existingDoc = activeSession
+      ? docs.find((d) => d.data()?.session === activeSession) || docs.find((d) => !d.data()?.session)
+      : docs[0];
 
     let savedId: string;
-    if (!querySnapshot.empty) {
-      const existingDoc = querySnapshot.docs[0];
+    if (existingDoc) {
       const docRef = doc(db, EXAM_MARKS_COLLECTION, existingDoc.id);
       await updateDoc(docRef, {
         theoryMarks: data.theoryMarks,
-        practicalMarks: data.practicalMarks
+        practicalMarks: data.practicalMarks,
+        ...(activeSession ? { session: activeSession } : {}),
       });
       savedId = existingDoc.id;
     } else {
-      const docRef = await addDoc(collection(db, EXAM_MARKS_COLLECTION), data as any);
+      const docRef = await addDoc(collection(db, EXAM_MARKS_COLLECTION), {
+        ...data,
+        ...(activeSession ? { session: activeSession } : {}),
+      } as any);
       savedId = docRef.id;
     }
     await invalidateCachePrefix('exam_marks:');
@@ -48,24 +57,37 @@ export const saveExamMark = async (data: ExamMarkData) => {
 
 export const batchSaveExamMarks = async (
   marksList: ExamMarkData[],
-  existingMarks?: ExamMarkData[]
+  existingMarks?: ExamMarkData[],
+  sessionOverride?: string
 ): Promise<void> => {
   if (marksList.length === 0) return;
+  const activeSession = sessionOverride || marksList[0]?.session || (await resolveActiveSession()) || '';
   const known = existingMarks || (await getExamMarksByStudentIds(Array.from(new Set(marksList.map((m) => m.studentId)))));
   const existingByComposite = new Map<string, string>();
   known.forEach((m) => {
-    if (m.id) existingByComposite.set(`${m.studentId}__${m.examTerm}__${m.subject}`, m.id);
+    if (!m.id) return;
+    if (activeSession) {
+      if (m.session === activeSession) {
+        existingByComposite.set(`${m.studentId}__${m.examTerm}__${m.subject}`, m.id);
+      } else if (!m.session && !existingByComposite.has(`${m.studentId}__${m.examTerm}__${m.subject}`)) {
+        existingByComposite.set(`${m.studentId}__${m.examTerm}__${m.subject}`, m.id);
+      }
+    } else {
+      existingByComposite.set(`${m.studentId}__${m.examTerm}__${m.subject}`, m.id);
+    }
   });
 
   const CHUNK = 400;
   for (let i = 0; i < marksList.length; i += CHUNK) {
     const batch = writeBatch(db);
     for (const item of marksList.slice(i, i + CHUNK)) {
+      const targetSess = item.session || activeSession;
       const existingId = existingByComposite.get(`${item.studentId}__${item.examTerm}__${item.subject}`);
       if (existingId) {
         batch.update(doc(db, EXAM_MARKS_COLLECTION, existingId), {
           theoryMarks: item.theoryMarks,
           practicalMarks: item.practicalMarks,
+          ...(targetSess ? { session: targetSess } : {}),
         });
       } else {
         const ref = doc(collection(db, EXAM_MARKS_COLLECTION));
@@ -75,6 +97,7 @@ export const batchSaveExamMarks = async (
           subject: item.subject,
           theoryMarks: item.theoryMarks,
           practicalMarks: item.practicalMarks,
+          ...(targetSess ? { session: targetSess } : {}),
         });
       }
     }
@@ -246,7 +269,7 @@ export interface MCQBlock extends BaseBlock {
   type: 'mcq';
   question: string;
   layout: '1-col' | '2-col' | '4-col' | 'inline';
-  options: { text: string; image?: string }[];
+  options: { text: string; image?: string; imageUrl?: string }[];
   showBracket?: boolean;
 }
 
@@ -358,6 +381,7 @@ export interface KidsActivityBlock {
   layoutType: KidsLayoutType;
   items: KidsActivityItem[];
   marks?: number;
+  showMarks?: boolean;
   config: {
     columns?: number;
     showCheckboxes?: boolean;
@@ -382,7 +406,16 @@ export interface KidsActivityBlock {
 }
 
 export type PaperBlock =
- TextBlock | MCQBlock | MatchBlock | TableBlock | ImageGroupBlock | SplitColumnBlock | WordBankBlock | MarksBoxBlock | HeaderBlock;
+  | TextBlock
+  | MCQBlock
+  | MatchBlock
+  | TableBlock
+  | ImageGroupBlock
+  | SplitColumnBlock
+  | WordBankBlock
+  | MarksBoxBlock
+  | HeaderBlock
+  | KidsActivityBlock;
 
 export interface SplitColumnBlock extends BaseBlock {
   type: 'split_column';
@@ -452,6 +485,8 @@ export interface QuestionPaperData {
       tfStyle?: 'checkbox' | 'circle' | 'none' | 'checkbox_only' | 'circle_only';
       tfStatements?: string[];
       fibStatements?: string[];
+      matchPairs?: { left: string; right: string }[];
+      blankSpace?: number;
       hint?: string;
       label?: string;
       fontFamily?: string;
@@ -595,7 +630,8 @@ export const saveQuestionPaper = async (data: QuestionPaperData) => {
 
 export const getQuestionPapersByClass = async (classId: string, forceRefresh = false) => {
   try {
-    return await cachedFetch<QuestionPaperData[]>(
+    const activeSession = await resolveActiveSession();
+    const list = await cachedFetch<QuestionPaperData[]>(
       `question_papers:class:${classId}`,
       'questionPapers',
       async () => {
@@ -605,6 +641,7 @@ export const getQuestionPapersByClass = async (classId: string, forceRefresh = f
       },
       { forceRefresh }
     );
+    return activeSession ? list.filter(item => !item.session || item.session === activeSession) : list;
   } catch (error) {
     console.error("Error fetching question papers: ", error);
     throw error;

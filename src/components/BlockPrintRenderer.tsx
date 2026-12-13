@@ -8,7 +8,7 @@ interface Props {
 
 const parseInlineBoxes = (html: string) => {
     if (!html) return '';
-    return html.replace(/\{\{(.*?)\}\}/g, (match, p1) => {
+    return html.replace(/\{\{(.*?)\}\}/g, (_match, p1) => {
         if (!p1.trim()) {
             return '<span style="display: inline-block; width: 60px; border-bottom: 1px dashed #000;">&nbsp;</span>';
         }

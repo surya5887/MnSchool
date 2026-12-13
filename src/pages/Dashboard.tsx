@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useMemo } from 'react';
-import { Navigate } from 'react-router-dom';
+import { Navigate, Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { Users, IndianRupee, TrendingUp, Clock, FileText, CheckCircle2, BarChart2, Activity, PieChart as PieChartIcon, School, UserCheck, Shield } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, ResponsiveContainer, PieChart, Pie, Cell, Legend } from 'recharts';
@@ -17,6 +17,13 @@ import {
   type TimetableStructure,
 } from '../services/timetableService';
 import TeacherLectureModal from '../components/TeacherLectureModal';
+
+const toLocalDateStr = (d: Date = new Date()) => {
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+};
 
 const StatCard = ({ title, value, icon: Icon, bgGradient, delay }: {title: string, value: string, icon: any, bgGradient: string, delay: number}) => (
   <motion.div 
@@ -68,10 +75,6 @@ const Dashboard: React.FC = () => {
   const isTeacher = role.toLowerCase() === 'teacher';
   const isStudent = role.toLowerCase() === 'student';
 
-  if (isStudent && authUser.id) {
-    return <Navigate to={`/student/${authUser.id}`} replace />;
-  }
-
   const [timeRange, setTimeRange] = useState('30d');
 
   const handleToggleAutoFee = async () => {
@@ -91,9 +94,10 @@ const Dashboard: React.FC = () => {
   };
 
   useEffect(() => {
+    if (isStudent) return;
     const fetchData = async () => {
       try {
-        const today = new Date().toISOString().split('T')[0];
+        const today = toLocalDateStr();
 
         if (isTeacher) {
           const [studentsData, classesData, settingsData, ttData, structData, dailyAtt] = await Promise.all([
@@ -184,9 +188,10 @@ const Dashboard: React.FC = () => {
       if (t.type === 'Expense') totalExpense += t.amount;
 
       const dateObj = new Date(t.date);
+      if (isNaN(dateObj.getTime())) return;
       const key = (timeRange === '6m' || timeRange === '1y' || timeRange === 'all') 
         ? `${dateObj.getFullYear()}-${String(dateObj.getMonth() + 1).padStart(2, '0')}`
-        : dateObj.toISOString().split('T')[0];
+        : toLocalDateStr(dateObj);
 
       if (!dateMap.has(key)) dateMap.set(key, { name: key, Income: 0, Expense: 0 });
       const entry = dateMap.get(key);
@@ -258,10 +263,10 @@ const Dashboard: React.FC = () => {
       PIE_COLORS_REV, PIE_COLORS_GEN, PIE_COLORS_ATT, PIE_COLORS_STAFF,
       newAdmissions: filteredStudents.length
     };
-  }, [transactions, students, staff, todayAttendance, timeRange, isTeacher]);
+  }, [transactions, students, classes, staff, todayAttendance, timeRange, isTeacher]);
 
   // General Metrics
-  const today = new Date().toISOString().split('T')[0];
+  const today = toLocalDateStr();
   const todaysCollection = transactions
     .filter(t => t.type === 'Income' && t.date.startsWith(today))
     .reduce((sum, t) => sum + t.amount, 0);
@@ -310,6 +315,10 @@ const Dashboard: React.FC = () => {
         doesEntryMatchTeacher(entry, authUser.name || '', authUser.id)
     ).length;
   }, [isTeacher, allTimetables, todayDayName, authUser.name, authUser.id]);
+
+  if (isStudent && authUser.id) {
+    return <Navigate to={`/student/${authUser.id}`} replace />;
+  }
 
   return (
     <div style={{ maxWidth: '1400px', margin: '0 auto', paddingBottom: '40px', paddingTop: '16px' }}>
@@ -409,14 +418,14 @@ const Dashboard: React.FC = () => {
                 </span>
               </button>
 
-              <a href="/attendance" style={{ textDecoration: 'none', background: 'rgba(255,255,255,0.6)', padding: '16px 20px', borderRadius: '16px', display: 'flex', alignItems: 'center', gap: '16px', border: '1px solid var(--glass-border)', color: 'var(--text-main)', fontWeight: 600 }}>
+              <Link to="/attendance" style={{ textDecoration: 'none', background: 'rgba(255,255,255,0.6)', padding: '16px 20px', borderRadius: '16px', display: 'flex', alignItems: 'center', gap: '16px', border: '1px solid var(--glass-border)', color: 'var(--text-main)', fontWeight: 600 }}>
                 <div style={{ background: '#dcfce7', color: '#166534', padding: '12px', borderRadius: '12px' }}><CheckCircle2 size={24} /></div>
                 <span style={{ fontSize: '1.1rem' }}>Mark Daily Attendance</span>
-              </a>
-              <a href="/students" style={{ textDecoration: 'none', background: 'rgba(255,255,255,0.6)', padding: '16px 20px', borderRadius: '16px', display: 'flex', alignItems: 'center', gap: '16px', border: '1px solid var(--glass-border)', color: 'var(--text-main)', fontWeight: 600 }}>
+              </Link>
+              <Link to="/students" style={{ textDecoration: 'none', background: 'rgba(255,255,255,0.6)', padding: '16px 20px', borderRadius: '16px', display: 'flex', alignItems: 'center', gap: '16px', border: '1px solid var(--glass-border)', color: 'var(--text-main)', fontWeight: 600 }}>
                 <div style={{ background: '#e0e7ff', color: '#4f46e5', padding: '12px', borderRadius: '12px' }}><Users size={24} /></div>
                 <span style={{ fontSize: '1.1rem' }}>View Students Directory</span>
-              </a>
+              </Link>
             </div>
             
           </div>
@@ -450,7 +459,7 @@ const Dashboard: React.FC = () => {
                     <ResponsiveContainer width="100%" height="100%">
                       <PieChart>
                         <Pie data={analyticsData.attendanceData} cx="50%" cy="50%" innerRadius={60} outerRadius={90} paddingAngle={5} dataKey="value">
-                          {analyticsData.attendanceData.map((e, i) => <Cell key={i} fill={analyticsData.PIE_COLORS_ATT[i % analyticsData.PIE_COLORS_ATT.length]} />)}
+                          {analyticsData.attendanceData.map((_e, i) => <Cell key={i} fill={analyticsData.PIE_COLORS_ATT[i % analyticsData.PIE_COLORS_ATT.length]} />)}
                         </Pie>
                         <RechartsTooltip formatter={(val) => [val, 'Students']} contentStyle={{ borderRadius: '12px', border: 'none', boxShadow: '0 10px 15px -3px rgba(0,0,0,0.1)' }}/>
                         <Legend verticalAlign="bottom" height={36}/>
@@ -478,7 +487,7 @@ const Dashboard: React.FC = () => {
                     <ResponsiveContainer width="100%" height="100%">
                       <PieChart>
                         <Pie data={analyticsData.genderData} cx="50%" cy="50%" outerRadius={70} dataKey="value" label={({name, percent}) => `${name} ${(percent * 100).toFixed(0)}%`}>
-                          {analyticsData.genderData.map((e, i) => <Cell key={i} fill={analyticsData.PIE_COLORS_GEN[i % analyticsData.PIE_COLORS_GEN.length]} />)}
+                          {analyticsData.genderData.map((_e, i) => <Cell key={i} fill={analyticsData.PIE_COLORS_GEN[i % analyticsData.PIE_COLORS_GEN.length]} />)}
                         </Pie>
                         <RechartsTooltip formatter={(val) => [val, 'Students']} contentStyle={{ borderRadius: '12px', border: 'none', boxShadow: '0 10px 15px -3px rgba(0,0,0,0.1)' }}/>
                       </PieChart>
@@ -538,7 +547,7 @@ const Dashboard: React.FC = () => {
                     <ResponsiveContainer width="100%" height="100%">
                       <PieChart>
                         <Pie data={analyticsData.revenueData} cx="50%" cy="50%" innerRadius={70} outerRadius={100} paddingAngle={5} dataKey="value">
-                          {analyticsData.revenueData.map((e, i) => <Cell key={i} fill={analyticsData.PIE_COLORS_REV[i % analyticsData.PIE_COLORS_REV.length]} />)}
+                          {analyticsData.revenueData.map((_e, i) => <Cell key={i} fill={analyticsData.PIE_COLORS_REV[i % analyticsData.PIE_COLORS_REV.length]} />)}
                         </Pie>
                         <RechartsTooltip formatter={(val) => `₹${val}`} contentStyle={{ borderRadius: '12px', border: 'none', boxShadow: '0 10px 15px -3px rgba(0,0,0,0.1)' }}/>
                         <Legend verticalAlign="bottom" height={36}/>
@@ -560,7 +569,7 @@ const Dashboard: React.FC = () => {
                       <ResponsiveContainer width="100%" height="100%">
                         <PieChart>
                           <Pie data={analyticsData.staffRoleData} cx="50%" cy="50%" outerRadius={70} dataKey="value" label={({name, percent}) => `${name} ${(percent * 100).toFixed(0)}%`}>
-                            {analyticsData.staffRoleData.map((e, i) => <Cell key={i} fill={analyticsData.PIE_COLORS_STAFF[i % analyticsData.PIE_COLORS_STAFF.length]} />)}
+                            {analyticsData.staffRoleData.map((_e, i) => <Cell key={i} fill={analyticsData.PIE_COLORS_STAFF[i % analyticsData.PIE_COLORS_STAFF.length]} />)}
                           </Pie>
                           <RechartsTooltip formatter={(val) => [val, 'Staff']} contentStyle={{ borderRadius: '12px', border: 'none', boxShadow: '0 10px 15px -3px rgba(0,0,0,0.1)' }}/>
                           <Legend verticalAlign="bottom" height={36}/>

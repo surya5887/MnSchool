@@ -155,13 +155,15 @@ const Library: React.FC = () => {
       else if(readingData.memberType === 'Staff') mName = staffList.find(s => s.id === readingData.memberId)?.name || '';
       else if(readingData.memberType === 'External') mName = members.find(s => s.id === readingData.memberId)?.name || '';
       
+      const now = new Date();
+      const localToday = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
       await checkInReadingRoom({
-        date: new Date().toISOString().split('T')[0],
+        date: localToday,
         memberType: readingData.memberType as any,
         memberId: readingData.memberId!,
         memberName: mName,
         seatNumber: readingData.seatNumber || 'Any',
-        inTime: new Date().toISOString()
+        inTime: now.toISOString()
       });
       setIsReadingModalOpen(false);
       fetchData();
@@ -181,7 +183,9 @@ const Library: React.FC = () => {
     return 0;
   };
 
-  const activeReaders = readingLogs.filter(r => !r.outTime && r.date === new Date().toISOString().split('T')[0]);
+  const nowDate = new Date();
+  const localTodayStr = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, '0')}-${String(nowDate.getDate()).padStart(2, '0')}`;
+  const activeReaders = readingLogs.filter(r => !r.outTime && r.date === localTodayStr);
   const activeIssues = circulations.filter(c => c.status === 'Issued');
   
   if (loading) return <div style={{ padding: '40px', textAlign: 'center' }}>Loading Library...</div>;

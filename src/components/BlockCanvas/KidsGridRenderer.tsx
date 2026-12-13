@@ -18,7 +18,7 @@ const KidsGridRenderer: React.FC<{ block: KidsActivityBlock }> = ({ block }) => 
         alignItems: 'center',
         justifyItems: 'center'
       }}>
-        {block.items.map((item, idx) => (
+        {block.items.map((item) => (
           <div key={item.id} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '12px' }}>
             {item.imageUrl && (
               <img src={item.imageUrl} alt="" style={{ maxWidth: '120px', maxHeight: '120px', objectFit: 'contain' }} />

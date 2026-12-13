@@ -114,7 +114,9 @@ export const getClientInfo = async (): Promise<string> => {
       try { sessionStorage.setItem('mn_client_info_cache', cachedIpInfo); } catch {}
       return cachedIpInfo;
     } catch {
-      return `${fullDevice} | Unknown Location`;
+      cachedIpInfo = `${fullDevice} | Unknown Location`;
+      try { sessionStorage.setItem('mn_client_info_cache', cachedIpInfo); } catch {}
+      return cachedIpInfo;
     }
   }
 };

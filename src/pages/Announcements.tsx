@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import Loader from '../components/Loader';
 import { motion } from 'framer-motion';
 import { getSchoolSettings, saveSchoolSettings } from '../services/settingsService';
 import type { SchoolSettingsData } from '../services/settingsService';
@@ -80,9 +79,15 @@ useEffect(() => {
   const saveTemplate = async () => {
     if (!settings) return;
     setIsSavingTemplate(true);
-    await saveSchoolSettings({ ...settings, feeReminderTemplate: feeTemplate, feeReceiptTemplate: receiptTemplate });
-    setIsSavingTemplate(false);
-    toast.success('Fee Reminder Template Saved!');
+    try {
+      await saveSchoolSettings({ ...settings, feeReminderTemplate: feeTemplate, feeReceiptTemplate: receiptTemplate });
+      toast.success('Fee Reminder Template Saved!');
+    } catch (err) {
+      console.error('Failed to save template:', err);
+      toast.error('Failed to save template. Please retry.');
+    } finally {
+      setIsSavingTemplate(false);
+    }
   };
 
   const selectableGroups = groups.filter(g => !g.readOnly && g.name?.toLowerCase().includes(search.toLowerCase()) && !g.isParentCommunity);

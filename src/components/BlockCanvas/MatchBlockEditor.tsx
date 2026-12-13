@@ -6,7 +6,7 @@ interface Props {
   onChange: (block: MatchBlock) => void;
 }
 
-const MatchBlockEditor: React.FC<Props> = ({ block, onChange }) => {
+const MatchBlockEditor: React.FC<Props> = () => {
   return (
     <div style={{ color: 'var(--text-muted)' }}>
       <p>Match The Following Builder is under construction.</p>

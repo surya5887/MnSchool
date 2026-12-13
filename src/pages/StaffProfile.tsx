@@ -93,6 +93,7 @@ const StaffProfile: React.FC = () => {
   useEffect(() => {
     fetchStaffData();
     fetchLedger();
+    getClasses().then(setClasses).catch(() => {});
   }, [id]);
 
   const handleSaveProfile = async () => {

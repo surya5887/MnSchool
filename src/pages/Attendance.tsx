@@ -9,13 +9,16 @@ import { exportToCSV } from '../utils/exportUtils';
 import { getAllAttendanceForClass, getAttendance, saveAttendance, type AttendanceStatus, type AttendanceRecord } from '../services/attendanceService';
 import { resolveActiveSession } from '../services/settingsService';
 
+const getLocalDateString = (d: Date = new Date()) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
 const Attendance: React.FC = () => {
   const authUser = JSON.parse(sessionStorage.getItem('authUser') || localStorage.getItem('authUser') || '{}');
   const role = authUser.role || '';
   
   const [selectedClass, setSelectedClass] = useState('');
   const [selectedSection, setSelectedSection] = useState('');
-  const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
+  const [date, setDate] = useState(() => getLocalDateString());
   const [searchQuery, setSearchQuery] = useState('');
   
   const [students, setStudents] = useState<StudentData[]>([]);
@@ -27,7 +30,7 @@ const Attendance: React.FC = () => {
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
   const [exportClass, setExportClass] = useState('');
   const [exportSection, setExportSection] = useState('');
-  const [exportMonth, setExportMonth] = useState(new Date().toISOString().substring(0, 7));
+  const [exportMonth, setExportMonth] = useState(() => getLocalDateString().substring(0, 7));
   const [loading, setLoading] = useState(true);
   const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingSaveRef = useRef<{
@@ -266,7 +269,7 @@ const Attendance: React.FC = () => {
       const rollB = Number(b.rollNumber) || 0;
       return rollA - rollB;
     });
-  }, [students, selectedClass, selectedSection, searchQuery]);
+  }, [students, classes, selectedClass, selectedSection, searchQuery]);
 
   const presentCount = activeStudents.filter(s => s.id && attendance[s.id] === 'Present').length;
   const absentCount = activeStudents.filter(s => s.id && attendance[s.id] === 'Absent').length;

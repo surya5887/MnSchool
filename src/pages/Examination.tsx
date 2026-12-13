@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { FileText, ArrowLeft, Save, CheckCircle, Award, FileOutput, Printer, Edit3, ShieldAlert, User, ChevronRight, Calendar, FileSignature, Plus, Trash2, Bold, Italic, Underline, Search, Image as ImageIcon, Square, Lightbulb, Settings, AlignLeft, AlignCenter, AlignRight, Circle, Triangle, Hexagon, Octagon, Star, Diamond, Minus, RotateCw, FlipHorizontal, FlipVertical, Shapes, Grid, LayoutTemplate } from 'lucide-react';
+import { FileText, ArrowLeft, Save, CheckCircle, Award, FileOutput, Printer, ShieldAlert, User, Calendar, FileSignature, Plus, Trash2, Search } from 'lucide-react';
 import { getStudents, type StudentData } from '../services/studentService';
 import { getClasses, type ClassData } from '../services/classService';
 import { getExamMarksByStudent, batchSaveExamMarks, saveExamSchedule, getExamSchedulesByClass, saveQuestionPaper, getAllQuestionPapers, deleteQuestionPaper, type ExamMarkData, type ExamScheduleData, type QuestionPaperData } from '../services/examService';
+import { resolveActiveSession } from '../services/settingsService';
 import ReportCardPrintView from '../components/ReportCardPrintView';
 import DocumentBuilder from '../components/DocumentBuilder';
 import TransferCertificatePrintView from '../components/TransferCertificatePrintView';
@@ -13,39 +14,7 @@ import DateSheetPrintView from '../components/DateSheetPrintView';
 import MasterScheduleConfig from '../components/MasterScheduleConfig';
 import QuestionPaperPrintView from '../components/QuestionPaperPrintView';
 import Loader from '../components/Loader';
-import RichTextEditor from '../components/RichTextEditor';
-import BlockCanvas from '../components/BlockCanvas/BlockCanvas';
-import KidsBlockCanvas from '../components/BlockCanvas/KidsBlockCanvas';
 import LivePaperBuilder from '../components/LivePaperBuilder';
-
-const renderShape = (shape: any) => {
-  let Icon = Circle;
-  switch (shape.type) {
-    case 'circle': Icon = Circle; break;
-    case 'square': Icon = Square; break;
-    case 'triangle': Icon = Triangle; break;
-    case 'hexagon': Icon = Hexagon; break;
-    case 'octagon': Icon = Octagon; break;
-    case 'star': Icon = Star; break;
-    case 'diamond': Icon = Diamond; break;
-    case 'line': Icon = Minus; break;
-    default: Icon = Circle; break;
-  }
-  
-  return (
-    <Icon 
-      style={{ 
-        width: '100%', 
-        height: '100%', 
-        color: shape.color, 
-        fill: shape.type !== 'line' ? shape.color : 'none', 
-        transform: `rotate(${shape.rotation}deg) scaleX(${shape.flipX ? -1 : 1}) scaleY(${shape.flipY ? -1 : 1})`,
-        display: 'block'
-      }} 
-      strokeWidth={1}
-    />
-  );
-};
 
 const Examination: React.FC = () => {
   const authUser = JSON.parse(sessionStorage.getItem('authUser') || localStorage.getItem('authUser') || '{}');
@@ -57,36 +26,6 @@ const Examination: React.FC = () => {
   // Tabs
   const [activeTab, setActiveTab] = useState<'reports' | 'certificates' | 'schedules' | 'papers' | 'doc_builder'>('reports');
 
-  const addBlockToQuestion = (sIdx: number, qIdx: number, type: string) => {
-    const newSecs = [...paperData!.sections];
-    if (!newSecs[sIdx].questions[qIdx].blocks) {
-      newSecs[sIdx].questions[qIdx].blocks = [];
-    }
-    
-    const newBlock: any = {
-      id: Math.random().toString(36).substring(7),
-      type,
-    };
-
-    if (type === 'table') {
-      newBlock.rows = 3;
-      newBlock.cols = 3;
-      newBlock.cells = [];
-      for (let r = 0; r < 3; r++) {
-        for (let c = 0; c < 3; c++) {
-          newBlock.cells.push({ rowIndex: r, colIndex: c, content: '' });
-        }
-      }
-    } else if (type === 'split_column') {
-      newBlock.leftContent = '';
-      newBlock.rightContent = '';
-      newBlock.splitRatio = '50-50';
-    }
-
-    newSecs[sIdx].questions[qIdx].blocks!.push(newBlock);
-    setPaperData({...paperData!, sections: newSecs});
-  };
-
   // Main Page Filters
   const [classFilter, setClassFilter] = useState('');
   const [sectionFilter, setSectionFilter] = useState('');
@@ -97,12 +36,12 @@ const Examination: React.FC = () => {
   const [studentSearch, setStudentSearch] = useState('');
   
   // Navigation State
-  const [view, setView] = useState<'main' | 'marks_config' | 'report_config' | 'bulk_report_config' | 'tc_config' | 'cc_config' | 'bc_config' | 'schedule_config' | 'paper_config'>('main');
+  const [view, setView] = useState<'main' | 'marks_config' | 'report_config' | 'bulk_report_config' | 'tc_config' | 'cc_config' | 'bc_config' | 'schedule_config' | 'master_schedule_config' | 'paper_config'>('main');
   const [selectedStudent, setSelectedStudent] = useState<StudentData | null>(null);
 
   // Common Config State
   const [examType, setExamType] = useState('Half Yearly Exam');
-  const [maxMarks, setMaxMarks] = useState(100);
+  const [maxMarks] = useState(100);
   const [marksMap, setMarksMap] = useState<Record<string, { theory: number; practical: number }>>({});
   const [saved, setSaved] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -261,13 +200,19 @@ const Examination: React.FC = () => {
       );
     }
     setFilteredStudents(filtered);
-  }, [classFilter, sectionFilter, studentSearch, students]);
+  }, [classFilter, sectionFilter, studentSearch, students, classes]);
 
   useEffect(() => {
     if ((view === 'marks_config' || view === 'report_config') && selectedStudent?.id && examType) {
       const fetchMarks = async () => {
+        const activeSession = (await resolveActiveSession()) || selectedStudent.session || '';
+        const allowUntagged = !(selectedStudent.sessionHistory && selectedStudent.sessionHistory.length > 0);
         const allStudentMarks = await getExamMarksByStudent(selectedStudent.id!);
-        const studentMarks = allStudentMarks.filter(m => m.examTerm === examType);
+        const studentMarks = allStudentMarks.filter(
+          m =>
+            m.examTerm === examType &&
+            (!activeSession || m.session === activeSession || (!m.session && allowUntagged))
+        );
         const newMap: Record<string, { theory: number; practical: number }> = {};
         studentMarks.forEach(m => {
           newMap[m.subject] = { theory: m.theoryMarks, practical: m.practicalMarks };
@@ -329,6 +274,7 @@ const Examination: React.FC = () => {
     if (!selectedStudent) return;
     setIsSaving(true);
     try {
+      const activeSession = (await resolveActiveSession()) || selectedStudent.session || '';
       const marksToSave: ExamMarkData[] = Object.keys(marksMap).map(subject => {
         const marks = marksMap[subject];
         return {
@@ -336,10 +282,11 @@ const Examination: React.FC = () => {
           examTerm: examType,
           subject,
           theoryMarks: marks.theory || 0,
-          practicalMarks: marks.practical || 0
+          practicalMarks: marks.practical || 0,
+          ...(activeSession ? { session: activeSession } : {})
         };
       });
-      await batchSaveExamMarks(marksToSave);
+      await batchSaveExamMarks(marksToSave, undefined, activeSession || undefined);
       setSaved(true);
       setTimeout(() => setSaved(false), 3000);
       setView('main');
@@ -355,17 +302,25 @@ const Examination: React.FC = () => {
     setShowPrintView(true);
   };
 
+  const resolvedSelectedClassName =
+    classFilter ||
+    (selectedStudent
+      ? classes.find(c => c.id === selectedStudent.classId || c.className === selectedStudent.classId)?.className ||
+        selectedStudent.classId ||
+        ''
+      : '');
+
   // --- PRINT VIEWS ---
   if (showPrintView) {
     if (view === 'report_config' && selectedStudent) {
-      return <ReportCardPrintView students={[selectedStudent]} classes={classes} className={classFilter} maxMarks={maxMarks} onClose={() => setShowPrintView(false)} />;
+      return <ReportCardPrintView students={[selectedStudent]} classes={classes} className={resolvedSelectedClassName} maxMarks={maxMarks} onClose={() => setShowPrintView(false)} />;
     }
     if (view === 'bulk_report_config') {
       return <ReportCardPrintView students={filteredStudents} classes={classes} className={classFilter} maxMarks={maxMarks} onClose={() => setShowPrintView(false)} />;
     }
-    if (view === 'tc_config' && selectedStudent) return <TransferCertificatePrintView student={selectedStudent} className={classFilter} onClose={() => {setShowPrintView(false); setView('main');}} />;
-    if (view === 'cc_config' && selectedStudent) return <CharacterCertificatePrintView student={selectedStudent} className={classFilter} onClose={() => {setShowPrintView(false); setView('main');}} />;
-    if (view === 'bc_config' && selectedStudent) return <BirthCertificatePrintView student={selectedStudent} className={classFilter} onClose={() => {setShowPrintView(false); setView('main');}} />;
+    if (view === 'tc_config' && selectedStudent) return <TransferCertificatePrintView student={selectedStudent} className={resolvedSelectedClassName} onClose={() => {setShowPrintView(false); setView('main');}} />;
+    if (view === 'cc_config' && selectedStudent) return <CharacterCertificatePrintView student={selectedStudent} className={resolvedSelectedClassName} onClose={() => {setShowPrintView(false); setView('main');}} />;
+    if (view === 'bc_config' && selectedStudent) return <BirthCertificatePrintView student={selectedStudent} className={resolvedSelectedClassName} onClose={() => {setShowPrintView(false); setView('main');}} />;
     if ((view === 'schedule_config' || view === 'master_schedule_config') && scheduleData) return <DateSheetPrintView scheduleData={scheduleData} onClose={() => setShowPrintView(false)} />;
     if (view === 'paper_config' && paperData) return <QuestionPaperPrintView paperData={paperData} onClose={() => setShowPrintView(false)} />;
   }
@@ -563,12 +518,17 @@ const Examination: React.FC = () => {
 
           <div style={{ display: 'flex', gap: '16px', justifyContent: 'flex-end' }}>
              <button className="btn-primary" onClick={async () => {
-               if(scheduleData) {
-                 setIsSaving(true);
+               if (!scheduleData) return;
+               setIsSaving(true);
+               try {
                  await saveExamSchedule(scheduleData);
-                 setIsSaving(false);
                  setSaved(true);
                  setTimeout(() => setSaved(false), 3000);
+               } catch (err) {
+                 console.error('Error saving schedule:', err);
+                 alert('Failed to save schedule. Please try again.');
+               } finally {
+                 setIsSaving(false);
                }
              }} disabled={isSaving}>{isSaving ? 'Saving...' : 'Save Schedule'}</button>
              <button className="btn-secondary" onClick={() => setShowPrintView(true)}><Printer size={18} style={{ marginRight: '8px' }} /> Preview Date Sheet</button>
@@ -733,14 +693,19 @@ const Examination: React.FC = () => {
 
           <div style={{ display: 'flex', gap: '16px', justifyContent: 'flex-end', marginTop: '32px' }}>
              <button className="btn-primary" onClick={async () => {
-               if(paperData) {
-                 setIsSaving(true);
+               if (!paperData) return;
+               setIsSaving(true);
+               try {
                  const savedId = await saveQuestionPaper(paperData);
                  setPaperData(prev => prev ? { ...prev, id: savedId } : null);
                  getAllQuestionPapers().then(setSavedAllPapers).catch(() => {});
-                 setIsSaving(false);
                  setSaved(true);
                  setTimeout(() => setSaved(false), 3000);
+               } catch (err) {
+                 console.error('Error saving paper:', err);
+                 alert('Failed to save question paper. Please try again.');
+               } finally {
+                 setIsSaving(false);
                }
              }} disabled={isSaving}>{isSaving ? 'Saving...' : 'Save to Server'}</button>
              <button className="btn-secondary" onClick={() => setShowPrintView(true)}><Printer size={18} style={{ marginRight: '8px' }} /> Preview & Print Paper</button>
@@ -831,8 +796,8 @@ const Examination: React.FC = () => {
       {((!classFilter && !(activeTab === 'papers' && isCustomPaperClass) && activeTab === 'papers') || (!classFilter && activeTab !== 'schedules' && activeTab !== 'papers' && !studentSearch.trim())) ? (
         <div className="glass-panel" style={{ padding: '64px', textAlign: 'center', color: 'var(--text-muted)' }}>
           <FileText size={48} style={{ opacity: 0.2, marginBottom: '16px' }} />
-          <h3>{(activeTab === 'schedules' || activeTab === 'papers') ? 'No Class Selected' : 'No Class or Student Selected'}</h3>
-          <p>Please select a Class {(activeTab === 'schedules' || activeTab === 'papers') ? '' : 'or search for a student '}to continue.</p>
+          <h3>{activeTab === 'papers' ? 'No Class Selected' : 'No Class or Student Selected'}</h3>
+          <p>Please select a Class {activeTab === 'papers' ? '' : 'or search for a student '}to continue.</p>
         </div>
       ) : (
         <>

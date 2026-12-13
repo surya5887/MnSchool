@@ -474,12 +474,24 @@ export const promoteAndRolloverSession = async (params: SessionRolloverParams): 
     });
   }
 
-  const ops: Array<{ type: 'updateStudent' | 'addTxn'; ref: any; data: Record<string, any> }> = [];
+  const ops: Array<{ type: 'updateStudent' | 'updateMark' | 'addTxn'; ref: any; data: Record<string, any> }> = [];
   const nowIso = new Date().toISOString();
   const nowMs = Date.now();
   let promotedCount = 0;
   let graduatedCount = 0;
   let duesCarriedCount = 0;
+
+  // Tag any legacy untagged exam_marks for sourceSession students so past year marks stay isolated forever
+  const srcStudentIds = srcStudentSnap.docs.map((d) => d.id);
+  for (let i = 0; i < srcStudentIds.length; i += 30) {
+    const slice = srcStudentIds.slice(i, i + 30);
+    const marksSnap = await getDocs(query(collection(db, 'exam_marks'), where('studentId', 'in', slice)));
+    marksSnap.docs.forEach((mDoc) => {
+      if (!mDoc.data().session) {
+        ops.push({ type: 'updateMark', ref: mDoc.ref, data: { session: sourceSession } });
+      }
+    });
+  }
 
   for (const sDoc of srcStudentSnap.docs) {
     const s = { id: sDoc.id, ...(sDoc.data() as StudentData) };
@@ -573,17 +585,18 @@ export const promoteAndRolloverSession = async (params: SessionRolloverParams): 
   for (let i = 0; i < ops.length; i += CHUNK) {
     const batch = writeBatch(db);
     ops.slice(i, i + CHUNK).forEach((op) => {
-      if (op.type === 'updateStudent') batch.update(op.ref, op.data);
+      if (op.type === 'updateStudent' || op.type === 'updateMark') batch.update(op.ref, op.data);
       else batch.set(op.ref, op.data);
     });
     await batch.commit();
   }
 
-  await bumpSyncVersion('students', 'classes', 'transactions');
+  await bumpSyncVersion('students', 'classes', 'transactions', 'examMarks');
   await invalidateCachePrefix('students:');
   await invalidateCachePrefix('classes:');
   await invalidateCachePrefix('transactions:');
   await invalidateCachePrefix('txn_entity:');
+  await invalidateCachePrefix('exam_marks:');
 
   await autoLog(
     `Session rollover ${sourceSession} -> ${targetSession}: ${promotedCount} promoted, ${graduatedCount} archived`

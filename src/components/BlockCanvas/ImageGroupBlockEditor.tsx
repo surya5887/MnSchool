@@ -1,6 +1,6 @@
 import React, { useRef } from 'react';
 import type { ImageGroupBlock } from '../../services/examService';
-import { Upload, Trash2, AlignLeft, AlignCenter, AlignRight, CheckSquare } from 'lucide-react';
+import { Upload, Trash2, CheckSquare } from 'lucide-react';
 
 interface Props {
   block: ImageGroupBlock;

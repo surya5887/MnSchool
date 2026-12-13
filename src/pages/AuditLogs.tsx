@@ -30,18 +30,19 @@ const AuditLogs: React.FC = () => {
 
   const uniqueUsers = Array.from(new Set(logs.map(log => log.user))).filter(Boolean);
 
-    const filteredLogs = logs.filter(log => {
-    const matchesSearch = log.user.toLowerCase().includes(search.toLowerCase()) || log.action.toLowerCase().includes(search.toLowerCase());
+  const filteredLogs = logs.filter(log => {
+    const u = (log.user || '').toLowerCase();
+    const act = (log.action || '').toLowerCase();
+    const matchesSearch = u.includes(search.toLowerCase()) || act.includes(search.toLowerCase());
     const matchesUser = selectedUser ? log.user === selectedUser : true;
     
     let matchesType = true;
     if (selectedType) {
-      const act = log.action.toLowerCase();
       if (selectedType === 'Auth') matchesType = act.includes('log');
-      else if (selectedType === 'Student') matchesType = act.includes('student');
-      else if (selectedType === 'Finance') matchesType = act.includes('fee') || act.includes('expense') || act.includes('?');
+      else if (selectedType === 'Student') matchesType = act.includes('student') || act.includes('admitted');
+      else if (selectedType === 'Finance') matchesType = act.includes('fee') || act.includes('expense') || act.includes('₹') || act.includes('due') || act.includes('charge') || act.includes('discount') || act.includes('income');
       else if (selectedType === 'Staff') matchesType = act.includes('staff') || act.includes('teacher');
-      else if (selectedType === 'System') matchesType = act.includes('settings') || act.includes('audit');
+      else if (selectedType === 'System') matchesType = act.includes('settings') || act.includes('audit') || act.includes('rollover');
     }
 
     return matchesSearch && matchesUser && matchesType;
@@ -114,14 +115,14 @@ const AuditLogs: React.FC = () => {
                   </td>
                   <td style={{ color: 'var(--text-main)' }}>{log.action}</td>
                   <td style={{ fontFamily: 'monospace', fontSize: '0.85rem', color: 'var(--text-muted)' }}>
-                    {log.ip.includes('GPS:') ? (
+                    {(log.ip || '').includes('GPS:') ? (
                       <>
                         {log.ip.split('GPS:')[0]} <br/>
                         <a href={`https://www.google.com/maps?q=${log.ip.split('GPS:')[1].trim()}`} target="_blank" rel="noreferrer" style={{ color: '#10b981', textDecoration: 'underline', fontWeight: 'bold', display: 'inline-flex', alignItems: 'center', gap: '4px', marginTop: '4px' }}>
                            📍 View on Map
                         </a>
                       </>
-                    ) : log.ip}
+                    ) : (log.ip || 'Unknown')}
                   </td>
                   <td>
                     <span className={`badge ${log.status === 'Success' ? 'success' : 'danger'}`}>

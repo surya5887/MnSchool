@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { PaperBlock, KidsActivityBlock } from '../../services/examService';
-import { Plus, Trash, Edit, MoveUp, MoveDown, Grid, LayoutTemplate } from 'lucide-react';
+import { Plus, Trash, Edit, LayoutTemplate } from 'lucide-react';
 import KidsActivityEditor from './KidsActivityEditor';
 import { KIDS_TEMPLATES, createBlockFromTemplate } from '../../services/KidsTemplates';
 
@@ -49,7 +49,7 @@ const KidsBlockCanvas: React.FC<Props> = ({ blocks, onChange }) => {
       </div>
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-        {kidsBlocks.map((block, i) => (
+        {kidsBlocks.map((block) => (
           <div key={block.id} style={{ background: 'white', border: '1px solid #e5e7eb', borderRadius: '8px', padding: '16px', display: 'flex', gap: '16px', alignItems: 'center' }}>
             <div style={{ flex: 1 }}>
               <div style={{ fontSize: '12px', fontWeight: 'bold', color: 'var(--primary-color)', textTransform: 'uppercase', marginBottom: '4px' }}>

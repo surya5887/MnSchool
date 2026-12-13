@@ -2,10 +2,10 @@ import React, { useState, useEffect } from 'react';
 import { getSchoolSettings, resolveActiveSession, type SchoolSettingsData } from '../services/settingsService';
 import type { StudentData } from '../services/studentService';
 import { getExamMarksByStudentIds, batchSaveExamMarks, type ExamMarkData } from '../services/examService';
-import { getAllReportCardMeta, getReportCardMetaByStudent, saveReportCardMeta, type ReportCardMetaData } from '../services/reportCardService';
+import { getAllReportCardMeta, getReportCardMetaByStudent, saveReportCardMeta } from '../services/reportCardService';
 import { getAllAttendanceForClass } from '../services/attendanceService';
 import type { ClassData } from '../services/classService';
-import { ArrowLeft, Printer, Save, Loader } from 'lucide-react';
+import { ArrowLeft, Printer } from 'lucide-react';
 
 interface ReportCardProps {
   students: StudentData[];
@@ -15,16 +15,12 @@ interface ReportCardProps {
   onClose: () => void;
 }
 
-const ReportCardPrintView: React.FC<ReportCardProps> = ({ students, classes, className, maxMarks, onClose }) => {
+const ReportCardPrintView: React.FC<ReportCardProps> = ({ students, classes, className, onClose }) => {
   const [settings, setSettings] = useState<SchoolSettingsData | null>(null);
   const [marks, setMarks] = useState<ExamMarkData[]>([]);
-  const [meta, setMeta] = useState<ReportCardMetaData[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [printMode, setPrintMode] = useState<'both' | 'front' | 'back'>('both');
-
-  const maxTheory = Math.round(maxMarks * 0.8);
-  const maxPractical = Math.round(maxMarks * 0.2);
 
   const getCurrentSession = () => {
     const now = new Date();
@@ -77,23 +73,27 @@ const ReportCardPrintView: React.FC<ReportCardProps> = ({ students, classes, cla
       }
       
       setMarks(allMarks);
-      setMeta(allMeta);
 
       const newLocalMarks: typeof localMarks = {};
       const newLocalMeta: typeof localMeta = {};
 
       students.forEach(student => {
-        // Fix for synced subjects: Match by className rather than ID, just like Examination.tsx does
-        const studentClass = classes.find(c => c.className === className);
+        const studentClass =
+          classes.find(c => c.id === student.classId) ||
+          classes.find(c => className && c.className === className) ||
+          classes.find(c => c.className === student.classId);
         let subjects = studentClass?.subjects || [];
         if (subjects.length === 0) {
           subjects = ['English', 'Hindi', 'Mathematics', 'Science', 'Social Science', 'Computer'];
         }
+        const allowUntagged = !(student.sessionHistory && student.sessionHistory.length > 0);
+        const matchesSession = (m: ExamMarkData) =>
+          !activeSession || m.session === activeSession || (!m.session && allowUntagged);
         
         subjects.forEach(subj => {
           const key = `${student.id}_${subj}`;
-          const hy = allMarks.find(m => m.studentId === student.id && m.examTerm === 'Half Yearly Exam' && m.subject === subj);
-          const an = allMarks.find(m => m.studentId === student.id && m.examTerm === 'Annual Exam' && m.subject === subj);
+          const hy = allMarks.find(m => m.studentId === student.id && m.examTerm === 'Half Yearly Exam' && m.subject === subj && matchesSession(m));
+          const an = allMarks.find(m => m.studentId === student.id && m.examTerm === 'Annual Exam' && m.subject === subj && matchesSession(m));
           newLocalMarks[key] = {
             halfYearlyTerm: hy?.theoryMarks || 0,
             halfYearlyPeriodic: hy?.practicalMarks || 0,
@@ -151,11 +151,15 @@ const ReportCardPrintView: React.FC<ReportCardProps> = ({ students, classes, cla
       const metaPromises: Promise<any>[] = [];
 
       for (const student of students) {
-        const studentClass = classes.find(c => c.className === className);
+        const studentClass =
+          classes.find(c => c.id === student.classId) ||
+          classes.find(c => className && c.className === className) ||
+          classes.find(c => c.className === student.classId);
         let subjects = studentClass?.subjects || [];
         if (subjects.length === 0) {
           subjects = ['English', 'Hindi', 'Mathematics', 'Science', 'Social Science', 'Computer'];
         }
+        const targetSession = resolvedSession || session;
 
         for (const subj of subjects) {
           const key = `${student.id}_${subj}`;
@@ -166,14 +170,16 @@ const ReportCardPrintView: React.FC<ReportCardProps> = ({ students, classes, cla
               examTerm: 'Half Yearly Exam',
               subject: subj,
               theoryMarks: m.halfYearlyTerm,
-              practicalMarks: m.halfYearlyPeriodic
+              practicalMarks: m.halfYearlyPeriodic,
+              session: targetSession
             });
             marksToSave.push({
               studentId: student.id as string,
               examTerm: 'Annual Exam',
               subject: subj,
               theoryMarks: m.annualTerm,
-              practicalMarks: m.annualPeriodic
+              practicalMarks: m.annualPeriodic,
+              session: targetSession
             });
           }
         }
@@ -209,7 +215,7 @@ const ReportCardPrintView: React.FC<ReportCardProps> = ({ students, classes, cla
       }
 
       await Promise.all([
-        batchSaveExamMarks(marksToSave, marks),
+        batchSaveExamMarks(marksToSave, marks, resolvedSession || session),
         ...metaPromises,
       ]);
 
@@ -444,7 +450,11 @@ const ReportCardPrintView: React.FC<ReportCardProps> = ({ students, classes, cla
 
       <div className="report-card-container">
         {students.map((student) => {
-          const studentClass = classes.find(c => c.className === className);
+          const studentClass =
+            classes.find(c => c.id === student.classId) ||
+            classes.find(c => className && c.className === className) ||
+            classes.find(c => c.className === student.classId);
+          const displayClassName = studentClass?.className || className || student.classId || '';
           let subjects = studentClass?.subjects || [];
           if (subjects.length === 0) {
             subjects = ['English', 'Hindi', 'Mathematics', 'Science', 'Social Science', 'Computer'];
@@ -497,7 +507,7 @@ const ReportCardPrintView: React.FC<ReportCardProps> = ({ students, classes, cla
                     <tbody>
                       <tr><td className="label">Admission No.</td><td className="val">{student.admissionNo || '-'}</td></tr>
                       <tr><td className="label">Roll No.</td><td className="val">{student.rollNumber || '-'}</td></tr>
-                      <tr><td className="label">Class</td><td className="val">{className}</td></tr>
+                      <tr><td className="label">Class</td><td className="val">{displayClassName}</td></tr>
                       <tr><td className="label">Section</td><td className="val"><input className="editable-cell" defaultValue={student.sectionId || (student as any).section || ""} style={{ textTransform: "uppercase", fontSize: "16px", fontWeight: "bold", width: "100%", background: "transparent", border: "none", outline: "none", textAlign: "left", padding: 0 }} placeholder="-" /></td></tr>
                       <tr><td className="label">Student's Name</td><td className="val">{student.firstName} {student.lastName}</td></tr>
                       <tr><td className="label">Father's Name</td><td className="val">{student.parentName || '-'}</td></tr>

@@ -9,7 +9,7 @@ import HeaderBlockEditor from './HeaderBlockEditor';
 import MatchBlockEditor from './MatchBlockEditor';
 import SplitColumnBlockEditor from './SplitColumnBlockEditor';
 import KidsActivityRenderer from './KidsActivityRenderer';
-import { Trash2, GripVertical, ChevronUp, ChevronDown, Sparkles } from 'lucide-react';
+import { Trash2, GripVertical, Sparkles } from 'lucide-react';
 
 interface BlockCanvasProps {
   blocks: PaperBlock[];
@@ -80,20 +80,9 @@ const BlockCanvas: React.FC<BlockCanvasProps> = ({ blocks, onChange, hideToolbar
     onChange(blocks.filter(b => b.id !== id));
   };
 
-  const moveBlock = (index: number, direction: 'up' | 'down') => {
-    if ((direction === 'up' && index === 0) || (direction === 'down' && index === blocks.length - 1)) return;
-    
-    const newBlocks = [...blocks];
-    const targetIndex = direction === 'up' ? index - 1 : index + 1;
-    const temp = newBlocks[index];
-    newBlocks[index] = newBlocks[targetIndex];
-    newBlocks[targetIndex] = temp;
-    onChange(newBlocks);
-  };
-
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
-      {blocks.map((block, index) => (
+      {blocks.map((block) => (
         <div key={block.id} style={{ 
           background: 'var(--bg-color)', 
           border: '1px solid var(--glass-border)', 

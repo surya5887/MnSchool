@@ -96,7 +96,7 @@ const MCQBlockEditor: React.FC<Props> = ({ block, onChange }) => {
                   newOpts[i].text = e.target.value;
                   onChange({ ...block, options: newOpts });
                 }}
-                placeholder={Option }
+                placeholder="Option text..."
               />
               <button 
                 className="btn-secondary" 

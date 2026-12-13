@@ -6,7 +6,7 @@ import { getVehicles } from './transportService';
 import { batchAddTransactions, type TransactionData } from './financeService';
 import { getSchoolSettings } from './settingsService';
 import { autoLog } from './auditService';
-import { bumpSyncVersion, patchCachedArray } from '../lib/erpCache';
+import { bumpSyncVersion, getSyncVersions, patchCachedArray } from '../lib/erpCache';
 
 export const runAutomatedBilling = async (): Promise<number> => {
   try {
@@ -22,75 +22,51 @@ export const runAutomatedBilling = async (): Promise<number> => {
     const currentMonth = today.getMonth() + 1;
     const currentMonthKey = `${currentYear}-${currentMonth.toString().padStart(2, '0')}`;
 
-    const [students, classes, vehicles] = await Promise.all([
+    const [initialStudents, classes, vehicles] = await Promise.all([
       getStudents(activeSession ? { session: activeSession } : undefined),
       getClasses(activeSession || undefined),
       getVehicles(),
     ]);
 
-    const activeStudents = students.filter((s) => s.status === 'Active');
-    if (activeStudents.length === 0) return 0;
-
-    // Fast filter BEFORE acquiring any lock or writing to Firestore
-    const candidates = activeStudents.filter((s) => {
-      if (!s.id || !s.classId) return false;
-      const billedMonths = s.billedMonths || [];
-      if (billedMonths.includes(currentMonthKey)) return false;
-      if (s.admissionDate) {
-        const adminDate = new Date(s.admissionDate);
-        if (
-          adminDate.getFullYear() > currentYear ||
-          (adminDate.getFullYear() === currentYear && adminDate.getMonth() > today.getMonth())
-        ) {
-          return false;
-        }
-      }
-      return true;
+    const classMap = new Map<string, number>();
+    classes.forEach((c) => {
+      if (c.id) classMap.set(c.id, c.monthlyBaseFee || 0);
+      if (c.className) classMap.set(c.className, c.monthlyBaseFee || 0);
     });
 
-    if (candidates.length === 0) return 0;
+    const transportMap = new Map<string, number>();
+    vehicles.forEach((v) => {
+      const fee = parseInt(String(v.monthlyFee).replace(/\D/g, ''), 10) || 0;
+      transportMap.set(v.route, fee);
+    });
 
-    // Short distributed lease lock prevents 2 admins opening ERP at 9:00 AM on the 1st from double-charging
-    const safeSession = (activeSession || 'default').replace(/[^a-zA-Z0-9_-]/g, '_');
-    const lockRef = doc(db, 'schoolSettings', `billingLock_${safeSession}_${currentMonthKey}`);
-    const now = Date.now();
-    const acquired = await runTransaction(db, async (tx) => {
-      const snap = await tx.get(lockRef);
-      const data = snap.exists() ? snap.data() : null;
-      if (data?.inProgress && now - Number(data.lockedAt || 0) < 120_000) {
-        return false;
-      }
-      tx.set(lockRef, { inProgress: true, lockedAt: now }, { merge: true });
-      return true;
-    }).catch(() => false);
+    const monthNames = [
+      'January', 'February', 'March', 'April', 'May', 'June',
+      'July', 'August', 'September', 'October', 'November', 'December',
+    ];
+    const monthName = monthNames[today.getMonth()];
+    const todayIso = today.toISOString();
 
-    if (!acquired) return 0;
-
-    try {
-      const classMap = new Map<string, number>();
-      classes.forEach((c) => {
-        if (c.id) classMap.set(c.id, c.monthlyBaseFee || 0);
-        if (c.className) classMap.set(c.className, c.monthlyBaseFee || 0);
-      });
-
-      const transportMap = new Map<string, number>();
-      vehicles.forEach((v) => {
-        const fee = parseInt(String(v.monthlyFee).replace(/\D/g, ''), 10) || 0;
-        transportMap.set(v.route, fee);
-      });
-
-      const monthNames = [
-        'January', 'February', 'March', 'April', 'May', 'June',
-        'July', 'August', 'September', 'October', 'November', 'December',
-      ];
-      const monthName = monthNames[today.getMonth()];
-      const todayIso = today.toISOString();
-
+    const buildBillingPlan = (studentList: StudentData[]) => {
       const txnsToCreate: TransactionData[] = [];
       const studentUpdates: Array<{ id: string; billedMonths: string[] }> = [];
 
-      for (const student of candidates) {
-        if (!student.id) continue;
+      const activeStudents = studentList.filter((s) => s.status === 'Active' || !s.status);
+      for (const student of activeStudents) {
+        if (!student.id || !student.classId) continue;
+        const billedMonths = student.billedMonths || [];
+        if (billedMonths.includes(currentMonthKey)) continue;
+        if (student.admissionDate) {
+          const adminDate = new Date(student.admissionDate);
+          if (
+            !isNaN(adminDate.getTime()) &&
+            (adminDate.getFullYear() > currentYear ||
+              (adminDate.getFullYear() === currentYear && adminDate.getMonth() > today.getMonth()))
+          ) {
+            continue;
+          }
+        }
+
         let baseFee = classMap.get(student.classId) || 0;
         let generatedForStudent = false;
 
@@ -138,10 +114,38 @@ export const runAutomatedBilling = async (): Promise<number> => {
         if (generatedForStudent) {
           studentUpdates.push({
             id: student.id,
-            billedMonths: [...(student.billedMonths || []), currentMonthKey],
+            billedMonths: [...billedMonths, currentMonthKey],
           });
         }
       }
+      return { txnsToCreate, studentUpdates };
+    };
+
+    // Fast in-memory check BEFORE touching Firestore lock so 0 chargeable items = 0 lock reads/writes
+    const initialPlan = buildBillingPlan(initialStudents);
+    if (initialPlan.txnsToCreate.length === 0) return 0;
+
+    // Short distributed lease lock prevents 2 admins opening ERP at 9:00 AM on the 1st from double-charging
+    const safeSession = (activeSession || 'default').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const lockRef = doc(db, 'schoolSettings', `billingLock_${safeSession}_${currentMonthKey}`);
+    const now = Date.now();
+    const acquired = await runTransaction(db, async (tx) => {
+      const snap = await tx.get(lockRef);
+      const data = snap.exists() ? snap.data() : null;
+      if (data?.inProgress && now - Number(data.lockedAt || 0) < 120_000) {
+        return false;
+      }
+      tx.set(lockRef, { inProgress: true, lockedAt: now }, { merge: true });
+      return true;
+    }).catch(() => false);
+
+    if (!acquired) return 0;
+
+    try {
+      // Force fresh syncVersions (1 doc read) + delta-synced students so we never double-bill a sibling admin within 30s TTL
+      await getSyncVersions(true);
+      const freshStudents = await getStudents(activeSession ? { session: activeSession } : undefined);
+      const { txnsToCreate, studentUpdates } = buildBillingPlan(freshStudents);
 
       if (txnsToCreate.length > 0) {
         await batchAddTransactions(txnsToCreate);

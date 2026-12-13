@@ -129,8 +129,12 @@ const SystemSettings: React.FC = () => {
       address: '',
     };
     const updatedSettings = { ...baseSettings, logoUrl: croppedBase64 };
+    const prevCropUrl = cropImageSrc;
     setSettings(updatedSettings);
     setCropImageSrc(null);
+    if (prevCropUrl && prevCropUrl.startsWith('blob:')) {
+      URL.revokeObjectURL(prevCropUrl);
+    }
     setIsSaving(true);
     try {
       for (let i = 0; i <= 100; i += 15) {
@@ -364,10 +368,11 @@ const SystemSettings: React.FC = () => {
                           onChange={e => setNewSessionInput(e.target.value)} 
                         />
                         <button className="btn-secondary" style={{ borderRadius: '14px', padding: '10px 24px' }} onClick={() => {
-                          if (newSessionInput && !settings.academicSessions?.includes(newSessionInput)) {
+                          const trimmed = newSessionInput.trim();
+                          if (trimmed && !settings.academicSessions?.includes(trimmed)) {
                             setSettings({
                               ...settings,
-                              academicSessions: [...(settings.academicSessions || []), newSessionInput]
+                              academicSessions: [...(settings.academicSessions || []), trimmed]
                             });
                             setNewSessionInput('');
                           }
@@ -392,16 +397,22 @@ const SystemSettings: React.FC = () => {
                     <div style={{ gridColumn: '1 / -1', marginTop: '16px' }}>
                         <button className="btn-primary" style={{ width: '100%', padding: '16px', borderRadius: '16px', fontSize: '1.05rem', display: 'flex', justifyContent: 'center', gap: '8px', boxShadow: '0 8px 20px rgba(99, 102, 241, 0.3)', position: 'relative', overflow: 'hidden' }} disabled={isSaving} onClick={async () => {
                           setIsSaving(true);
-                          for (let i = 0; i <= 100; i += 10) {
-                            setSaveProgress(i);
-                            await new Promise(r => setTimeout(r, 40));
+                          try {
+                            for (let i = 0; i <= 100; i += 10) {
+                              setSaveProgress(i);
+                              await new Promise(r => setTimeout(r, 40));
+                            }
+                            await saveSchoolSettings(settings);
+                            applySchoolBranding(settings);
+                            window.dispatchEvent(new Event('settingsUpdated'));
+                            await handleSave('Core');
+                          } catch (err) {
+                            console.error('Failed to save settings:', err);
+                            toast.error('Failed to save settings. Please try again.');
+                          } finally {
+                            setSaveProgress(0);
+                            setIsSaving(false);
                           }
-                          await saveSchoolSettings(settings);
-                          applySchoolBranding(settings);
-                          window.dispatchEvent(new Event('settingsUpdated'));
-                          await handleSave('Core');
-                          setSaveProgress(0);
-                          setIsSaving(false);
                         }}>
                           {isSaving && saveProgress > 0 && (
                             <div style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: `${saveProgress}%`, background: 'rgba(255,255,255,0.2)', transition: 'width 0.1s' }}></div>
@@ -615,7 +626,10 @@ const SystemSettings: React.FC = () => {
       {cropImageSrc && (
         <ImageCropperModal
           imageSrc={cropImageSrc}
-          onClose={() => setCropImageSrc(null)}
+          onClose={() => {
+            if (cropImageSrc.startsWith('blob:')) URL.revokeObjectURL(cropImageSrc);
+            setCropImageSrc(null);
+          }}
           onCropComplete={onCropComplete}
         />
       )}

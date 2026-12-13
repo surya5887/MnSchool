@@ -13,7 +13,6 @@ const ClassDetails: React.FC = () => {
   const [classData, setClassData] = useState<ClassData | null>(null);
   const [allStudents, setAllStudents] = useState<StudentData[]>([]);
   const [loading, setLoading] = useState(true);
-  const [activeSection, setActiveSection] = useState<string>('');
 
   useEffect(() => {
     const fetchData = async () => {
@@ -22,12 +21,9 @@ const ClassDetails: React.FC = () => {
         const cls = await getClassById(id);
         if (cls) {
           setClassData(cls);
-          if (cls.sections && cls.sections.length > 0) {
-            setActiveSection(cls.sections[0]);
-          }
           const students = await getStudents();
           // Filter students who are active and in this class
-          const classStudents = students.filter(s => s.classId === cls.id || (s.classId && cls.className && s.classId.trim().toLowerCase() === cls.className.trim().toLowerCase()));
+          const classStudents = students.filter(s => (s.status === 'Active' || !s.status) && (s.classId === cls.id || (s.classId && cls.className && s.classId.trim().toLowerCase() === cls.className.trim().toLowerCase())));
           setAllStudents(classStudents);
         }
       } catch (error) {

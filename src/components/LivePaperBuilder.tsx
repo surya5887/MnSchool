@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { Plus, Settings, X, Trash2, Image as ImageIcon, LayoutTemplate, Grid, Shapes, Square, Lightbulb, Search, Sparkles } from 'lucide-react';
+import { Plus, Settings, X, Trash2, Image as ImageIcon, LayoutTemplate, Grid, Shapes, Search, Sparkles } from 'lucide-react';
 import type { QuestionPaperData } from '../services/examService';
 import QuestionPaperPrintView from './QuestionPaperPrintView';
 import RichTextEditor from './RichTextEditor';
@@ -88,7 +88,8 @@ const LivePaperBuilder: React.FC<Props> = ({ paperData, setPaperData }) => {
       if (newSecs.length === 0) newSecs.push({ sectionTitle: '', questions: [] });
       
       paperData.blocks.forEach(block => {
-        newSecs[0].questions.push({ text: block.instruction || 'Activity', marks: 2, type: 'subjective', blocks: [block] } as any);
+        const blockInstruction = 'instruction' in block ? block.instruction : undefined;
+        newSecs[0].questions.push({ text: blockInstruction || 'Activity', marks: 2, type: 'subjective', blocks: [block] } as any);
       });
       
       setPaperData({ ...paperData, sections: newSecs, blocks: [] });

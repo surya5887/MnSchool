@@ -6,7 +6,7 @@ import { useNavigate } from 'react-router-dom';
 // { useState, useEffect } from 'react';
 import Loader from '../components/Loader';
 import { motion } from 'framer-motion';
-import { AlertCircle, IndianRupee, MessageCircle, Phone, Search, CheckCircle2 } from 'lucide-react';
+import { AlertCircle, IndianRupee, Phone, Search, CheckCircle2 } from 'lucide-react';
 import toast from 'react-hot-toast';
 
 import { getStudents } from '../services/studentService';
@@ -46,7 +46,7 @@ const DefaultersList: React.FC = () => {
           classMap.set(c.id, c.className);
           classMap.set(c.className, c.className);
         });
-        const activeStudents = students.filter(s => s.status === 'Active');
+        const activeStudents = students.filter(s => s.status === 'Active' || !s.status);
         
         let totalDueSchool = 0;
         const defaultersList: Defaulter[] = [];
@@ -100,12 +100,21 @@ const DefaultersList: React.FC = () => {
   }, []);
 
   const filteredDefaulters = defaulters.filter(d => {
-    const searchLower = (searchTerm || '').toLowerCase();
+    const searchTrim = (searchTerm || '').trim();
+    const searchLower = searchTrim.toLowerCase();
+    if (!searchLower) return true;
     const firstMatch = d.student?.firstName?.toLowerCase()?.includes(searchLower);
     const lastMatch = d.student?.lastName?.toLowerCase()?.includes(searchLower);
+    const admMatch = d.student?.admissionNo?.toLowerCase()?.includes(searchLower);
     const classMatch = d.className?.toLowerCase()?.includes(searchLower);
-    const phoneMatch = d.student?.parentPhone?.includes(searchTerm) || d.student?.primaryPhone?.includes(searchTerm) || d.student?.phone?.includes(searchTerm);
-    return firstMatch || lastMatch || classMatch || phoneMatch;
+    const pickedPhone = pickStudentPhone(d.student);
+    const phoneMatch =
+      d.student?.parentPhone?.includes(searchTrim) ||
+      d.student?.phone?.includes(searchTrim) ||
+      d.student?.motherPhone?.includes(searchTrim) ||
+      d.student?.emergencyContact?.includes(searchTrim) ||
+      pickedPhone.includes(searchTrim);
+    return firstMatch || lastMatch || admMatch || classMatch || phoneMatch;
   });
 
     const [sendingWa, setSendingWa] = useState<string | null>(null);
@@ -149,14 +158,14 @@ const DefaultersList: React.FC = () => {
   
   const handleExport = () => {
     const dataToExport = filteredDefaulters.map(d => ({
-      'Admission No': d.student?.admissionNo || d.student?.admissionNumber || '',
+      'Admission No': d.student?.admissionNo || (d.student as any)?.admissionNumber || '',
       'Roll No': d.student?.rollNumber || '',
       'Student Name': `${d.student?.firstName || ''} ${d.student?.lastName || ''}`.trim(),
       'Class': d.className || d.student?.classId || '',
       'Section': d.student?.sectionId || '',
       'Pending Amount (₹)': d.totalDue || 0,
-      'Father Name': d.student?.fatherName || '',
-      'Phone': d.student?.phone || d.student?.primaryPhone || d.student?.parentPhone || ''
+      'Father Name': d.student?.parentName || (d.student as any)?.fatherName || '',
+      'Phone': pickStudentPhone(d.student) || d.student?.phone || d.student?.parentPhone || ''
     }));
     exportToCSV(dataToExport, `Fee_Defaulters_List`);
   };

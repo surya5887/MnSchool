@@ -257,6 +257,7 @@ const MasterLedger: React.FC = () => {
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
     setIsExportModalOpen(false);
   };
 
@@ -269,7 +270,9 @@ const MasterLedger: React.FC = () => {
     };
   });
 
-  const availableMonths = Array.from(new Set(processedData.map(t => t.date.substring(0, 7)))).sort().reverse();
+  const availableMonths = Array.from(
+    new Set(processedData.map(t => (t.date || '').substring(0, 7)).filter(m => /^\d{4}-\d{2}$/.test(m)))
+  ).sort().reverse();
   
   let displayedRows = processedData.slice().reverse();
 
@@ -702,7 +705,7 @@ const MasterLedger: React.FC = () => {
                 </select>
               </div>
               <div>
-                <label style={{ display: 'block', marginBottom: '8px' }}>Amount (,1)</label>
+                <label style={{ display: 'block', marginBottom: '8px' }}>Amount (₹)</label>
                 <input required type="number" min="1" className="glass-input" value={editTxnData.amount} onChange={e => setEditTxnData({...editTxnData, amount: Number(e.target.value)})} />
               </div>
             </div>

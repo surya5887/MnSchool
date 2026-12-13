@@ -15,7 +15,7 @@ const KidsMatchRenderer: React.FC<{ block: KidsActivityBlock }> = ({ block }) =>
 
       <div style={{ display: 'flex', justifyContent: 'space-between', padding: '0 40px' }}>
         <div style={{ display: 'flex', flexDirection: 'column', gap: '32px' }}>
-          {leftItems.map((item, idx) => (
+          {leftItems.map((item) => (
             <div key={item.id} style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
               <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '8px' }}>
                 {item.imageUrl && <img src={item.imageUrl} alt="" style={{ maxWidth: '100px', maxHeight: '100px', objectFit: 'contain' }} />}
@@ -27,7 +27,7 @@ const KidsMatchRenderer: React.FC<{ block: KidsActivityBlock }> = ({ block }) =>
         </div>
         
         <div style={{ display: 'flex', flexDirection: 'column', gap: '32px' }}>
-          {rightItems.map((item, idx) => (
+          {rightItems.map((item) => (
             <div key={item.id} style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
               <div style={{ width: '12px', height: '12px', borderRadius: '50%', background: '#000' }} />
               <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '8px' }}>

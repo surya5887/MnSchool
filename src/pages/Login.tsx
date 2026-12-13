@@ -43,11 +43,12 @@ const Login: React.FC = () => {
       storage.setItem('authUser', JSON.stringify(data));
     };
 
-    const verifyPassword = async (inputPass: string, storedPass: string, docRef: any) => {
+    const verifyPassword = async (inputPass: string, storedPass: string | undefined, docRef: any) => {
+      if (!storedPass || typeof storedPass !== 'string') return false;
       // If it's already a bcrypt hash
       if (storedPass.startsWith('$2a$') || storedPass.startsWith('$2b$')) {
         return bcrypt.compareSync(inputPass, storedPass);
-      } 
+      }
       // Legacy Plaintext: migrate it seamlessly
       else if (inputPass === storedPass) {
         const newHash = bcrypt.hashSync(inputPass, 10);
