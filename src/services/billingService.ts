@@ -6,7 +6,7 @@ import { getVehicles } from './transportService';
 import { batchAddTransactions, type TransactionData } from './financeService';
 import { getSchoolSettings } from './settingsService';
 import { autoLog } from './auditService';
-import { bumpSyncVersion, invalidateCachePrefix } from '../lib/erpCache';
+import { bumpSyncVersion, patchCachedArray } from '../lib/erpCache';
 
 export const runAutomatedBilling = async (): Promise<number> => {
   try {
@@ -23,8 +23,8 @@ export const runAutomatedBilling = async (): Promise<number> => {
     const currentMonthKey = `${currentYear}-${currentMonth.toString().padStart(2, '0')}`;
 
     const [students, classes, vehicles] = await Promise.all([
-      getStudents(),
-      getClasses(),
+      getStudents(activeSession ? { session: activeSession } : undefined),
+      getClasses(activeSession || undefined),
       getVehicles(),
     ]);
 
@@ -62,7 +62,7 @@ export const runAutomatedBilling = async (): Promise<number> => {
       }
       tx.set(lockRef, { inProgress: true, lockedAt: now }, { merge: true });
       return true;
-    }).catch(() => true);
+    }).catch(() => false);
 
     if (!acquired) return 0;
 
@@ -160,8 +160,19 @@ export const runAutomatedBilling = async (): Promise<number> => {
           });
           await batch.commit();
         }
-        await invalidateCachePrefix('students:');
-        await bumpSyncVersion('students');
+        const newStudentVer = await bumpSyncVersion('students');
+        const updatedMap = new Map(studentUpdates.map((u) => [u.id, u.billedMonths]));
+        await patchCachedArray<StudentData>(
+          `students:${activeSession || 'ALL'}`,
+          'students',
+          newStudentVer,
+          (list) =>
+            list.map((s) =>
+              s.id && updatedMap.has(s.id)
+                ? { ...s, billedMonths: updatedMap.get(s.id), updatedAt }
+                : s
+            )
+        );
         await autoLog(
           `Auto-Billing generated ${txnsToCreate.length} fee charges for ${studentUpdates.length} students (${monthName} ${currentYear})`,
           'Success',

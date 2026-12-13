@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Outlet, NavLink, useNavigate, useLocation } from 'react-router-dom';
 import { LayoutDashboard, Briefcase, Users, LogOut, Bell, GraduationCap, Settings, BookOpen, UserPlus, CalendarCheck, ShieldAlert, FileText, AlertTriangle, Bus, Clock, Library as LibraryIcon, Menu, X, User, Megaphone } from 'lucide-react'; 
 import { LiveClock } from './LiveClock';
@@ -8,7 +8,7 @@ import { applySchoolBranding, DEFAULT_LOGO_URL } from '../lib/branding';
 import ProfileSidebar from './ProfileSidebar';
 import { runAutomatedBilling } from '../services/billingService';
 import { migrateMissingSessions } from '../services/migrationService';
-import { getAuditLogs, autoLog } from '../services/auditService';
+import { getAuditLogs, autoLog, cleanupExpiredAuditLogsOncePerDay } from '../services/auditService';
 import { clearAllErpCache } from '../lib/erpCache';
 import { CheckCircle2, AlertCircle, RefreshCw } from 'lucide-react';
 
@@ -21,11 +21,21 @@ const Layout: React.FC = () => {
     if (typeof Notification !== 'undefined' && Notification.permission !== 'granted' && Notification.permission !== 'denied') {
       Notification.requestPermission();
     }
+  }, []);
+
+  useEffect(() => {
     setMobileMenuOpen(false);
   }, [location.pathname]);
   const [activeSession, setActiveSession] = useState(localStorage.getItem('activeSession') || 'Loading...');
   const [schoolSettings, setSchoolSettings] = useState<any>(null);
   const [billingNotification, setBillingNotification] = useState('');
+  const [authUser, setAuthUser] = useState<any>(
+    JSON.parse(localStorage.getItem('authUser') || sessionStorage.getItem('authUser') || '{}')
+  );
+  const schoolSettingsRef = useRef<any>(null);
+  schoolSettingsRef.current = schoolSettings;
+  const authUserRef = useRef<any>(authUser);
+  authUserRef.current = authUser;
 
   const [showNotifications, setShowNotifications] = useState(false);
   const [showProfileSidebar, setShowProfileSidebar] = useState(false);
@@ -34,6 +44,8 @@ const Layout: React.FC = () => {
 
     const fetchNotifications = async () => {
     try {
+      const currentAuth = authUserRef.current || {};
+      const currentSettings = schoolSettingsRef.current;
       let notifs = [];
       
       // Check for Drafts
@@ -53,20 +65,18 @@ const Layout: React.FC = () => {
         }
       }
 
-      // Fetch Audit Logs (bounded to recent 25 & cached for 5 min)
-      if (['Admin', 'Principal', 'Manager', 'Super Admin'].includes(authUser.role)) {
+      // Fetch Audit Logs (bounded to recent 25 & 1-doc peek cached)
+      if (['Admin', 'Principal', 'Manager', 'Super Admin'].includes(currentAuth.role)) {
+        cleanupExpiredAuditLogsOncePerDay().catch(() => {});
         let logs = await getAuditLogs(25);
         
         // ROLE-BASED FILTERING: Hide Super Admin activities from everyone else
-        if (authUser.role !== 'Super Admin') {
+        if (currentAuth.role !== 'Super Admin') {
           logs = logs.filter(log => log.role !== 'Super Admin');
         }
 
         // EXCLUDE Auth (login/logout) from bell notifications
         logs = logs.filter(log => !log.action.toLowerCase().includes('logged'));
-        // --- dummy block for brace matching ---
-        if(false){
-        }
 
         const recentLogs = logs.slice(0, 10).map(log => ({
           id: log.id,
@@ -93,9 +103,9 @@ const Layout: React.FC = () => {
               const logTime = new Date(log.time).getTime();
               if (logTime > lastNotifiedTime) {
                 // Send native push notification
-                new Notification(`${schoolSettings?.schoolName || 'School ERP'} Alert`, {
+                new Notification(`${currentSettings?.schoolName || 'School ERP'} Alert`, {
                   body: `${log.action} by ${log.user} (${log.role})`,
-                  icon: schoolSettings?.logoUrl || DEFAULT_LOGO_URL
+                  icon: currentSettings?.logoUrl || DEFAULT_LOGO_URL
                 });
                 if (logTime > latestLogTime) latestLogTime = logTime;
               }
@@ -117,7 +127,7 @@ const Layout: React.FC = () => {
 
       setNotifications(notifs);
       
-        const lastRead = parseInt(localStorage.getItem('lastReadTimestamp_' + authUser.id) || '0');
+        const lastRead = parseInt(localStorage.getItem('lastReadTimestamp_' + currentAuth.id) || '0');
         const unread = notifs.filter(n => new Date(n.time).getTime() > lastRead).length;
         setUnreadCount(unread);
 
@@ -133,22 +143,18 @@ const Layout: React.FC = () => {
     };
     window.addEventListener('auditLogAdded', handleAuditAdded);
 
-    // Poll at most once per 5 minutes (and skip when tab is in background) to preserve Spark read quota
+    // Poll at most once per 10 minutes (with 1-doc peek in getAuditLogs) to protect Spark quota
     const interval = setInterval(() => {
       if (document.visibilityState === 'visible') {
         fetchNotifications();
       }
-    }, 300000);
+    }, 600000);
 
     return () => {
       clearInterval(interval);
       window.removeEventListener('auditLogAdded', handleAuditAdded);
     };
   }, []);
-
-  const [authUser, setAuthUser] = useState<any>(
-    JSON.parse(localStorage.getItem('authUser') || sessionStorage.getItem('authUser') || '{}')
-  );
 
   useEffect(() => {
     if (!authUser || !authUser.role) {

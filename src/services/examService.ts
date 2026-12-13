@@ -1,6 +1,7 @@
 import { collection, addDoc, getDocs, query, where, updateDoc, deleteDoc, doc, writeBatch } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { bumpSyncVersion, cachedFetch, invalidateCachePrefix } from '../lib/erpCache';
+import { resolveActiveSession } from './settingsService';
 
 const EXAM_MARKS_COLLECTION = 'exam_marks';
 
@@ -194,6 +195,7 @@ export interface ExamScheduleData {
   id?: string;
   classId: string;
   examTerm: string;
+  session?: string;
   schedule: {
     subject: string;
     date: string;
@@ -416,6 +418,7 @@ export interface QuestionPaperData {
   sectionId?: string;
   subject: string;
   examTerm: string;
+  session?: string;
   timeAllowed: string;
   maxMarks: number | string;
   minMarks?: number | string;
@@ -463,6 +466,7 @@ export interface QuestionPaperData {
 
 export const saveExamSchedule = async (data: ExamScheduleData) => {
   try {
+    const activeSession = data.session || (await resolveActiveSession()) || '';
     const q = query(
       collection(db, EXAM_SCHEDULE_COLLECTION),
       where("classId", "==", data.classId),
@@ -474,6 +478,7 @@ export const saveExamSchedule = async (data: ExamScheduleData) => {
       classId: data.classId,
       examTerm: data.examTerm,
       schedule: data.schedule,
+      ...(activeSession ? { session: activeSession } : {}),
     };
     if (data.customHeading !== undefined) payload.customHeading = data.customHeading;
     if (data.examTiming !== undefined) payload.examTiming = data.examTiming;
@@ -481,11 +486,15 @@ export const saveExamSchedule = async (data: ExamScheduleData) => {
     if (data.engRules !== undefined) payload.engRules = data.engRules;
     if (data.hinRules !== undefined) payload.hinRules = data.hinRules;
 
+    const existingDoc = activeSession
+      ? querySnapshot.docs.find((d) => !d.data().session || d.data().session === activeSession)
+      : querySnapshot.docs[0];
+
     let savedId: string;
-    if (!querySnapshot.empty) {
-      const docRef = doc(db, EXAM_SCHEDULE_COLLECTION, querySnapshot.docs[0].id);
+    if (existingDoc) {
+      const docRef = doc(db, EXAM_SCHEDULE_COLLECTION, existingDoc.id);
       await updateDoc(docRef, payload);
-      savedId = querySnapshot.docs[0].id;
+      savedId = existingDoc.id;
     } else {
       const docRef = await addDoc(collection(db, EXAM_SCHEDULE_COLLECTION), payload);
       savedId = docRef.id;
@@ -512,7 +521,8 @@ export const deleteExamSchedule = async (scheduleId: string) => {
 
 export const getExamSchedulesByClass = async (classId: string, forceRefresh = false) => {
   try {
-    return await cachedFetch<ExamScheduleData[]>(
+    const activeSession = await resolveActiveSession();
+    const list = await cachedFetch<ExamScheduleData[]>(
       `exam_schedules:class:${classId}`,
       'examSchedules',
       async () => {
@@ -522,6 +532,7 @@ export const getExamSchedulesByClass = async (classId: string, forceRefresh = fa
       },
       { forceRefresh }
     );
+    return activeSession ? list.filter(item => !item.session || item.session === activeSession) : list;
   } catch (error) {
     console.error("Error fetching exam schedules: ", error);
     throw error;
@@ -544,7 +555,11 @@ const sanitizeForFirestore = (val: any): any => {
 
 export const saveQuestionPaper = async (data: QuestionPaperData) => {
   try {
-    const cleanData = sanitizeForFirestore(data);
+    const activeSession = data.session || (await resolveActiveSession()) || '';
+    const cleanData = sanitizeForFirestore({
+      ...data,
+      ...(activeSession ? { session: activeSession } : {}),
+    });
     const q = query(
       collection(db, QUESTION_PAPER_COLLECTION),
       where("classId", "==", cleanData.classId),
@@ -554,13 +569,17 @@ export const saveQuestionPaper = async (data: QuestionPaperData) => {
     );
     const querySnapshot = await getDocs(q);
 
+    const existingDoc = activeSession
+      ? querySnapshot.docs.find((d) => !d.data().session || d.data().session === activeSession)
+      : querySnapshot.docs[0];
+
     let savedId: string;
-    if (!querySnapshot.empty) {
-      const docRef = doc(db, QUESTION_PAPER_COLLECTION, querySnapshot.docs[0].id);
+    if (existingDoc) {
+      const docRef = doc(db, QUESTION_PAPER_COLLECTION, existingDoc.id);
       const updateData = { ...cleanData };
       delete updateData.id;
       await updateDoc(docRef, updateData as any);
-      savedId = querySnapshot.docs[0].id;
+      savedId = existingDoc.id;
     } else {
       const docRef = await addDoc(collection(db, QUESTION_PAPER_COLLECTION), cleanData as any);
       savedId = docRef.id;
@@ -594,7 +613,8 @@ export const getQuestionPapersByClass = async (classId: string, forceRefresh = f
 
 export const getAllQuestionPapers = async (forceRefresh = false): Promise<QuestionPaperData[]> => {
   try {
-    return await cachedFetch<QuestionPaperData[]>(
+    const activeSession = await resolveActiveSession();
+    const list = await cachedFetch<QuestionPaperData[]>(
       'question_papers:all',
       'questionPapers',
       async () => {
@@ -603,6 +623,7 @@ export const getAllQuestionPapers = async (forceRefresh = false): Promise<Questi
       },
       { forceRefresh }
     );
+    return activeSession ? list.filter(p => !p.session || p.session === activeSession) : list;
   } catch (error) {
     console.error("Error fetching all question papers: ", error);
     return [];
@@ -622,7 +643,8 @@ export const deleteQuestionPaper = async (paperId: string) => {
 
 export const getExamSchedulesByTerm = async (examTerm: string, forceRefresh = false) => {
   try {
-    return await cachedFetch<ExamScheduleData[]>(
+    const activeSession = await resolveActiveSession();
+    const list = await cachedFetch<ExamScheduleData[]>(
       `exam_schedules:term:${examTerm}`,
       'examSchedules',
       async () => {
@@ -632,6 +654,7 @@ export const getExamSchedulesByTerm = async (examTerm: string, forceRefresh = fa
       },
       { forceRefresh }
     );
+    return activeSession ? list.filter(s => !s.session || s.session === activeSession) : list;
   } catch (error) {
     console.error("Error fetching schedules by term: ", error);
     return [];

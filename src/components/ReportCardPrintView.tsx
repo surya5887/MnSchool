@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { getSchoolSettings, type SchoolSettingsData } from '../services/settingsService';
+import { getSchoolSettings, resolveActiveSession, type SchoolSettingsData } from '../services/settingsService';
 import type { StudentData } from '../services/studentService';
 import { getExamMarksByStudentIds, batchSaveExamMarks, type ExamMarkData } from '../services/examService';
 import { getAllReportCardMeta, getReportCardMetaByStudent, saveReportCardMeta, type ReportCardMetaData } from '../services/reportCardService';
@@ -34,6 +34,7 @@ const ReportCardPrintView: React.FC<ReportCardProps> = ({ students, classes, cla
     return `${year - 1}-${year.toString().slice(-2)}`;
   };
   const session = getCurrentSession();
+  const [resolvedSession, setResolvedSession] = useState<string>('');
 
   const [localMarks, setLocalMarks] = useState<Record<string, { halfYearlyTerm: number, halfYearlyPeriodic: number, annualTerm: number, annualPeriodic: number }>>({});
   const [localMeta, setLocalMeta] = useState<Record<string, { work: string, art: string, health: string, remarks: string, date: string, attendance: string }>>({});
@@ -44,23 +45,34 @@ const ReportCardPrintView: React.FC<ReportCardProps> = ({ students, classes, cla
 
   const fetchData = async () => {
     setLoading(true);
-      const set = await getSchoolSettings();
-      if(set) setSettings(set);
+    const set = await getSchoolSettings();
+    if (set) setSettings(set);
+    const activeSession =
+      set?.activeSession ||
+      students[0]?.session ||
+      (await resolveActiveSession()) ||
+      session;
+    setResolvedSession(activeSession);
 
     try {
       const targetIds = students.map(s => s.id!).filter(Boolean);
-      const [allMarks, allMeta] = await Promise.all([
+      let [allMarks, allMeta] = await Promise.all([
         getExamMarksByStudentIds(targetIds),
         targetIds.length === 1
-          ? getReportCardMetaByStudent(targetIds[0], session)
-          : getAllReportCardMeta(session),
+          ? getReportCardMetaByStudent(targetIds[0], activeSession)
+          : getAllReportCardMeta(activeSession),
       ]);
+      if (allMeta.length === 0 && activeSession !== session) {
+        allMeta = targetIds.length === 1
+          ? await getReportCardMetaByStudent(targetIds[0], session)
+          : await getAllReportCardMeta(session);
+      }
       
       const uniqueClassSections = Array.from(new Set(students.map(s => `${s.classId}_${s.sectionId}`)));
       let allAtt: any[] = [];
       for (const cs of uniqueClassSections) {
         const [cId, sId] = cs.split('_');
-        const recs = await getAllAttendanceForClass(cId, sId, session);
+        const recs = await getAllAttendanceForClass(cId, sId, activeSession);
         allAtt = [...allAtt, ...recs];
       }
       
@@ -185,7 +197,7 @@ const ReportCardPrintView: React.FC<ReportCardProps> = ({ students, classes, cla
           }
           metaPromises.push(saveReportCardMeta({
             studentId: student.id as string,
-            session,
+            session: resolvedSession || session,
             workEducation: mt.work,
             artEducation: mt.art,
             healthEducation: mt.health,
@@ -476,7 +488,7 @@ const ReportCardPrintView: React.FC<ReportCardProps> = ({ students, classes, cla
                 </div>
 
                 <div className="rc-title-section">
-                  <div className="rc-session">ACADEMIC SESSION {session}</div>
+                  <div className="rc-session">ACADEMIC SESSION {resolvedSession || session}</div>
                   </div>
 
                 <div className="rc-profile-wrapper">
@@ -486,10 +498,10 @@ const ReportCardPrintView: React.FC<ReportCardProps> = ({ students, classes, cla
                       <tr><td className="label">Admission No.</td><td className="val">{student.admissionNo || '-'}</td></tr>
                       <tr><td className="label">Roll No.</td><td className="val">{student.rollNumber || '-'}</td></tr>
                       <tr><td className="label">Class</td><td className="val">{className}</td></tr>
-                      <tr><td className="label">Section</td><td className="val"><input className="editable-cell" defaultValue={student.section || ""} style={{ textTransform: "uppercase", fontSize: "16px", fontWeight: "bold", width: "100%", background: "transparent", border: "none", outline: "none", textAlign: "left", padding: 0 }} placeholder="-" /></td></tr>
+                      <tr><td className="label">Section</td><td className="val"><input className="editable-cell" defaultValue={student.sectionId || (student as any).section || ""} style={{ textTransform: "uppercase", fontSize: "16px", fontWeight: "bold", width: "100%", background: "transparent", border: "none", outline: "none", textAlign: "left", padding: 0 }} placeholder="-" /></td></tr>
                       <tr><td className="label">Student's Name</td><td className="val">{student.firstName} {student.lastName}</td></tr>
                       <tr><td className="label">Father's Name</td><td className="val">{student.parentName || '-'}</td></tr>
-                      <tr><td className="label">Mother's Name</td><td className="val">-</td></tr>
+                      <tr><td className="label">Mother's Name</td><td className="val">{student.motherName || '-'}</td></tr>
                       <tr><td className="label">Date of Birth (Numeric)</td><td className="val">{formatDOB(student.dob)}</td></tr>
                       <tr><td className="label">Date of Birth (In Words)</td><td className="val">{dobToWords(student.dob)}</td></tr>
                     </tbody>

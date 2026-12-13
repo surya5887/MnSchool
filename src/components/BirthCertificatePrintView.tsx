@@ -9,33 +9,6 @@ interface BCProps {
   onClose: () => void;
 }
 
-const InputLine = ({ name, value, onChange, width = '100%', placeholder = '' }: any) => (
-    <div style={{ display: 'inline-flex', flex: width === '100%' ? 1 : 'none', width: width !== '100%' ? width : 'auto', alignItems: 'flex-end' }}>
-      <input 
-        type="text" 
-        name={name} 
-        value={value} 
-        onChange={onChange} 
-        placeholder={placeholder}
-        className="tc-editable"
-        size={value ? Math.max(String(value).length, 1) : 1}
-        style={{
-          background: 'transparent',
-          border: 'none',
-          outline: 'none',
-          fontSize: '16px',
-          fontWeight: 'bold',
-          fontFamily: 'inherit',
-          padding: '0 4px',
-          color: '#000',
-          minWidth: '20px',
-          maxWidth: '100%'
-        }}
-      />
-      <div style={{ flex: 1, borderBottom: '1.5px dotted #000', marginBottom: '4px', minWidth: '20px' }}></div>
-    </div>
-  );
-
 const BirthCertificatePrintView: React.FC<BCProps> = ({ student, className, onClose }) => {
   const [settings, setSettings] = useState<SchoolSettingsData | null>(null);
   useEffect(() => {
@@ -44,16 +17,23 @@ const BirthCertificatePrintView: React.FC<BCProps> = ({ student, className, onCl
     });
   }, []);
 
+  const rawDob = student.dob || (student as any).dateOfBirth || '';
+  const formattedDob = (() => {
+    if (!rawDob) return '';
+    const p = rawDob.split('-');
+    if (p.length === 3 && parseInt(p[0], 10) > 1000) return `${p[2]}-${p[1]}-${p[0]}`;
+    return rawDob;
+  })();
+
   const [formData, setFormData] = useState({
     issueDate: new Date().toISOString().split('T')[0],
     admissionNumber: student.admissionNo || '',
-    dobWords: ''
-  ,
+    dobWords: '',
     studentName: `${student.firstName || ''} ${student.lastName || ''}`.trim(),
-    fatherName: student.parentName || student.fatherName || '',
+    fatherName: student.parentName || (student as any).fatherName || '',
     motherName: student.motherName || '',
     className: className || '',
-    dobNum: student.dateOfBirth ? student.dateOfBirth.split('-').reverse().join('-') : ''
+    dobNum: formattedDob
   });
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -63,18 +43,6 @@ const BirthCertificatePrintView: React.FC<BCProps> = ({ student, className, onCl
   const handlePrint = () => {
     window.print();
   };
-
-  
-      
-  // Format DOB from YYYY-MM-DD to DD-MM-YYYY
-  let dob = '___________';
-  if (student.dob) {
-     const p = student.dob.split('-');
-     if (p.length === 3) {
-       if (parseInt(p[0]) > 1000) dob = `${p[2]}-${p[1]}-${p[0]}`;
-       else dob = student.dob;
-     }
-  }
 
   return (
     <div className="preview-overlay" style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: '#e5e7eb', zIndex: 100000, overflowY: 'auto' }}>

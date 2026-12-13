@@ -15,7 +15,7 @@ import html2canvas from 'html2canvas';
 import jsPDF from 'jspdf';
 import Cropper from 'react-easy-crop';
 import { getTransactions, addTransaction, deleteTransaction, updateTransaction, type TransactionData } from '../services/financeService';
-import { getSchoolSettings, saveSchoolSettings } from '../services/settingsService';
+import { getSchoolSettings, resolveActiveSession, saveSchoolSettings } from '../services/settingsService';
 import { getAllAttendanceForClass, type AttendanceRecord } from '../services/attendanceService';
 import Modal from '../components/Modal';
 import toast from 'react-hot-toast';
@@ -116,7 +116,7 @@ const StudentProfile: React.FC = () => {
   useEffect(() => {
     if (student && studentClass?.id && student.sectionId) {
       const fetchStudentAtt = async () => {
-        const activeSession = student.session || localStorage.getItem('activeSession') || '2026-2027';
+        const activeSession = student.session || (await resolveActiveSession()) || '2026-2027';
         try {
           const allAtt = await getAllAttendanceForClass(studentClass.id!, student.sectionId, activeSession);
           const filtered = allAtt.filter(r => r.date.startsWith(studentMonth));
@@ -699,7 +699,7 @@ const StudentProfile: React.FC = () => {
             <h4 style={{ margin: '0 0 16px 0', color: '#2563eb', fontSize: '1rem', borderBottom: '1px dashed #e2e8f0', paddingBottom: '8px', display: 'inline-block' }}>Father's Details</h4>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: '24px', marginBottom: '32px' }}>
               <InfoBadge icon={<User size={20} color="#2563eb" />} bg="#dbeafe" label="Father's Name" value={student.parentName} />
-              <InfoBadge icon={<Shield size={20} color="#2563eb" />} bg="#dbeafe" label="Father Aadhar" value={student.fatherAadhar || student.parentAadhar} />
+              <InfoBadge icon={<Shield size={20} color="#2563eb" />} bg="#dbeafe" label="Father Aadhar" value={student.fatherAadhar || (student as any).parentAadhar} />
               <InfoBadge icon={<GraduationCap size={20} color="#2563eb" />} bg="#dbeafe" label="Father Qual." value={student.fatherQualification} />
               <InfoBadge icon={<Activity size={20} color="#2563eb" />} bg="#dbeafe" label="Father Occ." value={student.fatherOccupation} />
             </div>
@@ -958,7 +958,7 @@ const StudentProfile: React.FC = () => {
                 {/* Right Column (QR & Signature) */}
                 <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'space-between', width: '80px' }}>
                   <div style={{ padding: '4px', background: 'white', borderRadius: '4px', border: '1px solid #e2e8f0', display: 'flex' }}>
-                    <QRCodeSVG value={`Name: ${student.firstName} ${student.lastName}\nAdm No: ${student.admissionNumber || 'N/A'}\nRoll No: ${student.rollNumber || 'N/A'}\nClass: ${studentClass?.className || 'N/A'}\nDOB: ${student.dob ? new Date(student.dob).toLocaleDateString('en-GB') : 'N/A'}\nPhone: ${student.parentPhone || student.phone || 'N/A'}`} size={64} />
+                    <QRCodeSVG value={`Name: ${student.firstName} ${student.lastName}\nAdm No: ${student.admissionNo || (student as any).admissionNumber || 'N/A'}\nRoll No: ${student.rollNumber || 'N/A'}\nClass: ${studentClass?.className || 'N/A'}\nDOB: ${student.dob ? new Date(student.dob).toLocaleDateString('en-GB') : 'N/A'}\nPhone: ${student.parentPhone || student.phone || 'N/A'}`} size={64} />
                   </div>
 
                   <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', marginTop: 'auto' }}>

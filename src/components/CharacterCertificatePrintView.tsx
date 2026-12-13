@@ -9,54 +9,39 @@ interface CCProps {
   onClose: () => void;
 }
 
-const InputLine = ({ name, value, onChange, width = '100%', placeholder = '' }: any) => (
-    <div style={{ display: 'inline-flex', flex: width === '100%' ? 1 : 'none', width: width !== '100%' ? width : 'auto', alignItems: 'flex-end' }}>
-      <input 
-        type="text" 
-        name={name} 
-        value={value} 
-        onChange={onChange} 
-        placeholder={placeholder}
-        className="tc-editable"
-        size={value ? Math.max(String(value).length, 1) : 1}
-        style={{
-          background: 'transparent',
-          border: 'none',
-          outline: 'none',
-          fontSize: '16px',
-          fontWeight: 'bold',
-          fontFamily: 'inherit',
-          padding: '0 4px',
-          color: '#000',
-          minWidth: '20px',
-          maxWidth: '100%'
-        }}
-      />
-      <div style={{ flex: 1, borderBottom: '1.5px dotted #000', marginBottom: '4px', minWidth: '20px' }}></div>
-    </div>
-  );
-
 const CharacterCertificatePrintView: React.FC<CCProps> = ({ student, className, onClose }) => {
   const [settings, setSettings] = useState<SchoolSettingsData | null>(null);
   useEffect(() => {
     getSchoolSettings().then(set => {
-      if(set) setSettings(set);
+      if (set) {
+        setSettings(set);
+        if (set.activeSession) {
+          setFormData(prev => ({ ...prev, session: set.activeSession || prev.session }));
+        }
+      }
     });
   }, []);
+
+  const rawDob = student.dob || (student as any).dateOfBirth || '';
+  const formattedDob = (() => {
+    if (!rawDob) return '';
+    const p = rawDob.split('-');
+    if (p.length === 3 && parseInt(p[0], 10) > 1000) return `${p[2]}-${p[1]}-${p[0]}`;
+    return rawDob;
+  })();
 
   const [formData, setFormData] = useState({
     issueDate: new Date().toISOString().split('T')[0],
     character: 'GOOD',
-    session: '2026-2027',
+    session: student.session || localStorage.getItem('activeSession') || '2026-2027',
     dobWords: '',
-    admissionNumber: '',
-    place: 'CITY'
-  ,
+    admissionNumber: student.admissionNo || (student as any).admissionNumber || '',
+    place: 'CITY',
     studentName: `${student.firstName || ''} ${student.lastName || ''}`.trim(),
-    fatherName: student.parentName || student.fatherName || '',
+    fatherName: student.parentName || (student as any).fatherName || '',
     motherName: student.motherName || '',
     className: className || '',
-    dobNum: student.dateOfBirth ? student.dateOfBirth.split('-').reverse().join('-') : ''
+    dobNum: formattedDob
   });
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {

@@ -20,20 +20,6 @@ const ROLES = [
   { name: 'Other', icon: Settings, filter: 'Other' }
 ];
 
-const ROLE_COLORS: Record<string, string> = {
-  'Teacher': 'linear-gradient(135deg, #a855f7 0%, #d946ef 100%)', // Purple/Pink
-  'Admin': 'linear-gradient(135deg, #ef4444 0%, #f97316 100%)', // Red/Orange
-  'Accountant': 'linear-gradient(135deg, #10b981 0%, #14b8a6 100%)', // Emerald/Teal
-  'Driver': 'linear-gradient(135deg, #3b82f6 0%, #06b6d4 100%)', // Blue/Cyan
-  'Support Staff': 'linear-gradient(135deg, #f59e0b 0%, #eab308 100%)', // Amber/Yellow
-  'Other': 'linear-gradient(135deg, #6b7280 0%, #4b5563 100%)' // Gray
-};
-
-const getRoleColor = (role: string | undefined | null) => {
-  if (!role) return ROLE_COLORS['Other'];
-  return ROLE_COLORS[role] || ROLE_COLORS['Other'];
-};
-
 const Staff: React.FC = () => {
   const authUser = JSON.parse(sessionStorage.getItem('authUser') || localStorage.getItem('authUser') || '{}');
   const userRole = authUser.role || '';
@@ -59,7 +45,6 @@ const Staff: React.FC = () => {
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
   const [deletePassword, setDeletePassword] = useState('');
   const [deleteError, setDeleteError] = useState('');
-  const [debugLog, setDebugLog] = useState('');
 
   const fetchStaff = async () => {
     try {
@@ -86,17 +71,17 @@ const Staff: React.FC = () => {
         photoUrl = await uploadImageToCloudinary(photoFile);
       }
       
-      const docUrls: string[] = [];
+      const docsPayload: { name: string; url: string }[] = [];
       for (const file of docFiles) {
         const url = await uploadFileToCloudinary(file);
-        docUrls.push(url);
+        docsPayload.push({ name: file.name, url });
       }
 
       await addStaff({
         ...newStaff as StaffData,
         joinDate: new Date().toISOString(),
         photoUrl,
-        documents: docUrls
+        documents: docsPayload
       });
       setAddModalOpen(false);
       setNewStaff({

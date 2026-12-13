@@ -6,7 +6,7 @@ import { Download, TrendingUp, TrendingDown, BookOpen, Plus, Trash2, Edit } from
 import { getTransactions, addTransaction, deleteTransaction, deleteTransactionsBatch, updateTransaction, type TransactionData } from '../services/financeService';
 import { getStudents, type StudentData } from '../services/studentService';
 import { getClasses, type ClassData } from '../services/classService';
-import { getSchoolSettings } from '../services/settingsService';
+import { getSchoolSettings, resolveActiveSession } from '../services/settingsService';
 import Modal from '../components/Modal';
 
 const getISTDateTimeLocalString = () => {
@@ -21,8 +21,11 @@ const getISTDateTimeLocalString = () => {
 };
 
 const MasterLedger: React.FC = () => {
-  const [session, setSession] = useState(localStorage.getItem('activeSession') || '2023-2024');
-  const [academicSessions, setAcademicSessions] = useState<string[]>([localStorage.getItem('activeSession') || '2023-2024']);
+  const [session, setSession] = useState(localStorage.getItem('activeSession') || '');
+  const [academicSessions, setAcademicSessions] = useState<string[]>(() => {
+    const cached = localStorage.getItem('activeSession');
+    return cached ? [cached] : [];
+  });
   const [transactions, setTransactions] = useState<TransactionData[]>([]);
   const [students, setStudents] = useState<StudentData[]>([]);
   const [classes, setClasses] = useState<ClassData[]>([]);
@@ -65,15 +68,23 @@ const MasterLedger: React.FC = () => {
   const fetchData = async () => {
     try {
       const settings = await getSchoolSettings();
-      if (settings && settings.academicSessions) {
-        setAcademicSessions(settings.academicSessions);
-        if (!session) setSession(settings.academicSessions[0] || '2023-2024');
+      const fallbackSess = (await resolveActiveSession()) || '2026-2027';
+      const sessionsList =
+        settings?.academicSessions && settings.academicSessions.length > 0
+          ? settings.academicSessions
+          : [settings?.activeSession || fallbackSess];
+      setAcademicSessions(sessionsList);
+
+      const targetSession = session || settings?.activeSession || fallbackSess;
+      if (!session) {
+        setSession(targetSession);
+        return;
       }
-      
+
       const [data, stData, clData] = await Promise.all([
-        getTransactions({ session }),
-        getStudents({ session }),
-        getClasses(session)
+        getTransactions({ session: targetSession }),
+        getStudents({ session: targetSession }),
+        getClasses(targetSession)
       ]);
       data.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
       setTransactions(data);

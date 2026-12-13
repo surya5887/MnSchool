@@ -1,13 +1,13 @@
 import { collection, getDocs, doc, writeBatch } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { bumpSyncVersion } from '../lib/erpCache';
-import { saveSchoolSettings } from './settingsService';
+import { resolveActiveSession, saveSchoolSettings } from './settingsService';
 
 export const migrateMissingSessions = async (): Promise<number> => {
   try {
     if (localStorage.getItem('session_migration_v1_done') === 'true') return 0;
 
-    const activeSession = localStorage.getItem('activeSession');
+    const activeSession = await resolveActiveSession();
     if (!activeSession) return 0;
 
     const collectionsToMigrate = ['students', 'school_classes', 'transactions'];

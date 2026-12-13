@@ -158,7 +158,7 @@ export const clearSpamLogs = async () => {
   } catch (e) { console.error(e); }
 };
 
-const cleanupExpiredAuditLogsOncePerDay = async () => {
+export const cleanupExpiredAuditLogsOncePerDay = async () => {
   try {
     const todayKey = new Date().toISOString().split('T')[0];
     if (localStorage.getItem('audit_cleanup_day') === todayKey) return;
@@ -190,6 +190,18 @@ export const getAuditLogs = async (maxLimit: number = 50, forceRefresh = false):
       Date.now() - cachedAuditAt < AUDIT_CACHE_TTL_MS
     ) {
       return cachedAuditLogs.slice(0, maxLimit);
+    }
+
+    // Spark-tier peek optimization: check only the newest 1 doc before fetching 25-200 docs
+    if (!forceRefresh && cachedAuditLogs && cachedAuditLogs.length > 0 && cachedAuditLimit >= maxLimit) {
+      const topSnap = await getDocs(
+        query(collection(db, AUDIT_COLLECTION), orderBy('time', 'desc'), limit(1))
+      );
+      const topDocId = topSnap.docs[0]?.id;
+      if (!topDocId || topDocId === cachedAuditLogs[0]?.id) {
+        cachedAuditAt = Date.now();
+        return cachedAuditLogs.slice(0, maxLimit);
+      }
     }
 
     const q = query(
