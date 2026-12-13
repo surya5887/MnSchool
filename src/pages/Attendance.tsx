@@ -6,8 +6,8 @@ import { CalendarCheck, Save, Search, Download, CheckCircle, XCircle, Circle } f
 import { getStudents, getStudentById, type StudentData } from '../services/studentService';
 import { getClasses, type ClassData, getSequenceIndex } from '../services/classService';
 import { exportToCSV } from '../utils/exportUtils';
-import { getAllAttendanceForClass } from '../services/attendanceService';
-import { getAttendance, saveAttendance, type AttendanceStatus, type AttendanceRecord } from '../services/attendanceService';
+import { getAllAttendanceForClass, getAttendance, saveAttendance, type AttendanceStatus, type AttendanceRecord } from '../services/attendanceService';
+import { resolveActiveSession } from '../services/settingsService';
 
 const Attendance: React.FC = () => {
   const authUser = JSON.parse(sessionStorage.getItem('authUser') || localStorage.getItem('authUser') || '{}');
@@ -22,6 +22,7 @@ const Attendance: React.FC = () => {
   const [classes, setClasses] = useState<ClassData[]>([]);
   const [attendance, setAttendance] = useState<Record<string, AttendanceStatus>>({});
   const [saving, setSaving] = useState(false);
+  const [hasPendingChanges, setHasPendingChanges] = useState(false);
   
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
   const [exportClass, setExportClass] = useState('');
@@ -29,6 +30,50 @@ const Attendance: React.FC = () => {
   const [exportMonth, setExportMonth] = useState(new Date().toISOString().substring(0, 7));
   const [loading, setLoading] = useState(true);
   const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingSaveRef = useRef<{
+    date: string;
+    classId: string;
+    sectionId: string;
+    session: string;
+    records: Record<string, AttendanceStatus>;
+  } | null>(null);
+  const activeSessionRef = useRef<string>('');
+
+  const flushPendingSave = async () => {
+    if (saveTimeoutRef.current) {
+      clearTimeout(saveTimeoutRef.current);
+      saveTimeoutRef.current = null;
+    }
+    const payload = pendingSaveRef.current;
+    if (!payload) return;
+    pendingSaveRef.current = null;
+    setHasPendingChanges(false);
+    setSaving(true);
+    try {
+      await saveAttendance(payload);
+    } catch (error) {
+      console.error("Failed to save attendance:", error);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  useEffect(() => {
+    resolveActiveSession().then((s) => {
+      if (s) activeSessionRef.current = s;
+    });
+    return () => {
+      if (saveTimeoutRef.current) {
+        clearTimeout(saveTimeoutRef.current);
+        saveTimeoutRef.current = null;
+      }
+      if (pendingSaveRef.current) {
+        const payload = pendingSaveRef.current;
+        pendingSaveRef.current = null;
+        saveAttendance(payload).catch((err) => console.error('Failed unmount attendance flush:', err));
+      }
+    };
+  }, []);
 
   const [studentMonth, setStudentMonth] = useState(() => {
     const d = new Date();
@@ -41,7 +86,7 @@ const Attendance: React.FC = () => {
       const studentInfo = students.find(s => s.id === authUser.id);
       if (studentInfo && studentInfo.classId && studentInfo.sectionId) {
         const fetchStudentAtt = async () => {
-          const activeSession = localStorage.getItem('activeSession') || '2026-2027';
+          const activeSession = (await resolveActiveSession()) || '2026-2027';
           try {
             const realClassId = classes.find(c => c.id === studentInfo.classId || c.className === studentInfo.classId)?.id || studentInfo.classId;
             const allAtt = await getAllAttendanceForClass(realClassId, studentInfo.sectionId, activeSession);
@@ -128,8 +173,11 @@ const Attendance: React.FC = () => {
   useEffect(() => {
     const fetchAttendanceData = async () => {
       if (!selectedClass || !selectedSection || !date) return;
-      
-      const activeSession = localStorage.getItem('activeSession') || '2026-2027';
+      if (pendingSaveRef.current) {
+        await flushPendingSave();
+      }
+      const activeSession = (await resolveActiveSession()) || '2026-2027';
+      activeSessionRef.current = activeSession;
       try {
         const resolvedClassId = classes.find(c => c.className === selectedClass && (c.sections || []).includes(selectedSection))?.id || selectedClass;
         const record = await getAttendance(date, resolvedClassId, selectedSection, activeSession);
@@ -155,17 +203,38 @@ const Attendance: React.FC = () => {
   const setStudentStatus = (studentId: string, status: AttendanceStatus) => {
     const newAttendance = { ...attendance, [studentId]: status };
     setAttendance(newAttendance);
-    
+
+    if (selectedClass && selectedSection && date) {
+      const resolvedClassId =
+        classes.find(c => c.className === selectedClass && (c.sections || []).includes(selectedSection))?.id || selectedClass;
+      const sessionVal = activeSessionRef.current || localStorage.getItem('activeSession') || '2026-2027';
+      pendingSaveRef.current = {
+        date,
+        classId: resolvedClassId,
+        sectionId: selectedSection,
+        session: sessionVal,
+        records: newAttendance,
+      };
+      setHasPendingChanges(true);
+    }
+
     if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
     saveTimeoutRef.current = setTimeout(() => {
-      saveAttendanceToDB(newAttendance);
-    }, 1000);
+      flushPendingSave();
+    }, 2500);
   };
 
   const saveAttendanceToDB = async (recordsToSave: Record<string, AttendanceStatus>) => {
     if (!selectedClass || !selectedSection || !date) return;
+    if (saveTimeoutRef.current) {
+      clearTimeout(saveTimeoutRef.current);
+      saveTimeoutRef.current = null;
+    }
+    pendingSaveRef.current = null;
+    setHasPendingChanges(false);
     setSaving(true);
-    const activeSession = localStorage.getItem('activeSession') || '2026-2027';
+    const activeSession = (await resolveActiveSession()) || '2026-2027';
+    activeSessionRef.current = activeSession;
     try {
       await saveAttendance({
         date,
@@ -291,7 +360,7 @@ const Attendance: React.FC = () => {
       return;
     }
     const currentMonth = exportMonth; // YYYY-MM
-    const activeSession = localStorage.getItem('activeSession') || '2026-2027';
+    const activeSession = (await resolveActiveSession()) || '2026-2027';
     const allRecords = await getAllAttendanceForClass(
       classes.find(c => c.className === exportClass && (c.sections || []).includes(exportSection))?.id || exportClass,
       exportSection,
@@ -351,6 +420,15 @@ const Attendance: React.FC = () => {
         </div>
         <div style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
           {saving && <span style={{ color: 'var(--text-muted)', fontSize: '0.9rem' }}>Saving...</span>}
+          {!saving && hasPendingChanges && (
+            <button
+              className="btn-primary"
+              onClick={() => flushPendingSave()}
+              style={{ padding: '8px 14px', fontSize: '0.85rem' }}
+            >
+              <Save size={16} /> Save Now
+            </button>
+          )}
           <button className="btn-secondary" onClick={() => setIsExportModalOpen(true)}>
             <Download size={18} /> Export Monthly Report
           </button>

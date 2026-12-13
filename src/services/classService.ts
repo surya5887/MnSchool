@@ -7,6 +7,7 @@ import {
   getSyncVersions,
   patchCachedArray,
 } from '../lib/erpCache';
+import { resolveActiveSession } from './settingsService';
 
 const CLASSES_COLLECTION = 'school_classes';
 const getClassesCacheKey = (session: string | null) => `classes:${session || 'ALL'}`;
@@ -60,7 +61,7 @@ const sortClassesList = (classes: ClassData[]) => {
 
 export const addClass = async (data: Omit<ClassData, 'id'>) => {
   try {
-    const activeSession = localStorage.getItem('activeSession');
+    const activeSession = await resolveActiveSession();
     if (activeSession && !data.session) {
       data.session = activeSession;
     }
@@ -79,7 +80,7 @@ export const addClass = async (data: Omit<ClassData, 'id'>) => {
 
 export const getClasses = async (sessionOverride?: string, forceRefresh = false): Promise<ClassData[]> => {
   try {
-    const activeSession = sessionOverride || localStorage.getItem('activeSession');
+    const activeSession = sessionOverride || await resolveActiveSession();
     return await cachedFetch<ClassData[]>(
       getClassesCacheKey(activeSession),
       'classes',
@@ -107,7 +108,7 @@ export const deleteClass = async (docId: string) => {
     await deleteDoc(doc(db, CLASSES_COLLECTION, docId));
     const versions = await getSyncVersions();
     const newDelVer = await bumpSyncVersion('classesDelete');
-    const activeSession = localStorage.getItem('activeSession');
+    const activeSession = await resolveActiveSession();
     await patchCachedArray<ClassData>(
       getClassesCacheKey(activeSession),
       'classes',
@@ -126,7 +127,7 @@ export const updateClass = async (id: string, data: Partial<ClassData>) => {
     const docRef = doc(db, CLASSES_COLLECTION, id);
     await updateDoc(docRef, data);
     const newVer = await bumpSyncVersion('classes');
-    const activeSession = localStorage.getItem('activeSession');
+    const activeSession = await resolveActiveSession();
     await patchCachedArray<ClassData>(getClassesCacheKey(activeSession), 'classes', newVer, (list) =>
       sortClassesList(list.map(c => (c.id === id ? { ...c, ...data } : c)))
     );
@@ -138,7 +139,7 @@ export const updateClass = async (id: string, data: Partial<ClassData>) => {
 
 export const getClassById = async (id: string): Promise<ClassData | null> => {
   try {
-    const activeSession = localStorage.getItem('activeSession');
+    const activeSession = await resolveActiveSession();
     const versions = await getSyncVersions();
     const cached = await getCacheEntry<ClassData[]>(getClassesCacheKey(activeSession));
     if (

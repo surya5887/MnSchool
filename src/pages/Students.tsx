@@ -166,8 +166,13 @@ const Students: React.FC = () => {
       const matchesClass = selectedClass === 'All' || (() => {
       // Find all class document IDs that have the selected class name
       const matchingClassIds = classes.filter(c => c.className === selectedClass).map(c => c.id);
-      // Student matches if their classId is one of the matching IDs, OR if it's the legacy string name
-      return matchingClassIds.includes(student.classId) || (student.classId && student.classId.trim().toLowerCase() === selectedClass.trim().toLowerCase());
+      const lastHistClass = student.sessionHistory?.[student.sessionHistory.length - 1]?.className;
+      // Student matches if their classId is one of the matching IDs, legacy string name, or archived session className
+      return (
+        matchingClassIds.includes(student.classId) ||
+        (student.classId && student.classId.trim().toLowerCase() === selectedClass.trim().toLowerCase()) ||
+        (lastHistClass && lastHistClass.trim().toLowerCase() === selectedClass.trim().toLowerCase())
+      );
     })();
       const matchesSection = (selectedSection === 'All' || !selectedSection) || student.sectionId === selectedSection;
       
@@ -185,12 +190,13 @@ const Students: React.FC = () => {
            return 0;
         }
       });
-  }, [students, searchTerm, selectedClass, selectedSection, role, teacherFallback]);
+  }, [students, classes, searchTerm, selectedClass, selectedSection, role, teacherFallback]);
 
   
   const handleExport = () => {
     const dataToExport = filteredStudents.map(s => {
-      const clsName = classes.find(c => c.id === s.classId || c.className === s.classId)?.className || s.classId || '';
+      const lastHistClass = s.sessionHistory?.[s.sessionHistory.length - 1]?.className;
+      const clsName = classes.find(c => c.id === s.classId || c.className === s.classId)?.className || lastHistClass || s.classId || '';
       return {
         'Admission No': s.admissionNo || '',
         'Roll No': s.rollNumber || '',
@@ -200,13 +206,13 @@ const Students: React.FC = () => {
         'Date of Birth': s.dob || '',
         'Class': clsName,
         'Section': s.sectionId || '',
-        'Status': s.status || 'Active',
-        'Father Name': s.fatherName || '',
+        'Status': s.status === 'Inactive' && s.alumniStatus ? `${s.alumniStatus} (${s.leftSession || s.session || ''})` : (s.status || 'Active'),
+        'Father Name': s.parentName || (s as any).fatherName || '',
         'Mother Name': s.motherName || '',
         'Phone Number': s.phone || ''
       };
     });
-    exportToCSV(dataToExport.sort((a, b) => a['Class'].localeCompare(b['Class']) || a['Section'].localeCompare(b['Section']) || (a['Roll No'] || 0) - (b['Roll No'] || 0)), `Students_Directory_${selectedClass === 'All' ? 'All' : selectedClass}`);
+    exportToCSV(dataToExport.sort((a, b) => a['Class'].localeCompare(b['Class']) || a['Section'].localeCompare(b['Section']) || Number(a['Roll No'] || 0) - Number(b['Roll No'] || 0)), `Students_Directory_${selectedClass === 'All' ? 'All' : selectedClass}`);
   };
 
   return (

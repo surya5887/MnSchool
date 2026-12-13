@@ -2,6 +2,7 @@ import { collection, addDoc, getDocs, getDoc, query, deleteDoc, doc, updateDoc, 
 import { db } from '../lib/firebase';
 import { addTransaction } from './financeService';
 import { bumpSyncVersion, cachedFetch, invalidateCachePrefix } from '../lib/erpCache';
+import { resolveActiveSession } from './settingsService';
 
 export interface BookData {
   id?: string;
@@ -63,7 +64,7 @@ export interface ReadingRoomLogData {
 // ----------------- BOOKS -----------------
 
 export const addBook = async (data: Omit<BookData, 'id'>) => {
-  const activeSession = localStorage.getItem('activeSession');
+  const activeSession = await resolveActiveSession();
   if (activeSession && !data.session) data.session = activeSession;
   const docRef = await addDoc(collection(db, 'library_books'), data);
   await invalidateCachePrefix('library:');
@@ -72,7 +73,7 @@ export const addBook = async (data: Omit<BookData, 'id'>) => {
 };
 
 export const getBooks = async (forceRefresh = false): Promise<BookData[]> => {
-  const activeSession = localStorage.getItem('activeSession');
+  const activeSession = await resolveActiveSession();
   return await cachedFetch<BookData[]>(
     `library:books:${activeSession || 'ALL'}`,
     'library',
@@ -103,7 +104,7 @@ export const deleteBook = async (id: string) => {
 // ----------------- EXTERNAL MEMBERS -----------------
 
 export const addExternalMember = async (data: Omit<ExternalMemberData, 'id'>, registrationFee: number) => {
-  const activeSession = localStorage.getItem('activeSession');
+  const activeSession = await resolveActiveSession();
   if (activeSession && !data.session) data.session = activeSession;
   const docRef = await addDoc(collection(db, 'library_external_members'), data);
   await invalidateCachePrefix('library:');
@@ -124,7 +125,7 @@ export const addExternalMember = async (data: Omit<ExternalMemberData, 'id'>, re
 };
 
 export const getExternalMembers = async (forceRefresh = false): Promise<ExternalMemberData[]> => {
-  const activeSession = localStorage.getItem('activeSession');
+  const activeSession = await resolveActiveSession();
   return await cachedFetch<ExternalMemberData[]>(
     `library:ext_members:${activeSession || 'ALL'}`,
     'library',
@@ -143,7 +144,7 @@ export const getExternalMembers = async (forceRefresh = false): Promise<External
 // ----------------- CIRCULATION -----------------
 
 export const issueBook = async (data: Omit<CirculationLogData, 'id'>) => {
-  const activeSession = localStorage.getItem('activeSession');
+  const activeSession = await resolveActiveSession();
   if (activeSession && !data.session) data.session = activeSession;
 
   const bookRef = doc(db, 'library_books', data.bookId);
@@ -198,7 +199,7 @@ export const returnBook = async (circulationId: string, bookId: string, fineAmou
 };
 
 export const getCirculationLogs = async (forceRefresh = false): Promise<CirculationLogData[]> => {
-  const activeSession = localStorage.getItem('activeSession');
+  const activeSession = await resolveActiveSession();
   return await cachedFetch<CirculationLogData[]>(
     `library:circulation:${activeSession || 'ALL'}`,
     'library',
@@ -217,7 +218,7 @@ export const getCirculationLogs = async (forceRefresh = false): Promise<Circulat
 // ----------------- READING ROOM -----------------
 
 export const checkInReadingRoom = async (data: Omit<ReadingRoomLogData, 'id'>) => {
-  const activeSession = localStorage.getItem('activeSession');
+  const activeSession = await resolveActiveSession();
   if (activeSession && !data.session) data.session = activeSession;
   const docRef = await addDoc(collection(db, 'library_reading_room'), data);
   await invalidateCachePrefix('library:');
@@ -234,7 +235,7 @@ export const checkOutReadingRoom = async (logId: string) => {
 };
 
 export const getReadingRoomLogs = async (forceRefresh = false): Promise<ReadingRoomLogData[]> => {
-  const activeSession = localStorage.getItem('activeSession');
+  const activeSession = await resolveActiveSession();
   return await cachedFetch<ReadingRoomLogData[]>(
     `library:reading_room:${activeSession || 'ALL'}`,
     'library',

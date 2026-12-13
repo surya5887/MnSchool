@@ -26,6 +26,9 @@ const Login: React.FC = () => {
       if (s) {
         setSchoolSettings(s);
         applySchoolBranding(s);
+        if (s.activeSession) {
+          try { localStorage.setItem('activeSession', s.activeSession); } catch { /* ignore */ }
+        }
       }
     }).catch(() => {});
   }, []);

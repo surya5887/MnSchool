@@ -24,6 +24,7 @@ import {
   invalidateCachePrefix,
   patchCachedArray,
 } from '../lib/erpCache';
+import { resolveActiveSession } from './settingsService';
 
 const TRANSACTIONS_COLLECTION = 'transactions';
 const getTxnSessionKey = (session: string | null) => `transactions:${session || 'ALL'}`;
@@ -93,7 +94,7 @@ export const addTransaction = async (data: TransactionData, isAuto: boolean = fa
       createdAt: data.createdAt || new Date().toISOString(),
       updatedAt: Date.now(),
     };
-    const activeSession = localStorage.getItem('activeSession');
+    const activeSession = await resolveActiveSession();
     if (activeSession && !payload.session) {
       payload.session = activeSession;
     }
@@ -115,6 +116,7 @@ export const addTransaction = async (data: TransactionData, isAuto: boolean = fa
       newVer,
       (list) => [created, ...list]
     );
+    await invalidateCachePrefix('transactions:ALL');
     await invalidateCachePrefix('txn_entity:');
     await autoLog(
       payload.type === "Charge"
@@ -132,7 +134,7 @@ export const addTransaction = async (data: TransactionData, isAuto: boolean = fa
 
 export const batchAddTransactions = async (items: TransactionData[]): Promise<string[]> => {
   if (items.length === 0) return [];
-  const activeSession = localStorage.getItem('activeSession');
+  const activeSession = await resolveActiveSession();
   const nowIso = new Date().toISOString();
   const nowMs = Date.now();
   const createdList: TransactionData[] = [];
@@ -164,6 +166,7 @@ export const batchAddTransactions = async (items: TransactionData[]): Promise<st
     ...createdList,
     ...list,
   ]);
+  await invalidateCachePrefix('transactions:ALL');
   await invalidateCachePrefix('txn_entity:');
   return createdList.map((c) => c.id!).filter(Boolean);
 };
@@ -181,13 +184,20 @@ export const updateTransaction = async (id: string, updateData: Partial<Transact
       serverUpdatedAt: serverTimestamp(),
     } as any);
     const newVer = await bumpSyncVersion('transactions');
-    const activeSession = localStorage.getItem('activeSession');
-    await patchCachedArray<TransactionData>(
-      getTxnSessionKey(activeSession),
-      'transactions',
-      newVer,
-      (list) => list.map((t) => (t.id === id ? { ...t, ...payload } : t))
-    );
+    const activeSession = await resolveActiveSession();
+    const sessionKey = getTxnSessionKey(activeSession);
+    const cached = await getCacheEntry<TransactionData[]>(sessionKey);
+    if (cached && cached.value.some((t) => t.id === id)) {
+      await patchCachedArray<TransactionData>(
+        sessionKey,
+        'transactions',
+        newVer,
+        (list) => list.map((t) => (t.id === id ? { ...t, ...payload } : t))
+      );
+      await invalidateCachePrefix('transactions:ALL');
+    } else {
+      await invalidateCachePrefix('transactions:');
+    }
     await invalidateCachePrefix('txn_entity:');
   } catch (error) {
     console.error("Error updating transaction: ", error);
@@ -200,14 +210,21 @@ export const deleteTransaction = async (id: string) => {
     await deleteDoc(doc(db, TRANSACTIONS_COLLECTION, id));
     const versions = await getSyncVersions();
     const newDelVer = await bumpSyncVersion('transactionsDelete');
-    const activeSession = localStorage.getItem('activeSession');
-    await patchCachedArray<TransactionData>(
-      getTxnSessionKey(activeSession),
-      'transactions',
-      versions.transactions ?? 0,
-      (list) => list.filter((t) => t.id !== id),
-      newDelVer
-    );
+    const activeSession = await resolveActiveSession();
+    const sessionKey = getTxnSessionKey(activeSession);
+    const cached = await getCacheEntry<TransactionData[]>(sessionKey);
+    if (cached && cached.value.some((t) => t.id === id)) {
+      await patchCachedArray<TransactionData>(
+        sessionKey,
+        'transactions',
+        versions.transactions ?? 0,
+        (list) => list.filter((t) => t.id !== id),
+        newDelVer
+      );
+      await invalidateCachePrefix('transactions:ALL');
+    } else {
+      await invalidateCachePrefix('transactions:');
+    }
     await invalidateCachePrefix('txn_entity:');
   } catch (error) {
     console.error("Error deleting transaction: ", error);
@@ -227,14 +244,22 @@ export const deleteTransactionsBatch = async (ids: string[]) => {
     const versions = await getSyncVersions();
     const newDelVer = await bumpSyncVersion('transactionsDelete');
     const idSet = new Set(ids);
-    const activeSession = localStorage.getItem('activeSession');
-    await patchCachedArray<TransactionData>(
-      getTxnSessionKey(activeSession),
-      'transactions',
-      versions.transactions ?? 0,
-      (list) => list.filter((t) => !t.id || !idSet.has(t.id)),
-      newDelVer
-    );
+    const activeSession = await resolveActiveSession();
+    const sessionKey = getTxnSessionKey(activeSession);
+    const cached = await getCacheEntry<TransactionData[]>(sessionKey);
+    const cachedIds = new Set((cached?.value || []).map((t) => t.id).filter(Boolean));
+    if (cached && ids.every((id) => cachedIds.has(id))) {
+      await patchCachedArray<TransactionData>(
+        sessionKey,
+        'transactions',
+        versions.transactions ?? 0,
+        (list) => list.filter((t) => !t.id || !idSet.has(t.id)),
+        newDelVer
+      );
+      await invalidateCachePrefix('transactions:ALL');
+    } else {
+      await invalidateCachePrefix('transactions:');
+    }
     await invalidateCachePrefix('txn_entity:');
   } catch (error) {
     console.error("Error batch deleting transactions: ", error);
@@ -271,7 +296,7 @@ export const getTransactions = async (
     const requestedAllSessions = filters?.session === 'ALL';
     const targetSession = requestedAllSessions
       ? null
-      : filters?.session || localStorage.getItem('activeSession');
+      : filters?.session || (await resolveActiveSession());
 
     // Targeted per-student or per-staff lookup:
     // 1. If session list is already cached & synced, slice locally at 0 reads!

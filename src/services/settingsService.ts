@@ -70,6 +70,38 @@ export const saveSchoolSettings = async (settings: Partial<SchoolSettingsData> &
   }
 };
 
+let activeSessionPromise: Promise<string | null> | null = null;
+
+/**
+ * Resolves the current academic session reliably even on fresh browsers or
+ * child-first mounts before Layout finishes loading settings.
+ */
+export const resolveActiveSession = async (): Promise<string | null> => {
+  try {
+    const cached = localStorage.getItem('activeSession');
+    if (cached) return cached;
+  } catch { /* ignore storage errors */ }
+
+  if (!activeSessionPromise) {
+    activeSessionPromise = getSchoolSettings()
+      .then((settings) => {
+        const session = settings?.activeSession || null;
+        if (session) {
+          try {
+            localStorage.setItem('activeSession', session);
+          } catch { /* ignore */ }
+        }
+        return session;
+      })
+      .catch(() => null)
+      .finally(() => {
+        activeSessionPromise = null;
+      });
+  }
+
+  return activeSessionPromise;
+};
+
 export const patchLocalSettingsCache = async (partial: Partial<SchoolSettingsData>) => {
   try {
     const versions = await getSyncVersions();

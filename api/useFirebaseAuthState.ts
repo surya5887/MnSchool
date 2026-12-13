@@ -58,6 +58,7 @@ export const useFirebaseAuthState = async (sessionId: string) => {
   const bundleMeta = new Map<string, { category: string; ids: Set<string> }>();
   const pendingWrites = new Set<Promise<void>>();
   const writeChains = new Map<string, Promise<void>>();
+  const queuedBundles = new Set<string>();
   const legacyRefsToCleanup: DocumentReference[] = [];
 
   const getCategoryMap = (category: string): Map<string, any> => {
@@ -174,10 +175,17 @@ export const useFirebaseAuthState = async (sessionId: string) => {
   const persistBundle = (bundleDocId: string) => {
     const meta = bundleMeta.get(bundleDocId);
     if (!meta) return Promise.resolve();
-    const { category, ids } = meta;
-    const catMap = getCategoryMap(category);
+    if (queuedBundles.has(bundleDocId)) {
+      return writeChains.get(bundleDocId) || Promise.resolve();
+    }
+    queuedBundles.add(bundleDocId);
 
     return enqueueWrite(bundleDocId, async () => {
+      queuedBundles.delete(bundleDocId);
+      const currentMeta = bundleMeta.get(bundleDocId);
+      if (!currentMeta) return;
+      const { category, ids } = currentMeta;
+      const catMap = getCategoryMap(category);
       const itemsObj: Record<string, string> = {};
       for (const id of ids) {
         if (catMap.has(id)) {

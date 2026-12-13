@@ -1,16 +1,14 @@
 import React, { useEffect, useState, useMemo } from 'react';
 import { Navigate } from 'react-router-dom';
-import Loader from '../components/Loader';
 import { motion } from 'framer-motion';
-import { Users, GraduationCap, IndianRupee, TrendingUp, Clock, AlertTriangle, FileText, CheckCircle2, BarChart2, Activity, Calendar, PieChart as PieChartIcon, School, UserCheck, Shield } from 'lucide-react';
+import { Users, IndianRupee, TrendingUp, Clock, FileText, CheckCircle2, BarChart2, Activity, PieChart as PieChartIcon, School, UserCheck, Shield } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, ResponsiveContainer, PieChart, Pie, Cell, Legend } from 'recharts';
 import { getStudents, type StudentData } from '../services/studentService';
-import { getTransactions, batchAddTransactions, type TransactionData } from '../services/financeService';
+import { getTransactions, type TransactionData } from '../services/financeService';
 import { getStaff, type StaffData } from '../services/staffService';
 import { getClasses, type ClassData } from '../services/classService';
 import { getAttendanceForDate } from '../services/attendanceService';
 import { getSchoolSettings, saveSchoolSettings, type SchoolSettingsData } from '../services/settingsService';
-import { getVehicles, type VehicleData } from '../services/transportService';
 import {
   getAllTimetables,
   getAllTimetableStructures,
@@ -60,9 +58,7 @@ const Dashboard: React.FC = () => {
   const [classes, setClasses] = useState<ClassData[]>([]);
   const [todayAttendance, setTodayAttendance] = useState<Record<string, string>>({});
   const [settings, setSettings] = useState<SchoolSettingsData | null>(null);
-  const [vehicles, setVehicles] = useState<VehicleData[]>([]);
   const [loading, setLoading] = useState(true);
-  const [billingLoading, setBillingLoading] = useState(false);
   const [allTimetables, setAllTimetables] = useState<TimetableEntry[]>([]);
   const [allStructures, setAllStructures] = useState<Record<string, TimetableStructure>>({});
   const [showLectureModal, setShowLectureModal] = useState(false);
@@ -124,13 +120,12 @@ const Dashboard: React.FC = () => {
           });
           setTodayAttendance(attendanceMap);
         } else {
-          const [studentsData, staffData, txnsData, classesData, settingsData, vehiclesData, dailyAtt] = await Promise.all([
+          const [studentsData, staffData, txnsData, classesData, settingsData, dailyAtt] = await Promise.all([
             getStudents(),
             getStaff(),
             getTransactions(),
             getClasses(),
             getSchoolSettings(),
-            getVehicles(),
             getAttendanceForDate(today),
           ]);
 
@@ -139,7 +134,6 @@ const Dashboard: React.FC = () => {
           setTransactions(txnsData);
           setClasses(classesData);
           setSettings(settingsData);
-          setVehicles(vehiclesData);
 
           const attendanceMap: Record<string, string> = {};
           dailyAtt.forEach(record => {
@@ -159,39 +153,6 @@ const Dashboard: React.FC = () => {
     };
     fetchData();
   }, []);
-
-  const handleGenerateMonthlyFees = async () => {
-    const currentMonthStr = new Date().toLocaleString('default', { month: 'long', year: 'numeric' });
-    if (!window.confirm(`Are you sure you want to generate automated fees for ${currentMonthStr}?`)) return;
-    setBillingLoading(true);
-    try {
-      const todayStr = new Date().toISOString().split('T')[0];
-      const toCreate: TransactionData[] = [];
-      for (const student of students) {
-        if (student.status === 'Inactive') continue;
-        const studentClass = classes.find(c => c.id === student.classId || c.className === student.classId);
-        if (studentClass && studentClass.monthlyBaseFee) {
-          toCreate.push({
-            type: 'Charge',
-            category: 'Monthly Tuition Fee',
-            amount: studentClass.monthlyBaseFee,
-            date: todayStr,
-            description: `Tuition Fee for ${currentMonthStr}`,
-            studentId: student.id,
-            chargeType: 'Tuition Fee'
-          });
-        }
-      }
-      await batchAddTransactions(toCreate);
-      alert(`Successfully generated ${toCreate.length} fee records for ${currentMonthStr}.`);
-      window.location.reload();
-    } catch (err) {
-      console.error(err);
-      alert('Error generating fees');
-    } finally {
-      setBillingLoading(false);
-    }
-  };
 
   const analyticsData = useMemo(() => {
     if (isTeacher) return null;

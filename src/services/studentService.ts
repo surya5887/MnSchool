@@ -24,6 +24,7 @@ import {
   invalidateCachePrefix,
   patchCachedArray,
 } from '../lib/erpCache';
+import { resolveActiveSession } from './settingsService';
 
 const STUDENTS_COLLECTION = 'students';
 const getStudentsCacheKey = (session: string | null) => `students:${session || 'ALL'}`;
@@ -118,7 +119,7 @@ export const addStudent = async (studentData: StudentData) => {
     // Hash the password securely
     payload.password = bcrypt.hashSync(payload.password, 10);
 
-    const activeSession = localStorage.getItem('activeSession');
+    const activeSession = await resolveActiveSession();
     if (activeSession && !payload.session) {
       payload.session = activeSession;
     }
@@ -157,7 +158,7 @@ export const getStudents = async (
   forceRefresh = false
 ): Promise<StudentData[]> => {
   try {
-    const activeSession = filters?.session || localStorage.getItem('activeSession');
+    const activeSession = filters?.session || (await resolveActiveSession());
 
     const sessionStudents = await deltaSyncSessionList<StudentData>({
       cacheKey: getStudentsCacheKey(activeSession),
@@ -218,7 +219,7 @@ export const getAlumniStudents = async (forceRefresh = false): Promise<StudentDa
 export const getStudentById = async (id: string, forceRefresh = false): Promise<StudentData | null> => {
   try {
     if (!forceRefresh) {
-      const activeSession = localStorage.getItem('activeSession');
+      const activeSession = await resolveActiveSession();
       const versions = await getSyncVersions();
       const cached = await getCacheEntry<StudentData[]>(getStudentsCacheKey(activeSession));
       if (
@@ -253,14 +254,20 @@ export const updateStudent = async (id: string, updateData: Partial<StudentData>
     const docRef = doc(db, STUDENTS_COLLECTION, id);
     await updateDoc(docRef, { ...payload, serverUpdatedAt: serverTimestamp() } as any);
     const newVer = await bumpSyncVersion('students');
-    const activeSession = localStorage.getItem('activeSession');
-    await patchCachedArray<StudentData>(
-      getStudentsCacheKey(activeSession),
-      'students',
-      newVer,
-      (list) => list.map((s) => (s.id === id ? { ...s, ...payload } : s))
-    );
-    await invalidateCachePrefix('students:alumni');
+    const activeSession = await resolveActiveSession();
+    const sessionKey = getStudentsCacheKey(activeSession);
+    const cached = await getCacheEntry<StudentData[]>(sessionKey);
+    if (cached && cached.value.some((s) => s.id === id)) {
+      await patchCachedArray<StudentData>(
+        sessionKey,
+        'students',
+        newVer,
+        (list) => list.map((s) => (s.id === id ? { ...s, ...payload } : s))
+      );
+      await invalidateCachePrefix('students:alumni');
+    } else {
+      await invalidateCachePrefix('students:');
+    }
   } catch (error) {
     console.error("Error updating student: ", error);
     throw error;
@@ -272,15 +279,21 @@ export const deleteStudent = async (id: string) => {
     await deleteDoc(doc(db, STUDENTS_COLLECTION, id));
     const versions = await getSyncVersions();
     const newDelVer = await bumpSyncVersion('studentsDelete');
-    const activeSession = localStorage.getItem('activeSession');
-    await patchCachedArray<StudentData>(
-      getStudentsCacheKey(activeSession),
-      'students',
-      versions.students ?? 0,
-      (list) => list.filter((s) => s.id !== id),
-      newDelVer
-    );
-    await invalidateCachePrefix('students:alumni');
+    const activeSession = await resolveActiveSession();
+    const sessionKey = getStudentsCacheKey(activeSession);
+    const cached = await getCacheEntry<StudentData[]>(sessionKey);
+    if (cached && cached.value.some((s) => s.id === id)) {
+      await patchCachedArray<StudentData>(
+        sessionKey,
+        'students',
+        versions.students ?? 0,
+        (list) => list.filter((s) => s.id !== id),
+        newDelVer
+      );
+      await invalidateCachePrefix('students:alumni');
+    } else {
+      await invalidateCachePrefix('students:');
+    }
   } catch (error) {
     console.error("Error deleting student: ", error);
     throw error;
@@ -299,15 +312,22 @@ export const deleteStudentsBatch = async (ids: string[]) => {
     const versions = await getSyncVersions();
     const newDelVer = await bumpSyncVersion('studentsDelete');
     const idSet = new Set(ids);
-    const activeSession = localStorage.getItem('activeSession');
-    await patchCachedArray<StudentData>(
-      getStudentsCacheKey(activeSession),
-      'students',
-      versions.students ?? 0,
-      (list) => list.filter((s) => !s.id || !idSet.has(s.id)),
-      newDelVer
-    );
-    await invalidateCachePrefix('students:alumni');
+    const activeSession = await resolveActiveSession();
+    const sessionKey = getStudentsCacheKey(activeSession);
+    const cached = await getCacheEntry<StudentData[]>(sessionKey);
+    const cachedIds = new Set((cached?.value || []).map((s) => s.id).filter(Boolean));
+    if (cached && ids.every((id) => cachedIds.has(id))) {
+      await patchCachedArray<StudentData>(
+        sessionKey,
+        'students',
+        versions.students ?? 0,
+        (list) => list.filter((s) => !s.id || !idSet.has(s.id)),
+        newDelVer
+      );
+      await invalidateCachePrefix('students:alumni');
+    } else {
+      await invalidateCachePrefix('students:');
+    }
   } catch (error) {
     console.error("Error batch deleting students: ", error);
     throw error;
@@ -326,13 +346,19 @@ export const updateStudentPassword = async (id: string, password: string) => {
     serverUpdatedAt: serverTimestamp(),
   });
   const newVer = await bumpSyncVersion('students');
-  const activeSession = localStorage.getItem('activeSession');
-  await patchCachedArray<StudentData>(
-    getStudentsCacheKey(activeSession),
-    'students',
-    newVer,
-    (list) => list.map((s) => (s.id === id ? { ...s, password: hashed, updatedAt } : s))
-  );
+  const activeSession = await resolveActiveSession();
+  const sessionKey = getStudentsCacheKey(activeSession);
+  const cached = await getCacheEntry<StudentData[]>(sessionKey);
+  if (cached && cached.value.some((s) => s.id === id)) {
+    await patchCachedArray<StudentData>(
+      sessionKey,
+      'students',
+      newVer,
+      (list) => list.map((s) => (s.id === id ? { ...s, password: hashed, updatedAt } : s))
+    );
+  } else {
+    await invalidateCachePrefix('students:');
+  }
 };
 
 export interface PromotionMappingItem {

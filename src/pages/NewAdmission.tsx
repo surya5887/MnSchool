@@ -5,7 +5,7 @@ import { addStudent, type StudentData } from '../services/studentService';
 import { getClasses, type ClassData, getSequenceIndex } from '../services/classService';
 import { getVehicles } from '../services/transportService';
 import { getSchoolSettings, saveSchoolSettings } from '../services/settingsService';
-import { uploadImageToCloudinary } from '../lib/cloudinary';
+import { uploadImageToCloudinary, uploadFileToCloudinary } from '../lib/cloudinary';
 import { useNavigate } from 'react-router-dom';
 import Cropper from 'react-easy-crop';
 import PhoneInputModule from 'react-phone-input-2';
@@ -387,17 +387,21 @@ const NewAdmission: React.FC = () => {
 
       const documents: { name: string; url: string }[] = [];
       if (birthCertFile) {
-        const url = await uploadImageToCloudinary(birthCertFile);
+        const url = await uploadFileToCloudinary(birthCertFile);
         documents.push({ name: 'Birth Certificate', url });
       }
+      if (aadharFile) {
+        const url = await uploadFileToCloudinary(aadharFile);
+        documents.push({ name: 'Aadhar Card', url });
+      }
       if (tcFile) {
-        const url = await uploadImageToCloudinary(tcFile);
+        const url = await uploadFileToCloudinary(tcFile);
         documents.push({ name: 'TC / Marksheet', url });
       }
       
       for (const doc of customDocs) {
         if (doc.file) {
-          const url = await uploadImageToCloudinary(doc.file);
+          const url = await uploadFileToCloudinary(doc.file);
           documents.push({ name: doc.name, url });
         }
       }

@@ -454,6 +454,6 @@ export const patchCachedArray = async <T extends { id?: string }>(
   const nextList = mutator([...existing.value]);
   await setCacheEntry(cacheKey, nextList, newVersion, {
     deleteVersion: deleteVersion ?? existing.deleteVersion,
-    lastSyncAt: existing.lastSyncAt ?? Date.now(),
+    lastSyncAt: existing.lastSyncAt ?? 0,
   });
 };
