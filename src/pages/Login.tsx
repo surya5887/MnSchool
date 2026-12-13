@@ -65,6 +65,10 @@ const Login: React.FC = () => {
         const adminSnap = await getDocs(adminQ);
         if (!adminSnap.empty) {
           const adminDoc = adminSnap.docs[0];
+          if (['Inactive', 'Resigned'].includes(adminDoc.data().status)) {
+            setError('This staff account is inactive. Contact administration.');
+            return;
+          }
           const isValid = await verifyPassword(password, adminDoc.data().password, adminDoc.ref);
           if (isValid) {
             saveSession({ role: adminDoc.data().role || 'Principal', id: adminDoc.id, name: adminDoc.data().name });
@@ -79,6 +83,10 @@ const Login: React.FC = () => {
         const staffSnap = await getDocs(staffQ);
         if (!staffSnap.empty) {
           const staffDoc = staffSnap.docs[0];
+          if (['Inactive', 'Resigned'].includes(staffDoc.data().status)) {
+            setError('This teacher account is inactive. Contact administration.');
+            return;
+          }
           const isValid = await verifyPassword(password, staffDoc.data().password, staffDoc.ref);
           if (isValid) {
             saveSession({ 
@@ -167,16 +175,16 @@ const Login: React.FC = () => {
           border: 1px solid rgba(255, 255, 255, 0.3);
           border-radius: 24px;
           padding: 32px;
-          }
-          @media (max-width: 480px) {
-            .glass-card {
-              padding: 24px 16px;
-            }
           box-shadow: 0 30px 60px rgba(0, 0, 0, 0.2), inset 0 0 0 1px rgba(255,255,255,0.1);
           color: white;
           overflow: hidden;
           transform: translateZ(0);
           backface-visibility: hidden;
+        }
+        @media (max-width: 480px) {
+          .glass-card {
+            padding: 24px 16px;
+          }
         }
         .glass-card::before {
           content: '';

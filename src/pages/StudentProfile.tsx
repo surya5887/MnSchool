@@ -3,7 +3,7 @@ import React, { useEffect, useState, useRef } from 'react';
 import Loader from '../components/Loader';
 import { useParams, useNavigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
-import { IndianRupee, Plus, FileText, AlertTriangle, ArrowLeft, Camera, X, Edit, Save, Trash2, Printer, GraduationCap, User, Phone, Calendar, Activity, MapPin, Mail, Hash, Shield, Bus, Heart, Users, CheckCircle, Droplet, Clock, Send, Circle, XCircle, CreditCard } from 'lucide-react';
+import { IndianRupee, Plus, FileText, AlertTriangle, ArrowLeft, Camera, X, Edit, Save, Trash2, Printer, GraduationCap, User, Phone, Calendar, Activity, MapPin, Mail, Hash, Shield, Bus, Users, CheckCircle, Droplet, Clock, Circle, XCircle, CreditCard } from 'lucide-react';
 import { getStudentById, updateStudent, type StudentData } from '../services/studentService';
 import { getClasses, type ClassData } from '../services/classService';
 import { uploadImageToCloudinary, uploadFileToCloudinary } from '../lib/cloudinary';
@@ -11,8 +11,6 @@ import { generateNativePdfReceiptBase64 } from '../lib/pdfGenerator';
 import { pickStudentPhone, formatWhatsAppPhone, parseWhatsAppApiResponse } from '../lib/whatsappPhone';
 import { QRCodeSVG } from 'qrcode.react';
 
-import html2canvas from 'html2canvas';
-import jsPDF from 'jspdf';
 import Cropper from 'react-easy-crop';
 import { getTransactions, addTransaction, deleteTransaction, updateTransaction, type TransactionData } from '../services/financeService';
 import { getSchoolSettings, resolveActiveSession, saveSchoolSettings } from '../services/settingsService';
@@ -429,15 +427,6 @@ const StudentProfile: React.FC = () => {
     }
   };
 
-  const handleEditToggle = () => {
-    if (isEditing) {
-      setEditData(student || {});
-      setNewPhotoFile(null);
-      setNewPhotoPreview(null);
-    }
-    setIsEditing(!isEditing);
-  };
-
   const handleToggleStatus = async () => {
     if (!id || !student || !['Admin', 'Principal', 'Manager', 'Super Admin'].includes(role)) return;
     try {
@@ -539,13 +528,6 @@ const StudentProfile: React.FC = () => {
   if (!student) return <div>Student not found.</div>;
 
   const studentSpecificRecords = attendanceRecords.filter(r => r.records[id!] === 'Present' || r.records[id!] === 'Absent');
-
-  const previousDues = student.previousDues || 0;
-  const previousPaidAmount = student.previousPaidAmount || 0;
-  const previousPending = previousDues - previousPaidAmount;
-
-  // Filter out any transaction that has 'Previous' in it if we want, but since they are added manually,
-  // we just use the transactions array.
 
   const sortedTransactions = [...transactions].sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
 

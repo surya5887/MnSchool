@@ -175,7 +175,7 @@ const Classes: React.FC = () => {
               // Ensure there's at least one section to map over, fallback to 'A' if empty
               const sections = c.sections && c.sections.length > 0 ? c.sections : ['A'];
               return sections.map(section => {
-                const studentCount = students.filter(s => (s.classId === c.id || (s.classId && c.className && s.classId.trim().toLowerCase() === c.className.trim().toLowerCase())) && (s.sectionId || '').trim().toLowerCase() === (section || '').trim().toLowerCase()).length;
+                const studentCount = students.filter(s => (s.status === 'Active' || !s.status) && (s.classId === c.id || (s.classId && c.className && s.classId.trim().toLowerCase() === c.className.trim().toLowerCase())) && (s.sectionId || '').trim().toLowerCase() === (section || '').trim().toLowerCase()).length;
                 return (
                   <motion.div
                     key={`${c.id}-${section}`}

@@ -1,10 +1,11 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { UserPlus, Upload, Save, FileText, Camera, Check, Plus, Trash2, X, Info } from 'lucide-react';
+import { UserPlus, Save, FileText, Camera, Check, Plus, Trash2, X, Info } from 'lucide-react';
 import { addStudent, type StudentData } from '../services/studentService';
+import { addTransaction } from '../services/financeService';
 import { getClasses, type ClassData, getSequenceIndex } from '../services/classService';
 import { getVehicles } from '../services/transportService';
-import { getSchoolSettings, saveSchoolSettings } from '../services/settingsService';
+import { getSchoolSettings, resolveActiveSession, saveSchoolSettings } from '../services/settingsService';
 import { uploadImageToCloudinary, uploadFileToCloudinary } from '../lib/cloudinary';
 import { useNavigate } from 'react-router-dom';
 import Cropper from 'react-easy-crop';
@@ -232,6 +233,10 @@ const NewAdmission: React.FC = () => {
         if (settings?.admissionDocuments) {
           setCustomDocs(settings.admissionDocuments.map(name => ({ id: Date.now().toString() + Math.random(), name, file: null })));
         }
+        const activeSess = settings?.activeSession || (await resolveActiveSession());
+        if (activeSess) {
+          setFormData(prev => (prev.session ? prev : { ...prev, session: activeSess }));
+        }
       } catch(error) {
         console.error("Error fetching settings", error);
       }
@@ -421,7 +426,37 @@ const NewAdmission: React.FC = () => {
         previousSession: admissionType === 'Old' ? (formData.previousSession || '') : '',
       };
 
-      await addStudent(newStudent);
+      const newStudentId = await addStudent(newStudent);
+
+      if (admissionType === 'Old') {
+        const prevDue = Number(formData.previousDues) || 0;
+        const prevAdv = Number(formData.previousPaidAmount) || 0;
+        const netPrevious = Math.round(prevDue - prevAdv);
+        const txnSession = newStudent.session || (await resolveActiveSession()) || undefined;
+        const prevLabel = formData.previousSession || 'Previous Session';
+        if (netPrevious > 0) {
+          await addTransaction({
+            type: 'Charge',
+            category: 'Previous Session Dues',
+            chargeType: 'Opening Balance',
+            amount: netPrevious,
+            date: new Date().toISOString(),
+            description: `Opening Pending Dues carried from ${prevLabel}`,
+            studentId: newStudentId,
+            session: txnSession,
+          });
+        } else if (netPrevious < 0) {
+          await addTransaction({
+            type: 'Discount',
+            category: 'Advance Balance Carryforward',
+            amount: Math.abs(netPrevious),
+            date: new Date().toISOString(),
+            description: `Opening Advance Balance carried from ${prevLabel}`,
+            studentId: newStudentId,
+            session: txnSession,
+          });
+        }
+      }
       
       // Clear draft on success
       const existingStr = localStorage.getItem('admission_drafts');
@@ -546,7 +581,13 @@ const NewAdmission: React.FC = () => {
               <div className="form-grid">
                 <div>
                   <label>Class *</label>
-                  <select name="classId" value={formData.classId || ''} onChange={handleInputChange} className="glass-input" required>
+                  <select
+                    name="classId"
+                    value={classes.find(x => x.id === formData.classId)?.className || formData.classId || ''}
+                    onChange={handleClassChange}
+                    className="glass-input"
+                    required
+                  >
                     <option value="">Select Class</option>
                     {uniqueClasses.map(c => <option key={c.className} value={c.className}>{c.className}</option>)}
                   </select>
@@ -568,7 +609,7 @@ const NewAdmission: React.FC = () => {
                 </div>
                 <div>
                   <label>Session</label>
-                  <input type="text" name="session" value={formData.session || '2026-2027'} onChange={handleInputChange} className="glass-input" />
+                  <input type="text" name="session" value={formData.session || ''} onChange={handleInputChange} className="glass-input" placeholder="e.g. 2026-2027" />
                 </div>
                 <div>
                   <label>Admission Date</label>
@@ -744,7 +785,7 @@ const NewAdmission: React.FC = () => {
                 </div>
                 <div style={{ gridColumn: '1 / -1' }}>
                   <label>Full Residential Address</label>
-                  <textarea name="address" value={formData.address || ''} onChange={handleInputChange} className="glass-input" style={{ width: '100%', minHeight: '80px', resize: 'vertical' }} placeholder="Enter complete address"></textarea>
+                  <textarea name="address" value={formData.address || ''} onChange={e => setFormData(prev => ({ ...prev, address: e.target.value }))} className="glass-input" style={{ width: '100%', minHeight: '80px', resize: 'vertical' }} placeholder="Enter complete address"></textarea>
                 </div>
               </div>
             </div>

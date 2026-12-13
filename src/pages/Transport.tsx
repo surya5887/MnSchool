@@ -5,12 +5,14 @@ import { Bus, MapPin, Users, Plus, AlertCircle, Trash2, Edit, Save, X, Phone, Ch
 import Modal from '../components/Modal';
 import { getVehicles, addVehicle, updateVehicle, deleteVehicle, logTransportExpense, type VehicleData } from '../services/transportService';
 import { getStudents, type StudentData } from '../services/studentService';
+import { getClasses, type ClassData } from '../services/classService';
 import { getTransactions, deleteTransaction, updateTransaction, type TransactionData } from '../services/financeService';
 import toast from 'react-hot-toast';
 
 const Transport: React.FC = () => {
   const [vehicles, setVehicles] = useState<VehicleData[]>([]);
   const [students, setStudents] = useState<StudentData[]>([]);
+  const [classes, setClasses] = useState<ClassData[]>([]);
   const [transactions, setTransactions] = useState<TransactionData[]>([]);
   const [loading, setLoading] = useState(true);
   
@@ -21,7 +23,6 @@ const Transport: React.FC = () => {
   const [isVehicleModalOpen, setIsVehicleModalOpen] = useState(false);
   const [isExpenseModalOpen, setIsExpenseModalOpen] = useState(false);
   const [viewStudentsForRoute, setViewStudentsForRoute] = useState<string | null>(null);
-  const [routeStudentSearch, setRouteStudentSearch] = useState('');
 
   // Form States
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -87,13 +88,15 @@ const Transport: React.FC = () => {
   const fetchData = async () => {
     setLoading(true);
     try {
-      const [v, s, t] = await Promise.all([
+      const [v, s, c, t] = await Promise.all([
         getVehicles(),
         getStudents(),
+        getClasses(),
         getTransactions({ type: 'Expense' })
       ]);
       setVehicles(v);
-      setStudents(s);
+      setStudents(s.filter(stu => stu.status === 'Active' || !stu.status));
+      setClasses(c);
       
       const transportTxns = t.filter(txn => txn.category.includes('Transport') || txn.category === 'Driver Salary');
       setTransactions(transportTxns);
@@ -295,7 +298,7 @@ const Transport: React.FC = () => {
 
                 {/* Card Footer (Actions) */}
                 <div style={{ padding: '16px 20px', background: 'rgba(0,0,0,0.02)', borderTop: '1px solid var(--glass-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <button onClick={() => { setViewStudentsForRoute(vehicle.route); setRouteStudentSearch(''); }} style={{ background: 'none', border: 'none', color: '#3b82f6', fontWeight: 600, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <button onClick={() => setViewStudentsForRoute(vehicle.route)} style={{ background: 'none', border: 'none', color: '#3b82f6', fontWeight: 600, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}>
                     <Users size={16} /> View Students
                   </button>
                   <div style={{ display: 'flex', gap: '8px' }}>
@@ -356,6 +359,35 @@ const Transport: React.FC = () => {
                     <td style={{ padding: '16px 24px', textAlign: 'right', fontWeight: 700, color: '#ef4444' }}>
                       ₹{txn.amount.toLocaleString()}
                     </td>
+                    <td style={{ padding: '16px 24px', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                      <button
+                        onClick={() => {
+                          setEditTxnData({ ...txn, date: (txn.date || '').split('T')[0] });
+                          setAdminPassword('');
+                          setPasswordError('');
+                          setIsEditTxnModalOpen(true);
+                        }}
+                        className="btn-secondary"
+                        style={{ padding: '6px 10px', marginRight: '8px', borderRadius: '8px' }}
+                        title="Edit Expense"
+                      >
+                        <Edit size={14} />
+                      </button>
+                      <button
+                        onClick={() => {
+                          if (!txn.id) return;
+                          setDeleteTxnId(txn.id);
+                          setAdminPassword('');
+                          setPasswordError('');
+                          setIsDeleteTxnModalOpen(true);
+                        }}
+                        className="btn-secondary"
+                        style={{ padding: '6px 10px', borderRadius: '8px', color: 'var(--danger)', background: '#fee2e2', borderColor: '#fca5a5' }}
+                        title="Delete Expense"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -379,14 +411,14 @@ const Transport: React.FC = () => {
                   <div style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '24px' }}>No students assigned to this route.</div>
                 ) : (
                   students.filter(s => s.transportRoute === viewStudentsForRoute).map((student, i) => (
-                    <div key={student.id} style={{ padding: '16px 20px', borderBottom: '1px solid var(--glass-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', ':hover': { background: 'rgba(0,0,0,0.02)' } }}>
+                    <div key={student.id} style={{ padding: '16px 20px', borderBottom: '1px solid var(--glass-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
                         <div style={{ width: '32px', height: '32px', borderRadius: '50%', background: 'linear-gradient(135deg, #e0e7ff 0%, #c7d2fe 100%)', color: '#4f46e5', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 600, fontSize: '0.9rem' }}>
                           {i+1}
                         </div>
                         <div>
                           <div style={{ fontWeight: 600, color: 'var(--text-main)' }}>{student.firstName} {student.lastName}</div>
-                          <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>Class {student.classId} {student.sectionId} • Adm No: {student.admissionNo}</div>
+                          <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>Class {classes.find(c => c.id === student.classId || c.className === student.classId)?.className || student.classId} {student.sectionId} • Adm No: {student.admissionNo}</div>
                         </div>
                       </div>
                       <div style={{ textAlign: 'right' }}>
