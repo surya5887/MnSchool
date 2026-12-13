@@ -404,24 +404,46 @@ export const promoteAndRolloverSession = async (params: SessionRolloverParams): 
     getDocs(query(collection(db, STUDENTS_COLLECTION), where('session', '==', sourceSession))),
   ]);
 
-  const targetClassMap = new Map<string, string>(); // key: className.toLowerCase() -> target doc id
+  const targetClassMap = new Map<string, string>(); // key: className__section OR className -> target doc id
   tgtClassSnap.docs.forEach((d) => {
-    const cName = String(d.data().className || '').trim().toLowerCase();
-    if (cName) targetClassMap.set(cName, d.id);
+    const dData = d.data();
+    const cName = String(dData.className || '').trim().toLowerCase();
+    const secs = Array.isArray(dData.sections) ? dData.sections : (dData.sections ? [String(dData.sections)] : []);
+    if (cName) {
+      if (!targetClassMap.has(cName)) targetClassMap.set(cName, d.id);
+      secs.forEach((sec: any) => {
+        const sLower = String(sec || '').trim().toLowerCase();
+        if (sLower) targetClassMap.set(`${cName}__${sLower}`, d.id);
+      });
+    }
   });
 
   let classesCreated = 0;
-  if (tgtClassSnap.empty && !srcClassSnap.empty) {
-    const batch = writeBatch(db);
+  if (!srcClassSnap.empty) {
+    const classBatch = writeBatch(db);
     srcClassSnap.docs.forEach((d) => {
       const cData = d.data();
-      const newRef = doc(collection(db, 'school_classes'));
       const cName = String(cData.className || '').trim();
-      batch.set(newRef, { ...cData, session: targetSession });
-      if (cName) targetClassMap.set(cName.toLowerCase(), newRef.id);
-      classesCreated++;
+      const cLower = cName.toLowerCase();
+      const secs = Array.isArray(cData.sections) ? cData.sections : (cData.sections ? [String(cData.sections)] : []);
+      const firstSec = String(secs[0] || '').trim().toLowerCase();
+      const exactKey = firstSec ? `${cLower}__${firstSec}` : cLower;
+      if (!targetClassMap.has(exactKey) && (!firstSec || !targetClassMap.has(cLower))) {
+        const newRef = doc(collection(db, 'school_classes'));
+        classBatch.set(newRef, { ...cData, session: targetSession });
+        if (cLower) {
+          if (!targetClassMap.has(cLower)) targetClassMap.set(cLower, newRef.id);
+          secs.forEach((sec: any) => {
+            const sLower = String(sec || '').trim().toLowerCase();
+            if (sLower) targetClassMap.set(`${cLower}__${sLower}`, newRef.id);
+          });
+        }
+        classesCreated++;
+      }
     });
-    await batch.commit();
+    if (classesCreated > 0) {
+      await classBatch.commit();
+    }
   }
 
   // Map old classId & className -> source class name
@@ -501,8 +523,13 @@ export const promoteAndRolloverSession = async (params: SessionRolloverParams): 
       continue;
     }
 
+    const secLower = String(s.sectionId || '').trim().toLowerCase();
+    const mappedLower = mappedTargetName.toLowerCase();
     const nextClassId =
-      targetClassMap.get(mappedTargetName.toLowerCase()) || mappedTargetName || s.classId;
+      (secLower ? targetClassMap.get(`${mappedLower}__${secLower}`) : undefined) ||
+      targetClassMap.get(mappedLower) ||
+      mappedTargetName ||
+      s.classId;
     const unpaid = carryForwardDues ? Math.round(dueByStudent.get(sDoc.id) || 0) : 0;
 
     ops.push({

@@ -116,7 +116,7 @@ const Attendance: React.FC = () => {
           });
         }
       });
-    return list.sort((a, b) => a.className.localeCompare(b.className));
+    return list.sort((a, b) => getSequenceIndex(a.className) - getSequenceIndex(b.className));
   }, [classes]);
 
   useEffect(() => {
@@ -379,8 +379,10 @@ const Attendance: React.FC = () => {
     
     // Filter students for the exported class
     const exportStudents = students.filter(s => {
-      const tfC = classes.find(c => c.className === exportClass);
-      return (s.classId === tfC?.id || s.classId === exportClass) && s.sectionId === exportSection;
+      const tfC = classes.find(c => c.className === exportClass && (c.sections || []).includes(exportSection))
+        || classes.find(c => c.className === exportClass);
+      const isActive = s.status === 'Active' || !s.status;
+      return isActive && (s.classId === tfC?.id || s.classId === exportClass) && s.sectionId === exportSection;
     });
     
     const dataToExport = exportStudents.map(s => {
@@ -405,7 +407,7 @@ const Attendance: React.FC = () => {
       row['Total Days'] = totalCount;
       row['Attendance %'] = totalCount > 0 ? Math.round((presentCount / totalCount) * 100) + '%' : '0%';
       return row;
-    }).sort((a, b) => (a['Roll No'] || 0) - (b['Roll No'] || 0));
+    }).sort((a, b) => Number(a['Roll No'] || 0) - Number(b['Roll No'] || 0));
     
     exportToCSV(dataToExport, `Attendance_${exportClass}_${exportSection}_${currentMonth}`);
     setIsExportModalOpen(false);
@@ -429,7 +431,13 @@ const Attendance: React.FC = () => {
               <Save size={16} /> Save Now
             </button>
           )}
-          <button className="btn-secondary" onClick={() => setIsExportModalOpen(true)}>
+          <button className="btn-secondary" onClick={() => {
+            const defCls = selectedClass || uniqueClasses[0]?.className || '';
+            const defSec = selectedSection || uniqueClasses.find(c => c.className === defCls)?.sections[0] || '';
+            setExportClass(defCls);
+            setExportSection(defSec);
+            setIsExportModalOpen(true);
+          }}>
             <Download size={18} /> Export Monthly Report
           </button>
         </div>
@@ -580,6 +588,48 @@ const Attendance: React.FC = () => {
           <Save size={20} /> {saving ? 'Saving...' : 'Submit & Save Attendance'}
         </button>
       </div>
+
+      <Modal isOpen={isExportModalOpen} onClose={() => setIsExportModalOpen(false)} title="Export Monthly Attendance Report">
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          <div>
+            <label style={{ display: 'block', marginBottom: '8px', fontWeight: 600 }}>Class</label>
+            <select
+              className="glass-input"
+              value={exportClass}
+              onChange={e => {
+                const cls = e.target.value;
+                setExportClass(cls);
+                const matched = uniqueClasses.find(c => c.className === cls);
+                setExportSection(matched?.sections[0] || '');
+              }}
+            >
+              <option value="">-- Select Class --</option>
+              {uniqueClasses.map(c => (
+                <option key={c.className} value={c.className}>{c.className}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label style={{ display: 'block', marginBottom: '8px', fontWeight: 600 }}>Section</label>
+            <select className="glass-input" value={exportSection} onChange={e => setExportSection(e.target.value)}>
+              <option value="">-- Select Section --</option>
+              {(uniqueClasses.find(c => c.className === exportClass)?.sections || []).map(sec => (
+                <option key={sec} value={sec}>{sec}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label style={{ display: 'block', marginBottom: '8px', fontWeight: 600 }}>Month</label>
+            <input type="month" className="glass-input" value={exportMonth} onChange={e => setExportMonth(e.target.value)} />
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px', marginTop: '8px' }}>
+            <button type="button" className="btn-secondary" onClick={() => setIsExportModalOpen(false)}>Cancel</button>
+            <button type="button" className="btn-primary" onClick={handleExportMonthly}>
+              <Download size={16} /> Export CSV
+            </button>
+          </div>
+        </div>
+      </Modal>
     </motion.div>
 
   );

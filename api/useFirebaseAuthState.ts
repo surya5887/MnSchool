@@ -13,8 +13,9 @@ import {
 } from 'firebase/firestore';
 import { dbNode as db } from './firebase-node.js';
 
-const SHARDED_CATEGORIES = new Set(['session', 'sender-key', 'sender-key-memory']);
-const SHARD_COUNT = 4;
+const SHARDED_CATEGORIES = new Set(['session', 'sender-key', 'sender-key-memory', 'lid-mapping']);
+const SHARD_COUNT = 16;
+const MAX_BUNDLE_PAYLOAD_CHARS = 700_000; // Safe margin under Firestore 1 MiB document limit
 
 const hashKeyId = (id: string): number => {
   let h = 0;
@@ -56,6 +57,7 @@ export const useFirebaseAuthState = async (sessionId: string) => {
 
   const dirtyBundles = new Set<string>(); // bundleDocId -> (category, bucketIds)
   const bundleMeta = new Map<string, { category: string; ids: Set<string> }>();
+  const keyToBundleId = new Map<string, string>(); // `${category}\0${id}` -> actual bundle docId
   const pendingWrites = new Set<Promise<void>>();
   const writeChains = new Map<string, Promise<void>>();
   const queuedBundles = new Set<string>();
@@ -133,6 +135,7 @@ export const useFirebaseAuthState = async (sessionId: string) => {
               if (revived !== null && revived !== undefined) {
                 catMap.set(k, revived);
                 idsSet.add(k);
+                keyToBundleId.set(`${docCategory}\0${k}`, docId);
               }
             } catch {
               // skip malformed item
@@ -160,6 +163,7 @@ export const useFirebaseAuthState = async (sessionId: string) => {
               const meta = bundleMeta.get(bId) || { category: cat, ids: new Set<string>() };
               meta.ids.add(id);
               bundleMeta.set(bId, meta);
+              keyToBundleId.set(`${cat}\0${id}`, bId);
             }
             legacyRefsToCleanup.push(d.ref);
           } catch {
@@ -193,12 +197,62 @@ export const useFirebaseAuthState = async (sessionId: string) => {
         }
       }
       const docRef = doc(db, collectionName, bundleDocId);
-      if (Object.keys(itemsObj).length === 0) {
+      const itemKeys = Object.keys(itemsObj);
+      if (itemKeys.length === 0) {
         await deleteDoc(docRef);
-      } else {
+        return;
+      }
+
+      const payloadStr = JSON.stringify(itemsObj);
+      if (payloadStr.length <= MAX_BUNDLE_PAYLOAD_CHARS || itemKeys.length <= 1) {
         await setDoc(docRef, {
           category,
-          payload: JSON.stringify(itemsObj),
+          payload: payloadStr,
+          updatedAt: Date.now(),
+        });
+        return;
+      }
+
+      // Auto-split oversized bundle across overflow docs so Firestore 1 MiB doc cap is never hit
+      const overflowChunks: Record<string, string>[] = [];
+      let currentChunk: Record<string, string> = {};
+      let currentSize = 2;
+      for (const keyId of itemKeys) {
+        const serializedVal = itemsObj[keyId];
+        const entryCost = keyId.length + serializedVal.length + 12;
+        if (Object.keys(currentChunk).length > 0 && currentSize + entryCost > MAX_BUNDLE_PAYLOAD_CHARS) {
+          overflowChunks.push(currentChunk);
+          currentChunk = {};
+          currentSize = 2;
+        }
+        currentChunk[keyId] = serializedVal;
+        currentSize += entryCost;
+      }
+      if (Object.keys(currentChunk).length > 0) {
+        overflowChunks.push(currentChunk);
+      }
+
+      const primaryChunk = overflowChunks[0] || {};
+      const primaryIds = new Set(Object.keys(primaryChunk));
+      bundleMeta.set(bundleDocId, { category, ids: primaryIds });
+      for (const k of primaryIds) keyToBundleId.set(`${category}\0${k}`, bundleDocId);
+
+      await setDoc(docRef, {
+        category,
+        payload: JSON.stringify(primaryChunk),
+        updatedAt: Date.now(),
+      });
+
+      const baseRoot = bundleDocId.replace(/__ov\d+$/, '');
+      for (let i = 1; i < overflowChunks.length; i++) {
+        const partId = `${baseRoot}__ov${Date.now().toString(36)}_${i}`;
+        const chunkObj = overflowChunks[i];
+        const chunkIds = new Set(Object.keys(chunkObj));
+        bundleMeta.set(partId, { category, ids: chunkIds });
+        for (const k of chunkIds) keyToBundleId.set(`${category}\0${k}`, partId);
+        await setDoc(doc(db, collectionName, partId), {
+          category,
+          payload: JSON.stringify(chunkObj),
           updatedAt: Date.now(),
         });
       }
@@ -238,6 +292,7 @@ export const useFirebaseAuthState = async (sessionId: string) => {
     await flush();
     categoryStore.clear();
     bundleMeta.clear();
+    keyToBundleId.clear();
     dirtyBundles.clear();
     try {
       const colRef = collection(db, collectionName);
@@ -282,7 +337,12 @@ export const useFirebaseAuthState = async (sessionId: string) => {
             const catMap = getCategoryMap(category);
             for (const id in data[category]) {
               const value = data[category][id];
-              const bundleId = getBucketId(sessionId, category, id);
+              const compositeKey = `${category}\0${id}`;
+              let bundleId = keyToBundleId.get(compositeKey);
+              if (!bundleId) {
+                bundleId = getBucketId(sessionId, category, id);
+                keyToBundleId.set(compositeKey, bundleId);
+              }
               let meta = bundleMeta.get(bundleId);
               if (!meta) {
                 meta = { category, ids: new Set<string>() };

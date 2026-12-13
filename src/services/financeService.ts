@@ -51,40 +51,51 @@ export interface TransactionData {
 const getNextReceiptNumber = async (session: string): Promise<number> => {
   const safeSession = session.replace(/[^a-zA-Z0-9_-]/g, '_');
   const counterRef = doc(db, 'schoolSettings', `counter_receipt_${safeSession}`);
+  const seededStorageKey = `rcpt_counter_seeded_${safeSession}`;
+  let isAlreadySeeded = false;
+  try {
+    isAlreadySeeded = localStorage.getItem(seededStorageKey) === 'true';
+  } catch { /* ignore */ }
 
-  // If counter doesn't exist yet, inspect max receiptNo once so we never collide with legacy receipts
-  const snap = await getDoc(counterRef);
+  // Skip pre-flight getDoc read once we know this session's atomic counter doc exists
   let seedMax = 0;
-  if (!snap.exists()) {
-    const cached = await getCacheEntry<TransactionData[]>(getTxnSessionKey(session));
-    if (cached && Array.isArray(cached.value)) {
-      cached.value.forEach((t) => {
-        if (t.type === 'Income' && t.category === 'Fee Collection' && (t.receiptNo || 0) > seedMax) {
-          seedMax = t.receiptNo || 0;
-        }
-      });
+  if (!isAlreadySeeded) {
+    const snap = await getDoc(counterRef);
+    if (snap.exists()) {
+      try { localStorage.setItem(seededStorageKey, 'true'); } catch { /* ignore */ }
     } else {
-      const q = query(
-        collection(db, TRANSACTIONS_COLLECTION),
-        where("type", "==", "Income"),
-        where("category", "==", "Fee Collection"),
-        where("session", "==", session)
-      );
-      const snapshot = await getDocs(q);
-      snapshot.forEach((d) => {
-        const rNo = d.data().receiptNo || 0;
-        if (rNo > seedMax) seedMax = rNo;
-      });
+      const cached = await getCacheEntry<TransactionData[]>(getTxnSessionKey(session));
+      if (cached && Array.isArray(cached.value)) {
+        cached.value.forEach((t) => {
+          if (t.type === 'Income' && t.category === 'Fee Collection' && (t.receiptNo || 0) > seedMax) {
+            seedMax = t.receiptNo || 0;
+          }
+        });
+      } else {
+        const q = query(
+          collection(db, TRANSACTIONS_COLLECTION),
+          where("type", "==", "Income"),
+          where("category", "==", "Fee Collection"),
+          where("session", "==", session)
+        );
+        const snapshot = await getDocs(q);
+        snapshot.forEach((d) => {
+          const rNo = d.data().receiptNo || 0;
+          if (rNo > seedMax) seedMax = rNo;
+        });
+      }
     }
   }
 
-  return await runTransaction(db, async (tx) => {
+  const nextNo = await runTransaction(db, async (tx) => {
     const cSnap = await tx.get(counterRef);
     const current = cSnap.exists() ? Number(cSnap.data()?.lastReceiptNo || 0) : seedMax;
     const next = current + 1;
     tx.set(counterRef, { lastReceiptNo: next, session, updatedAt: Date.now() }, { merge: true });
     return next;
   });
+  try { localStorage.setItem(seededStorageKey, 'true'); } catch { /* ignore */ }
+  return nextNo;
 };
 
 export const addTransaction = async (data: TransactionData, isAuto: boolean = false) => {

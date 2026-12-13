@@ -11,6 +11,7 @@ import {
 import type { BookData, ExternalMemberData, CirculationLogData, ReadingRoomLogData } from '../services/libraryService';
 import { getStudents } from '../services/studentService';
 import type { StudentData } from '../services/studentService';
+import { getClasses, type ClassData } from '../services/classService';
 import { getStaff } from '../services/staffService';
 import type { StaffData } from '../services/staffService';
 
@@ -26,6 +27,7 @@ const Library: React.FC = () => {
   const [circulations, setCirculations] = useState<CirculationLogData[]>([]);
   const [readingLogs, setReadingLogs] = useState<ReadingRoomLogData[]>([]);
   const [students, setStudents] = useState<StudentData[]>([]);
+  const [classes, setClasses] = useState<ClassData[]>([]);
   const [staffList, setStaffList] = useState<StaffData[]>([]);
   
   // UI State
@@ -49,16 +51,22 @@ const Library: React.FC = () => {
   const fetchData = async () => {
     setLoading(true);
     try {
-      const [b, m, c, r, s, st] = await Promise.all([
-        getBooks(), getExternalMembers(), getCirculationLogs(), getReadingRoomLogs(), getStudents(), getStaff()
+      const [b, m, c, r, s, cl, st] = await Promise.all([
+        getBooks(), getExternalMembers(), getCirculationLogs(), getReadingRoomLogs(), getStudents(), getClasses(), getStaff()
       ]);
-      setBooks(b); setMembers(m); setCirculations(c); setReadingLogs(r); setStudents(s); setStaffList(st);
+      setBooks(b); setMembers(m); setCirculations(c); setReadingLogs(r);
+      setStudents(s.filter(stu => stu.status === 'Active' || !stu.status));
+      setClasses(cl);
+      setStaffList(st);
     } catch (e) {
       console.error("Error fetching library data", e);
     } finally {
       setLoading(false);
     }
   };
+
+  const getStudentClassLabel = (stu: StudentData) =>
+    classes.find(c => c.id === stu.classId || c.className === stu.classId)?.className || stu.classId || '';
 
   useEffect(() => {
     fetchData();
@@ -432,7 +440,7 @@ const Library: React.FC = () => {
             <label>Select Member</label>
             <select required className="glass-input" value={issueData.memberId || ''} onChange={e => setIssueData({...issueData, memberId: e.target.value})}>
               <option value="">-- Select --</option>
-              {issueData.memberType === 'Internal' && students.map(s => <option key={s.id} value={s.id}>{`${s.firstName || ''} ${s.lastName || ''}`.trim()} ({s.classId} {s.sectionId})</option>)}
+              {issueData.memberType === 'Internal' && students.map(s => <option key={s.id} value={s.id}>{`${s.firstName || ''} ${s.lastName || ''}`.trim()} ({getStudentClassLabel(s)} {s.sectionId})</option>)}
               {issueData.memberType === 'Staff' && staffList.map(s => <option key={s.id} value={s.id}>{s.name} ({s.role})</option>)}
               {issueData.memberType === 'External' && members.filter(m => m.isActive).map(s => <option key={s.id} value={s.id}>{s.name} ({s.memberId})</option>)}
             </select>
@@ -477,7 +485,7 @@ const Library: React.FC = () => {
             <label>Select Member</label>
             <select required className="glass-input" value={readingData.memberId || ''} onChange={e => setReadingData({...readingData, memberId: e.target.value})}>
               <option value="">-- Select --</option>
-              {readingData.memberType === 'Internal' && students.map(s => <option key={s.id} value={s.id}>{`${s.firstName || ''} ${s.lastName || ''}`.trim()} ({s.classId} {s.sectionId})</option>)}
+              {readingData.memberType === 'Internal' && students.map(s => <option key={s.id} value={s.id}>{`${s.firstName || ''} ${s.lastName || ''}`.trim()} ({getStudentClassLabel(s)} {s.sectionId})</option>)}
               {readingData.memberType === 'Staff' && staffList.map(s => <option key={s.id} value={s.id}>{s.name} ({s.role})</option>)}
               {readingData.memberType === 'External' && members.filter(m => m.isActive).map(s => <option key={s.id} value={s.id}>{s.name} ({s.memberId})</option>)}
             </select>
