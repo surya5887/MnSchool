@@ -20,12 +20,12 @@ export const saveExamMark = async (data: ExamMarkData) => {
     const activeSession = data.session || (await resolveActiveSession()) || '';
     const q = query(
       collection(db, EXAM_MARKS_COLLECTION),
-      where("studentId", "==", data.studentId),
-      where("examTerm", "==", data.examTerm),
-      where("subject", "==", data.subject)
+      where("studentId", "==", data.studentId)
     );
     const querySnapshot = await getDocs(q as any);
-    const docs = querySnapshot.docs as any[];
+    const docs = (querySnapshot.docs as any[]).filter(
+      (d) => d.data()?.examTerm === data.examTerm && d.data()?.subject === data.subject
+    );
     const existingDoc = activeSession
       ? docs.find((d) => d.data()?.session === activeSession) || docs.find((d) => !d.data()?.session)
       : docs[0];
@@ -158,11 +158,12 @@ export const getExamMarks = async (examTerm: string, subject: string, forceRefre
       async () => {
         const q = query(
           collection(db, EXAM_MARKS_COLLECTION),
-          where("examTerm", "==", examTerm),
-          where("subject", "==", subject)
+          where("examTerm", "==", examTerm)
         );
         const querySnapshot = await getDocs(q as any);
-        return querySnapshot.docs.map(doc => ({ id: doc.id, ...(doc.data() as object) } as unknown as ExamMarkData));
+        return querySnapshot.docs
+          .map(doc => ({ id: doc.id, ...(doc.data() as object) } as unknown as ExamMarkData))
+          .filter(m => m.subject === subject);
       },
       { forceRefresh }
     );
@@ -504,10 +505,10 @@ export const saveExamSchedule = async (data: ExamScheduleData) => {
     const activeSession = data.session || (await resolveActiveSession()) || '';
     const q = query(
       collection(db, EXAM_SCHEDULE_COLLECTION),
-      where("classId", "==", data.classId),
-      where("examTerm", "==", data.examTerm)
+      where("classId", "==", data.classId)
     );
     const querySnapshot = await getDocs(q);
+    const matchingDocs = querySnapshot.docs.filter((d) => d.data().examTerm === data.examTerm);
 
     const payload: Record<string, any> = {
       classId: data.classId,
@@ -522,8 +523,8 @@ export const saveExamSchedule = async (data: ExamScheduleData) => {
     if (data.hinRules !== undefined) payload.hinRules = data.hinRules;
 
     const existingDoc = activeSession
-      ? querySnapshot.docs.find((d) => !d.data().session || d.data().session === activeSession)
-      : querySnapshot.docs[0];
+      ? matchingDocs.find((d) => !d.data().session || d.data().session === activeSession)
+      : matchingDocs[0];
 
     let savedId: string;
     if (existingDoc) {
@@ -597,16 +598,21 @@ export const saveQuestionPaper = async (data: QuestionPaperData) => {
     });
     const q = query(
       collection(db, QUESTION_PAPER_COLLECTION),
-      where("classId", "==", cleanData.classId),
-      where("sectionId", "==", cleanData.sectionId || ''),
-      where("subject", "==", cleanData.subject),
-      where("examTerm", "==", cleanData.examTerm)
+      where("classId", "==", cleanData.classId)
     );
     const querySnapshot = await getDocs(q);
+    const matchingDocs = querySnapshot.docs.filter((d) => {
+      const row = d.data();
+      return (
+        (row.sectionId || '') === (cleanData.sectionId || '') &&
+        row.subject === cleanData.subject &&
+        row.examTerm === cleanData.examTerm
+      );
+    });
 
     const existingDoc = activeSession
-      ? querySnapshot.docs.find((d) => !d.data().session || d.data().session === activeSession)
-      : querySnapshot.docs[0];
+      ? matchingDocs.find((d) => !d.data().session || d.data().session === activeSession)
+      : matchingDocs[0];
 
     let savedId: string;
     if (existingDoc) {

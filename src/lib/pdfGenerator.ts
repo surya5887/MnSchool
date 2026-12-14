@@ -1,4 +1,5 @@
 import jsPDF from 'jspdf';
+import { pickStudentPhone } from './whatsappPhone';
 
 export const generateNativePdfReceiptBase64 = async (
   student: any,
@@ -104,7 +105,8 @@ export const generateNativePdfReceiptBase64 = async (
   doc.setFont("helvetica", "bold");
   doc.text("Date:", col1X, y);
   doc.setFont("helvetica", "normal");
-  doc.text(new Date(transaction.date).toLocaleDateString('en-IN'), col1X + 25, y);
+  const parsedTxnDate = new Date(transaction.date);
+  doc.text(isNaN(parsedTxnDate.getTime()) ? 'N/A' : parsedTxnDate.toLocaleDateString('en-IN'), col1X + 25, y);
   
   doc.setFont("helvetica", "bold");
   doc.text("Roll No:", col2X, y);
@@ -137,7 +139,7 @@ export const generateNativePdfReceiptBase64 = async (
   doc.setFont("helvetica", "bold");
   doc.text("Mobile No:", col1X, y);
   doc.setFont("helvetica", "normal");
-  doc.text(String(student.parentPhone || student.phone || 'N/A'), col1X + 28, y);
+  doc.text(pickStudentPhone(student) || 'N/A', col1X + 28, y);
 
   if (transaction.runningBalance !== undefined && transaction.runningBalance > 0) {
     doc.setFont("helvetica", "bold");
@@ -152,6 +154,9 @@ export const generateNativePdfReceiptBase64 = async (
   }
   y += 12;
 
+  const descLines = doc.splitTextToSize(String(transaction.description || 'Fee Payment'), 110);
+  const row1Height = Math.max(8, descLines.length * 4.5 + 3.5);
+
   // Table Header
   doc.setFillColor(240, 240, 240);
   doc.setDrawColor(0, 0, 0);
@@ -162,25 +167,25 @@ export const generateNativePdfReceiptBase64 = async (
   doc.text("Amount (Rs)", marginLeft + 145, y + 5);
   
   // Lines
-  doc.line(marginLeft + 20, y, marginLeft + 20, y + 16);
-  doc.line(marginLeft + 140, y, marginLeft + 140, y + 16);
+  doc.line(marginLeft + 20, y, marginLeft + 20, y + 8 + row1Height);
+  doc.line(marginLeft + 140, y, marginLeft + 140, y + 8 + row1Height);
   
   y += 8;
-  doc.rect(marginLeft, y, 180, 8); // row 1
+  doc.rect(marginLeft, y, 180, row1Height); // row 1
   
   // Table Body
   doc.setFont("helvetica", "normal");
   doc.text("1", marginLeft + 8, y + 5);
-  doc.text(String(transaction.description || 'Fee Payment'), marginLeft + 25, y + 5);
-  doc.text(transaction.amount.toLocaleString('en-IN') + ".00", marginLeft + 175, y + 5, { align: "right" });
+  doc.text(descLines, marginLeft + 25, y + 5);
+  doc.text((Number(transaction.amount) || 0).toLocaleString('en-IN') + ".00", marginLeft + 175, y + 5, { align: "right" });
   
-  y += 8;
+  y += row1Height;
   doc.rect(marginLeft, y, 180, 8); // row 2 total
   doc.line(marginLeft + 140, y, marginLeft + 140, y + 8);
   
   doc.setFont("helvetica", "bold");
   doc.text("Total Received", marginLeft + 135, y + 5, { align: "right" });
-  doc.text(transaction.amount.toLocaleString('en-IN') + ".00", marginLeft + 175, y + 5, { align: "right" });
+  doc.text((Number(transaction.amount) || 0).toLocaleString('en-IN') + ".00", marginLeft + 175, y + 5, { align: "right" });
 
   y += 15;
   // Footer

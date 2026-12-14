@@ -74,14 +74,15 @@ const getNextReceiptNumber = async (session: string): Promise<number> => {
       } else {
         const q = query(
           collection(db, TRANSACTIONS_COLLECTION),
-          where("type", "==", "Income"),
-          where("category", "==", "Fee Collection"),
           where("session", "==", session)
         );
         const snapshot = await getDocs(q);
         snapshot.forEach((d) => {
-          const rNo = d.data().receiptNo || 0;
-          if (rNo > seedMax) seedMax = rNo;
+          const row = d.data();
+          if (row.type === 'Income' && row.category === 'Fee Collection') {
+            const rNo = row.receiptNo || 0;
+            if (rNo > seedMax) seedMax = rNo;
+          }
         });
       }
     }
@@ -290,12 +291,12 @@ const filterAndSortTxns = (
   if (filters?.session && filters.session !== 'ALL') {
     result = result.filter((t) => t.session === filters.session);
   }
-  return [...result].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+  return [...result].sort((a, b) => (new Date(b.date).getTime() || 0) - (new Date(a.date).getTime() || 0));
 };
 
 export const getTransactions = async (
   filters?: {
-    type?: 'Income' | 'Expense';
+    type?: 'Income' | 'Expense' | 'Charge';
     category?: string;
     studentId?: string;
     staffId?: string;

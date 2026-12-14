@@ -108,19 +108,19 @@ export const assignPeriod = async (data: Omit<TimetableEntry, 'id'>) => {
   try {
     const q = query(
       collection(db, TIMETABLE_COLLECTION),
-      where("classId", "==", data.classId),
-      where("day", "==", data.day),
-      where("periodIndex", "==", data.periodIndex)
+      where("classId", "==", data.classId)
     );
     const querySnapshot = await getDocs(q as any);
+    const existingDoc = (querySnapshot.docs as any[]).find(
+      (d) => d.data()?.day === data.day && Number(d.data()?.periodIndex) === Number(data.periodIndex)
+    );
     const payload: Record<string, any> = {
       subject: data.subject,
       teacher: data.teacher,
       ...(data.teacherId ? { teacherId: data.teacherId } : {}),
     };
 
-    if (!querySnapshot.empty) {
-      const existingDoc = querySnapshot.docs[0];
+    if (existingDoc) {
       const docRef = doc(db, TIMETABLE_COLLECTION, existingDoc.id);
       await updateDoc(docRef, payload);
     } else {
@@ -181,14 +181,15 @@ export const removePeriod = async (classId: string, day: string, periodIndex: nu
   try {
     const q = query(
       collection(db, TIMETABLE_COLLECTION),
-      where("classId", "==", classId),
-      where("day", "==", day),
-      where("periodIndex", "==", periodIndex)
+      where("classId", "==", classId)
     );
     const querySnapshot = await getDocs(q as any);
+    const existingDoc = (querySnapshot.docs as any[]).find(
+      (d) => d.data()?.day === day && Number(d.data()?.periodIndex) === Number(periodIndex)
+    );
 
-    if (!querySnapshot.empty) {
-      const docRef = doc(db, TIMETABLE_COLLECTION, querySnapshot.docs[0].id);
+    if (existingDoc) {
+      const docRef = doc(db, TIMETABLE_COLLECTION, existingDoc.id);
       await deleteDoc(docRef);
       await invalidateCachePrefix('timetables:');
       await bumpSyncVersion('timetables');

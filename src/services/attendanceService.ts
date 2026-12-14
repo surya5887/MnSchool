@@ -84,12 +84,12 @@ export const getAllAttendanceForClass = async (
       async () => {
         const q = query(
           collection(db, COLLECTION_NAME),
-          where("classId", "==", classId),
-          where("sectionId", "==", sectionId),
-          where("session", "==", session)
+          where("classId", "==", classId)
         );
         const snap = await getDocs(q);
-        return snap.docs.map(d => ({ id: d.id, ...d.data() } as AttendanceRecord));
+        return snap.docs
+          .map(d => ({ id: d.id, ...d.data() } as AttendanceRecord))
+          .filter(r => r.sectionId === sectionId && r.session === session);
       },
       { forceRefresh }
     );

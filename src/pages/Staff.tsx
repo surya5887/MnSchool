@@ -62,8 +62,9 @@ const Staff: React.FC = () => {
     fetchStaff();
   }, []);
 
-  const handleAddStaff = async () => {
-    if (!newStaff.name || !newStaff.role) return alert("Name and Role are required");
+  const handleAddStaff = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!newStaff.name?.trim() || !newStaff.role) return alert("Name and Role are required");
     setIsSaving(true);
     try {
       let photoUrl = '';
@@ -79,6 +80,7 @@ const Staff: React.FC = () => {
 
       await addStaff({
         ...newStaff as StaffData,
+        salary: Math.max(0, Number(newStaff.salary) || 0),
         joinDate: new Date().toISOString(),
         photoUrl,
         documents: docsPayload
@@ -191,7 +193,7 @@ const Staff: React.FC = () => {
           {ROLES.filter(r => r.filter !== 'Admin' || userRole === 'Super Admin').map(r => (
             <button 
               key={r.filter} 
-              onClick={() => setActiveTab(r.filter)}
+              onClick={() => { setActiveTab(r.filter); setStaffToDelete([]); }}
               style={{ 
                 display: 'flex', alignItems: 'center', gap: '6px',
                 padding: '8px 16px', 
@@ -368,7 +370,7 @@ const Staff: React.FC = () => {
 
       {/* Add Staff Modal */}
       <Modal isOpen={isAddModalOpen} onClose={() => setAddModalOpen(false)} title={`Register New ${activeTab}`}>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', maxHeight: '70vh', overflowY: 'auto', paddingRight: '8px' }}>
+        <form onSubmit={handleAddStaff} style={{ display: 'flex', flexDirection: 'column', gap: '16px', maxHeight: '70vh', overflowY: 'auto', paddingRight: '8px' }}>
           
           
             {activeTab === 'Admin' && (
@@ -430,7 +432,7 @@ const Staff: React.FC = () => {
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
             <div>
               <label style={{ display: 'block', marginBottom: '8px', color: 'var(--text-muted)' }}>Base Salary (₹)</label>
-              <input type="number" className="glass-input" value={newStaff.salary === 0 ? '' : newStaff.salary} onChange={e => setNewStaff({...newStaff, salary: e.target.value === '' ? '' as any : Number(e.target.value)})} />
+              <input type="number" min={0} className="glass-input" value={newStaff.salary === 0 ? '' : newStaff.salary} onChange={e => setNewStaff({...newStaff, salary: e.target.value === '' ? '' as any : Math.max(0, Number(e.target.value))})} />
             </div>
             <div>
               <label style={{ display: 'block', marginBottom: '8px', color: 'var(--text-muted)' }}>Status</label>
@@ -459,12 +461,12 @@ const Staff: React.FC = () => {
           </div>
 
           <div style={{ display: 'flex', gap: '12px', justifyContent: 'flex-end', marginTop: '16px', borderTop: '1px solid var(--glass-border)', paddingTop: '0px' }}>
-            <button className="btn-secondary" onClick={() => setAddModalOpen(false)}>Cancel</button>
-            <button className="btn-primary" onClick={handleAddStaff} disabled={isSaving}>
+            <button type="button" className="btn-secondary" onClick={() => setAddModalOpen(false)}>Cancel</button>
+            <button type="submit" className="btn-primary" disabled={isSaving}>
               {isSaving ? 'Saving...' : 'Save Staff Profile'}
             </button>
           </div>
-        </div>
+        </form>
       </Modal>
 
       {/* Delete Staff Modal */}

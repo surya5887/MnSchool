@@ -71,12 +71,12 @@ const Classes: React.FC = () => {
     setEditingClassId(c.id || null);
     setNewClassData({
       className: c.className,
-      sections: c.sections[0] || '',
+      sections: (c.sections || []).join(', '),
       subjects: c.subjects.join(', '),
       classTeacher: c.classTeacher,
       feeName: c.fees && c.fees.length > 0 ? c.fees[0].feeName : 'Monthly Tuition',
       feeAmount: c.fees && c.fees.length > 0 ? c.fees[0].amount.toString() : '',
-      monthlyBaseFee: c.monthlyBaseFee || 1000
+      monthlyBaseFee: c.monthlyBaseFee ?? 1000
     });
     setClassModalOpen(true);
   };
@@ -85,14 +85,26 @@ const Classes: React.FC = () => {
       e.preventDefault();
     try {
       const activeSession = (await resolveActiveSession()) || '2026-2027';
+      const trimmedName = newClassData.className.trim();
+      const parsedSections = String(newClassData.sections || '')
+        .split(',')
+        .map(s => s.trim().toUpperCase())
+        .filter(Boolean);
+      const uniqueSections = Array.from(new Set(parsedSections));
+      const existingClass = editingClassId ? classes.find(c => c.id === editingClassId) : undefined;
+      const rawFeeStr = String(newClassData.monthlyBaseFee ?? '').trim();
+      const parsedFee = rawFeeStr === '' || Number.isNaN(Number(newClassData.monthlyBaseFee))
+        ? 1000
+        : Math.max(0, Number(newClassData.monthlyBaseFee));
+      const seqOrder = getSequenceIndex(trimmedName);
         const dataToSave = {
-          className: newClassData.className.trim(),
-          order: classes.length + 1,
-          sections: [newClassData.sections.trim()],
+          className: trimmedName,
+          order: existingClass?.order ?? (seqOrder !== 999 ? seqOrder + 1 : classes.length + 1),
+          sections: uniqueSections.length > 0 ? uniqueSections : ['A'],
           subjects: newClassData.subjects.split(',').map(s => s.trim()).filter(s => s),
           classTeacher: newClassData.classTeacher,
-          monthlyBaseFee: Number(newClassData.monthlyBaseFee) || 1000,
-          fees: [{ feeName: 'Monthly Tuition', amount: Number(newClassData.monthlyBaseFee) || 1000 }],
+          monthlyBaseFee: parsedFee,
+          fees: [{ feeName: 'Monthly Tuition', amount: parsedFee }],
           session: activeSession
         };
 
@@ -278,17 +290,25 @@ const Classes: React.FC = () => {
               <input required type="text" className="glass-input" value={newClassData.className} onChange={e => setNewClassData({...newClassData, className: e.target.value.toUpperCase()})} placeholder="e.g. 10TH" />
             </div>
             <div>
-              <label style={{ display: 'block', marginBottom: '8px' }}>Section</label>
-              <select required className="glass-input" value={newClassData.sections || ''} onChange={e => setNewClassData({...newClassData, sections: e.target.value})}>
-                  <option value="">Select Section</option>
-                  {['A','B','C','D','E','F','G','H','I','J'].map(sec => (
-                    <option key={sec} value={sec}>{sec}</option>
-                  ))}
-                </select>
+              <label style={{ display: 'block', marginBottom: '8px' }}>Section(s)</label>
+              <input
+                required
+                type="text"
+                list="class-section-presets"
+                className="glass-input"
+                value={newClassData.sections || ''}
+                onChange={e => setNewClassData({...newClassData, sections: e.target.value.toUpperCase()})}
+                placeholder="e.g. A or A, B"
+              />
+              <datalist id="class-section-presets">
+                {['A','B','C','D','E','F','G','H','I','J','A, B','A, B, C'].map(sec => (
+                  <option key={sec} value={sec} />
+                ))}
+              </datalist>
             </div>
             <div>
               <label style={{ display: 'block', marginBottom: '8px' }}>Monthly Base Fee (₹)</label>
-              <input required type="number" className="glass-input" value={newClassData.monthlyBaseFee} onChange={e => setNewClassData({...newClassData, monthlyBaseFee: Number(e.target.value)})} placeholder="e.g. 1000" />
+              <input required type="number" min={0} className="glass-input" value={newClassData.monthlyBaseFee} onChange={e => setNewClassData({...newClassData, monthlyBaseFee: e.target.value === '' ? 0 : Math.max(0, Number(e.target.value))})} placeholder="e.g. 1000" />
             </div>
             <div>
               <label style={{ display: 'block', marginBottom: '8px' }}>Subjects (comma-separated)</label>

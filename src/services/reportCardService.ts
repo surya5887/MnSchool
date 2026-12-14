@@ -20,14 +20,13 @@ export const saveReportCardMeta = async (data: ReportCardMetaData) => {
   try {
     const q = query(
       collection(db, REPORT_CARD_META_COLLECTION),
-      where("studentId", "==", data.studentId),
-      where("session", "==", data.session)
+      where("studentId", "==", data.studentId)
     );
     const querySnapshot = await getDocs(q);
+    const existingDoc = querySnapshot.docs.find((d) => d.data().session === data.session);
 
     let savedId: string;
-    if (!querySnapshot.empty) {
-      const existingDoc = querySnapshot.docs[0];
+    if (existingDoc) {
       const docRef = doc(db, REPORT_CARD_META_COLLECTION, existingDoc.id);
       await updateDoc(docRef, data as any);
       savedId = existingDoc.id;

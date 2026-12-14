@@ -1,4 +1,4 @@
-import { collection, addDoc, getDocs, getDoc, query, deleteDoc, doc, updateDoc, where } from 'firebase/firestore';
+import { collection, addDoc, getDocs, getDoc, deleteDoc, doc, updateDoc } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { addTransaction } from './financeService';
 import { bumpSyncVersion, cachedFetch, invalidateCachePrefix } from '../lib/erpCache';
@@ -73,16 +73,12 @@ export const addBook = async (data: Omit<BookData, 'id'>) => {
 };
 
 export const getBooks = async (forceRefresh = false): Promise<BookData[]> => {
-  const activeSession = await resolveActiveSession();
   return await cachedFetch<BookData[]>(
-    `library:books:${activeSession || 'ALL'}`,
+    'library:books:ALL',
     'library',
     async () => {
-      let q = query(collection(db, 'library_books'));
-      if (activeSession) {
-        q = query(collection(db, 'library_books'), where("session", "==", activeSession));
-      }
-      const querySnapshot = await getDocs(q);
+      // Books are permanent school library inventory across academic sessions
+      const querySnapshot = await getDocs(collection(db, 'library_books'));
       return querySnapshot.docs.map(doc => ({ id: doc.id, ...(doc.data() as object) } as unknown as BookData));
     },
     { forceRefresh }
@@ -125,16 +121,12 @@ export const addExternalMember = async (data: Omit<ExternalMemberData, 'id'>, re
 };
 
 export const getExternalMembers = async (forceRefresh = false): Promise<ExternalMemberData[]> => {
-  const activeSession = await resolveActiveSession();
   return await cachedFetch<ExternalMemberData[]>(
-    `library:ext_members:${activeSession || 'ALL'}`,
+    'library:ext_members:ALL',
     'library',
     async () => {
-      let q = query(collection(db, 'library_external_members'));
-      if (activeSession) {
-        q = query(collection(db, 'library_external_members'), where("session", "==", activeSession));
-      }
-      const querySnapshot = await getDocs(q);
+      // External library memberships persist across school session changes
+      const querySnapshot = await getDocs(collection(db, 'library_external_members'));
       return querySnapshot.docs.map(doc => ({ id: doc.id, ...(doc.data() as object) } as unknown as ExternalMemberData));
     },
     { forceRefresh }
@@ -165,54 +157,62 @@ export const issueBook = async (data: Omit<CirculationLogData, 'id'>) => {
 };
 
 export const returnBook = async (circulationId: string, bookId: string, fineAmount: number) => {
+  const circRef = doc(db, 'library_circulation', circulationId);
+  const circSnap = await getDoc(circRef);
+  if (!circSnap.exists()) {
+    throw new Error("Circulation record not found");
+  }
+  const circData = circSnap.data() as CirculationLogData;
+  if (circData.status === 'Returned') {
+    return;
+  }
+
   const bookRef = doc(db, 'library_books', bookId);
   const bookSnap = await getDoc(bookRef);
   if (bookSnap.exists()) {
     const book = bookSnap.data() as BookData;
-    await updateDoc(bookRef, { availableCopies: book.availableCopies + 1 });
+    const currentAvail = Number(book.availableCopies) || 0;
+    const maxCopies = Number(book.totalCopies) || (currentAvail + 1);
+    await updateDoc(bookRef, { availableCopies: Math.min(maxCopies, Math.max(0, currentAvail + 1)) });
   }
 
-  const circRef = doc(db, 'library_circulation', circulationId);
+  const safeFine = Math.max(0, Number(fineAmount) || 0);
   await updateDoc(circRef, {
     status: 'Returned',
     returnDate: new Date().toISOString(),
-    fineAmount: fineAmount
+    fineAmount: safeFine
   });
   await invalidateCachePrefix('library:');
   await bumpSyncVersion('library');
 
-  if (fineAmount > 0) {
-    const circSnap = await getDoc(circRef);
-    if (circSnap.exists()) {
-      const circData = circSnap.data() as CirculationLogData;
-      await addTransaction({
-        type: 'Income',
-        category: 'Library Fine',
-        amount: fineAmount,
-        date: new Date().toISOString(),
-        description: `Late return fine for book ${circData.bookTitle}`,
-        paymentMethod: 'Cash',
-        referenceId: circData.memberId
-      });
-    }
+  if (safeFine > 0) {
+    await addTransaction({
+      type: 'Income',
+      category: 'Library Fine',
+      amount: safeFine,
+      date: new Date().toISOString(),
+      description: `Late return fine for book ${circData.bookTitle}`,
+      paymentMethod: 'Cash',
+      referenceId: circData.memberId
+    });
   }
 };
 
 export const getCirculationLogs = async (forceRefresh = false): Promise<CirculationLogData[]> => {
   const activeSession = await resolveActiveSession();
-  return await cachedFetch<CirculationLogData[]>(
-    `library:circulation:${activeSession || 'ALL'}`,
+  const allLogs = await cachedFetch<CirculationLogData[]>(
+    'library:circulation:ALL',
     'library',
     async () => {
-      let q = query(collection(db, 'library_circulation'));
-      if (activeSession) {
-        q = query(collection(db, 'library_circulation'), where("session", "==", activeSession));
-      }
-      const querySnapshot = await getDocs(q);
+      const querySnapshot = await getDocs(collection(db, 'library_circulation'));
       return querySnapshot.docs.map(doc => ({ id: doc.id, ...(doc.data() as object) } as unknown as CirculationLogData));
     },
     { forceRefresh }
   );
+  // Keep active session logs plus any unreturned loans from prior sessions
+  return activeSession
+    ? allLogs.filter(log => !log.session || log.session === activeSession || log.status !== 'Returned')
+    : allLogs;
 };
 
 // ----------------- READING ROOM -----------------
@@ -236,19 +236,19 @@ export const checkOutReadingRoom = async (logId: string) => {
 
 export const getReadingRoomLogs = async (forceRefresh = false): Promise<ReadingRoomLogData[]> => {
   const activeSession = await resolveActiveSession();
-  return await cachedFetch<ReadingRoomLogData[]>(
-    `library:reading_room:${activeSession || 'ALL'}`,
+  const allLogs = await cachedFetch<ReadingRoomLogData[]>(
+    'library:reading_room:ALL',
     'library',
     async () => {
-      let q = query(collection(db, 'library_reading_room'));
-      if (activeSession) {
-        q = query(collection(db, 'library_reading_room'), where("session", "==", activeSession));
-      }
-      const querySnapshot = await getDocs(q);
+      const querySnapshot = await getDocs(collection(db, 'library_reading_room'));
       return querySnapshot.docs.map(doc => ({ id: doc.id, ...(doc.data() as object) } as unknown as ReadingRoomLogData));
     },
     { forceRefresh }
   );
+  // Keep active session logs plus any currently checked-in (un-exited) visitors
+  return activeSession
+    ? allLogs.filter(log => !log.session || log.session === activeSession || !log.outTime)
+    : allLogs;
 };
 
 // Legacy support

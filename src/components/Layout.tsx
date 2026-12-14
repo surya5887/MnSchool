@@ -50,7 +50,7 @@ const Layout: React.FC = () => {
       
       // Check for Drafts
       const draftStr = localStorage.getItem('admission_drafts');
-      if (draftStr && location.pathname !== '/new-admission') {
+      if (draftStr && location.pathname !== '/admission') {
         const draftsObj = JSON.parse(draftStr);
         const draftsCount = Object.keys(draftsObj).length;
         if (draftsCount > 0) {
@@ -440,7 +440,7 @@ const Layout: React.FC = () => {
                           </div>
                         ) : (
                           notifications.map((notif, idx) => (
-                            <div key={idx} style={{ padding: '12px 20px', borderBottom: idx < notifications.length - 1 ? '1px solid var(--glass-border)' : 'none', display: 'flex', gap: '12px', transition: 'background 0.2s', cursor: 'pointer' }} onMouseOver={e => e.currentTarget.style.background = 'var(--glass-bg)'} onMouseOut={e => e.currentTarget.style.background = 'transparent'} onClick={() => { if(notif.id === 'draft') { navigate('/new-admission'); setShowNotifications(false); } }}>
+                            <div key={idx} style={{ padding: '12px 20px', borderBottom: idx < notifications.length - 1 ? '1px solid var(--glass-border)' : 'none', display: 'flex', gap: '12px', transition: 'background 0.2s', cursor: 'pointer' }} onMouseOver={e => e.currentTarget.style.background = 'var(--glass-bg)'} onMouseOut={e => e.currentTarget.style.background = 'transparent'} onClick={() => { if(notif.id === 'draft') { navigate('/admission'); setShowNotifications(false); } }}>
                               <div style={{ marginTop: '2px' }}>
                                 {notif.type === 'warning' && <AlertCircle size={18} color="var(--warning)" />}
                                 {notif.type === 'error' && <AlertCircle size={18} color="var(--danger)" />}

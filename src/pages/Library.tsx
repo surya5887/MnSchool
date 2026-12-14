@@ -253,7 +253,7 @@ const Library: React.FC = () => {
                 </tr>
               </thead>
               <tbody>
-                {books.filter(b => b.title.toLowerCase().includes(searchQuery.toLowerCase()) || b.bookId.toLowerCase().includes(searchQuery.toLowerCase())).map(book => (
+                {books.filter(b => (b.title || '').toLowerCase().includes(searchQuery.toLowerCase()) || (b.bookId || '').toLowerCase().includes(searchQuery.toLowerCase())).map(book => (
                   <tr key={book.id}>
                     <td>{book.bookId}</td>
                     <td><div style={{ fontWeight: 600 }}>{book.title}</div><div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>{book.author} {book.publisher && `• ${book.publisher}`}</div></td>
@@ -462,7 +462,7 @@ const Library: React.FC = () => {
             </div>
             <div>
               <label>Adjust Fine Amount (if waived)</label>
-              <input type="number" className="glass-input" value={returnData.fine} onChange={e => setReturnData({...returnData, fine: Number(e.target.value)})} />
+              <input type="number" min={0} className="glass-input" value={returnData.fine} onChange={e => setReturnData({...returnData, fine: Math.max(0, Number(e.target.value) || 0)})} />
             </div>
             <button type="submit" className="btn-primary">Confirm Return</button>
           </form>

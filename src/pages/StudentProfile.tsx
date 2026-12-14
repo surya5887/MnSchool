@@ -243,8 +243,9 @@ const StudentProfile: React.FC = () => {
         .replace(/{{amount}}/g, txn.amount.toString())
         .replace(/{{name}}/g, `${student.firstName} ${student.lastName}`);
 
+      const parsedDate = new Date(txn.date);
       message += `\n\n*Receipt Details:*`;
-      message += `\nDate: ${new Date(txn.date).toLocaleDateString()}`;
+      message += `\nDate: ${isNaN(parsedDate.getTime()) ? 'N/A' : parsedDate.toLocaleDateString()}`;
       message += `\nDescription: ${txn.description}`;
       message += `\nPaid: ₹${txn.amount}`;
       if (txn.runningBalance !== undefined && txn.runningBalance > 0) {
@@ -286,6 +287,12 @@ const StudentProfile: React.FC = () => {
 
   const [pdfPreviewUrl, setPdfPreviewUrl] = useState<string | null>(null);
   const [pdfFilename, setPdfFilename] = useState<string>('Receipt.pdf');
+
+  useEffect(() => {
+    return () => {
+      if (pdfPreviewUrl) URL.revokeObjectURL(pdfPreviewUrl);
+    };
+  }, [pdfPreviewUrl]);
 
   const handlePrintReceipt = async (txn: any) => {
     try {
@@ -529,7 +536,7 @@ const StudentProfile: React.FC = () => {
 
   const studentSpecificRecords = attendanceRecords.filter(r => r.records[id!] === 'Present' || r.records[id!] === 'Absent');
 
-  const sortedTransactions = [...transactions].sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+  const sortedTransactions = [...transactions].sort((a, b) => (new Date(a.date).getTime() || 0) - (new Date(b.date).getTime() || 0));
 
   let currentBal = 0;
   const ledgerRows = sortedTransactions.map(t => {
@@ -541,7 +548,7 @@ const StudentProfile: React.FC = () => {
   const currentDue = currentBal > 0 ? currentBal : 0;
   const currentAdvance = currentBal < 0 ? Math.abs(currentBal) : 0;
 
-  const availableMonths = Array.from(new Set(ledgerRows.map(t => t.date.substring(0, 7)))).sort().reverse();
+  const availableMonths = Array.from(new Set(ledgerRows.map(t => (t.date || '').substring(0, 7)).filter(m => /^\d{4}-\d{2}$/.test(m)))).sort().reverse();
 
   const displayedRows = filterMonth === 'All'
     ? ledgerRows.slice().reverse()
