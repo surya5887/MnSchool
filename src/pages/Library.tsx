@@ -332,8 +332,13 @@ const Library: React.FC = () => {
                 <div style={{ fontSize: '0.9rem', marginBottom: '12px' }}>Seat: <strong>{reader.seatNumber}</strong></div>
                 <div style={{ fontSize: '0.8rem', marginBottom: '16px', display: 'flex', alignItems: 'center', gap: '4px' }}><Clock size={14}/> In: {new Date(reader.inTime).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</div>
                 <button className="btn-secondary" style={{ width: '100%', padding: '6px', fontSize: '0.85rem' }} onClick={async () => {
-                  await checkOutReadingRoom(reader.id!);
-                  fetchData();
+                  try {
+                    await checkOutReadingRoom(reader.id!);
+                    fetchData();
+                  } catch (err) {
+                    console.error('Check-out failed:', err);
+                    alert('Failed to check out reader.');
+                  }
                 }}>Check-Out</button>
               </div>
             ))}

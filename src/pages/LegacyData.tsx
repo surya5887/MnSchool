@@ -10,7 +10,7 @@ const LegacyData: React.FC = () => {
     type: 'Income',
     session: '2022-2023',
     particulars: '',
-    date: new Date().toISOString().split('T')[0],
+    date: new Date().toLocaleDateString('en-CA'),
     amount: ''
   });
 

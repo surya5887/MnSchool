@@ -18,13 +18,14 @@ import { getClasses, type ClassData } from '../services/classService';
 import { getStudentById } from '../services/studentService';
 import { getSchoolSettings } from '../services/settingsService';
 import { getStaff, type StaffData } from '../services/staffService';
+import { getStoredAuthUser } from '../services/authService';
 import TeacherLectureModal from '../components/TeacherLectureModal';
 import { Plus, Clock, Printer } from 'lucide-react';
 import Modal from '../components/Modal';
 import './Timetable.css';
 
 const Timetable: React.FC = () => {
-  const authUser = JSON.parse(sessionStorage.getItem('authUser') || localStorage.getItem('authUser') || '{}');
+  const authUser = getStoredAuthUser(true);
   const role = authUser.role || '';
     const [schoolName, setSchoolName] = useState('School ERP');
   useEffect(() => {

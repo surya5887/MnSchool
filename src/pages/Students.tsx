@@ -1,4 +1,4 @@
-import { verifyAdminPassword } from '../services/authService';
+import { verifyAdminPassword, getStoredAuthUser } from '../services/authService';
 import React, { useState, useEffect, useMemo } from 'react';
 import { motion } from 'framer-motion';
 import { Link, useNavigate } from 'react-router-dom';
@@ -11,7 +11,7 @@ import Modal from '../components/Modal';
 import Loader from '../components/Loader';
 
 const Students: React.FC = () => {
-  const authUser = JSON.parse(sessionStorage.getItem('authUser') || localStorage.getItem('authUser') || '{}');
+  const authUser = getStoredAuthUser(true);
   const role = authUser.role || '';
 
   const [viewMode, setViewMode] = useState<'active_session' | 'alumni_archive'>('active_session');

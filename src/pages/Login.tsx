@@ -21,7 +21,7 @@ const Login: React.FC = () => {
 
   useEffect(() => {
     // Ensure default admin exists
-    createDefaultAdminIfNeeded().then(() => setupInitialProfiles());
+    createDefaultAdminIfNeeded().then(() => setupInitialProfiles()).catch(() => {});
     getSchoolSettings().then((s) => {
       if (s) {
         setSchoolSettings(s);

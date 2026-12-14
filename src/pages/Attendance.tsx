@@ -8,12 +8,13 @@ import { getClasses, type ClassData, getSequenceIndex } from '../services/classS
 import { exportToCSV } from '../utils/exportUtils';
 import { getAllAttendanceForClass, getAttendance, saveAttendance, type AttendanceStatus, type AttendanceRecord } from '../services/attendanceService';
 import { resolveActiveSession } from '../services/settingsService';
+import { getStoredAuthUser } from '../services/authService';
 
 const getLocalDateString = (d: Date = new Date()) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
 const Attendance: React.FC = () => {
-  const authUser = JSON.parse(sessionStorage.getItem('authUser') || localStorage.getItem('authUser') || '{}');
+  const authUser = getStoredAuthUser(true);
   const role = authUser.role || '';
   
   const [selectedClass, setSelectedClass] = useState('');

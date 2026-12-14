@@ -46,7 +46,7 @@ const Fees: React.FC = () => {
   const expenses = transactions.filter(t => t.type === 'Expense');
 
   // Calculate dynamic stats
-  const today = new Date().toISOString().split('T')[0];
+  const today = new Date().toLocaleDateString('en-CA');
   const cashInHand = transactions.filter(t => t.paymentMethod === 'Cash' && t.type === 'Income' && t.date.startsWith(today)).reduce((sum, t) => sum + t.amount, 0);
   const bankUpi = transactions.filter(t => (t.paymentMethod === 'Bank Transfer' || t.paymentMethod === 'UPI') && t.type === 'Income' && t.date.startsWith(today)).reduce((sum, t) => sum + t.amount, 0);
   const todaysExpenses = transactions.filter(t => t.type === 'Expense' && t.date.startsWith(today)).reduce((sum, t) => sum + t.amount, 0);
@@ -59,8 +59,8 @@ const Fees: React.FC = () => {
       baseFeeTotal = studentClass.fees.reduce((sum, f) => sum + f.amount, 0);
     }
     const studentTxns = transactions.filter(t => t.studentId === student.id);
-    const totalPaid = studentTxns.filter(t => t.type === 'Income' && t.amount > 0).reduce((sum, t) => sum + t.amount, 0);
-    const customCharges = studentTxns.filter(t => t.type === 'Income' && t.amount < 0).reduce((sum, t) => sum + Math.abs(t.amount), 0);
+    const totalPaid = studentTxns.filter(t => (t.type === 'Income' && t.amount > 0) || t.type === 'Discount').reduce((sum, t) => sum + t.amount, 0);
+    const customCharges = studentTxns.filter(t => t.type === 'Charge' || (t.type === 'Income' && t.amount < 0)).reduce((sum, t) => sum + Math.abs(t.amount), 0);
     const pending = (baseFeeTotal + customCharges) - totalPaid;
     if (pending > 0) totalPendingFees += pending;
   });
@@ -77,8 +77,8 @@ const Fees: React.FC = () => {
       baseFeeTotal = studentClass.fees.reduce((sum, f) => sum + f.amount, 0);
     }
     const studentTxns = transactions.filter(t => t.studentId === foundStudent.id);
-    const totalPaid = studentTxns.filter(t => t.type === 'Income' && t.amount > 0).reduce((sum, t) => sum + t.amount, 0);
-    const customCharges = studentTxns.filter(t => t.type === 'Income' && t.amount < 0).reduce((sum, t) => sum + Math.abs(t.amount), 0);
+    const totalPaid = studentTxns.filter(t => (t.type === 'Income' && t.amount > 0) || t.type === 'Discount').reduce((sum, t) => sum + t.amount, 0);
+    const customCharges = studentTxns.filter(t => t.type === 'Charge' || (t.type === 'Income' && t.amount < 0)).reduce((sum, t) => sum + Math.abs(t.amount), 0);
     foundStudentPendingDues = (baseFeeTotal + customCharges) - totalPaid;
   }
 

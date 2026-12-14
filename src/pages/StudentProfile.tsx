@@ -1,4 +1,4 @@
-import { verifyAdminPassword } from '../services/authService';
+import { verifyAdminPassword, getStoredAuthUser } from '../services/authService';
 import React, { useEffect, useState, useRef } from 'react';
 import Loader from '../components/Loader';
 import { useParams, useNavigate } from 'react-router-dom';
@@ -79,7 +79,9 @@ const InfoBadge = ({ icon, bg, label, value, wrapText = false }: { icon: React.R
 const calculateAge = (dobString: string | undefined) => {
   if (!dobString) return '';
   const birthDate = new Date(dobString);
+  if (isNaN(birthDate.getTime())) return '';
   const difference = Date.now() - birthDate.getTime();
+  if (difference < 0) return '';
   const ageDate = new Date(difference);
   return ` (${Math.abs(ageDate.getUTCFullYear() - 1970)} Yrs)`;
 };
@@ -88,7 +90,7 @@ const calculateAge = (dobString: string | undefined) => {
 const StudentProfile: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const authUser = JSON.parse(sessionStorage.getItem('authUser') || localStorage.getItem('authUser') || '{}');
+  const authUser = getStoredAuthUser(true);
   const role = authUser.role || '';
   const [student, setStudent] = useState<StudentData | null>(null);
   const [studentClass, setStudentClass] = useState<ClassData | null>(null);
@@ -294,9 +296,21 @@ const StudentProfile: React.FC = () => {
     };
   }, [pdfPreviewUrl]);
 
+  useEffect(() => {
+    return () => {
+      if (rawImage?.startsWith('blob:')) URL.revokeObjectURL(rawImage);
+    };
+  }, [rawImage]);
+
+  useEffect(() => {
+    return () => {
+      if (newPhotoPreview?.startsWith('blob:')) URL.revokeObjectURL(newPhotoPreview);
+    };
+  }, [newPhotoPreview]);
+
   const handlePrintReceipt = async (txn: any) => {
+    const toastId = toast.loading("Generating receipt...");
     try {
-      const toastId = toast.loading("Generating receipt...");
       const settings = schoolSettings || await getSchoolSettings();
       const base64 = await generateNativePdfReceiptBase64(student, txn, studentClass?.className || student.classId || 'Unknown', settings);
 
@@ -319,7 +333,7 @@ const StudentProfile: React.FC = () => {
       setPdfPreviewUrl(blobUrl);
     } catch (error) {
       console.error("Print Error:", error);
-      toast.error("Failed to generate PDF for printing");
+      toast.error("Failed to generate PDF for printing", { id: toastId });
     }
   };
 
@@ -1207,8 +1221,8 @@ const StudentProfile: React.FC = () => {
 
                   <div style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
                     <input type="text" className="glass-input" placeholder="Document Name (e.g. TC)" value={newDocName} onChange={e => setNewDocName(e.target.value)} style={{ flex: 1 }} />
-                    <input type="file" id="doc_upload" style={{ display: 'none' }} onChange={e => { if (e.target.files && e.target.files[0]) setNewDocFile(e.target.files[0]); }} />
-                    <button type="button" className="btn-secondary" onClick={() => document.getElementById('doc_upload').click()}>
+                    <input type="file" id="doc_upload" style={{ display: 'none' }} onChange={e => { if (e.target.files && e.target.files[0]) setNewDocFile(e.target.files[0]); e.target.value = ''; }} />
+                    <button type="button" className="btn-secondary" onClick={() => document.getElementById('doc_upload')?.click()}>
                       {newDocFile ? newDocFile.name : 'Choose File'}
                     </button>
                     <button type="button" className="btn-primary" onClick={handleAddDoc} disabled={!newDocName || !newDocFile}>Add</button>
@@ -1221,6 +1235,8 @@ const StudentProfile: React.FC = () => {
             <div style={{ padding: '24px', borderTop: '1px solid var(--glass-border)', display: 'flex', justifyContent: 'flex-end', gap: '16px', background: 'white' }}>
               <button type="button" className="btn-secondary" onClick={() => {
                 setIsEditing(false);
+                setNewPhotoFile(null);
+                setNewPhotoPreview(null);
                 setNewDocs([]);
                 setDocsToRemove([]);
               }}>Cancel</button>
@@ -1265,7 +1281,7 @@ const StudentProfile: React.FC = () => {
       {/* Charge / Fine / Discount Modal */}
       <Modal isOpen={isFineModalOpen} onClose={() => setIsFineModalOpen(false)} title="Add Charge or Discount">
         <form onSubmit={handleAddCharge} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-          <div className="alert-warning" style={{ background: 'rgba(245?58?1,0.1)', color: 'var(--warning)', padding: '12px', borderRadius: '8px', fontSize: '0.9rem', display: 'flex', gap: '8px' }}>
+          <div className="alert-warning" style={{ background: 'rgba(245, 158, 11, 0.1)', color: 'var(--warning)', padding: '12px', borderRadius: '8px', fontSize: '0.9rem', display: 'flex', gap: '8px' }}>
             <AlertTriangle size={18} /> Charges increase pending dues. Discounts decrease pending dues.
           </div>
 

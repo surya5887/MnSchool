@@ -139,7 +139,7 @@ const Transport: React.FC = () => {
     try {
       const v = vehicles.find(v => v.id === expenseForm.vehicleId);
       if(!v) return;
-      await logTransportExpense(v.id!, v.vehicleNo, expenseForm.amount, expenseForm.category, expenseForm.description, new Date().toISOString().split('T')[0]);
+      await logTransportExpense(v.id!, v.vehicleNo, expenseForm.amount, expenseForm.category, expenseForm.description, new Date().toLocaleDateString('en-CA'));
       setIsExpenseModalOpen(false);
       toast.success('Expense logged successfully to Master Ledger!');
       fetchData();

@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { getSchoolSettings, resolveActiveSession, type SchoolSettingsData } from '../services/settingsService';
 import type { StudentData } from '../services/studentService';
 import { getExamMarksByStudentIds, batchSaveExamMarks, type ExamMarkData } from '../services/examService';
-import { getAllReportCardMeta, getReportCardMetaByStudent, saveReportCardMeta } from '../services/reportCardService';
+import { getAllReportCardMeta, getReportCardMetaByStudent, batchSaveReportCardMeta, type ReportCardMetaData } from '../services/reportCardService';
 import { getAllAttendanceForClass } from '../services/attendanceService';
 import type { ClassData } from '../services/classService';
 import { ArrowLeft, Printer } from 'lucide-react';
@@ -18,6 +18,7 @@ interface ReportCardProps {
 const ReportCardPrintView: React.FC<ReportCardProps> = ({ students, classes, className, onClose }) => {
   const [settings, setSettings] = useState<SchoolSettingsData | null>(null);
   const [marks, setMarks] = useState<ExamMarkData[]>([]);
+  const [meta, setMeta] = useState<ReportCardMetaData[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [printMode, setPrintMode] = useState<'both' | 'front' | 'back'>('both');
@@ -81,6 +82,7 @@ const ReportCardPrintView: React.FC<ReportCardProps> = ({ students, classes, cla
       const allAtt = attChunks.flat();
       
       setMarks(allMarks);
+      setMeta(allMeta);
 
       const newLocalMarks: typeof localMarks = {};
       const newLocalMeta: typeof localMeta = {};
@@ -161,8 +163,7 @@ const ReportCardPrintView: React.FC<ReportCardProps> = ({ students, classes, cla
     setSaving(true);
     try {
       const marksToSave: ExamMarkData[] = [];
-      const metaPromises: Promise<any>[] = [];
-
+      const metaToSave: ReportCardMetaData[] = [];
       for (const student of students) {
         const studentClass =
           classes.find(c => c.id === student.classId) ||
@@ -214,23 +215,25 @@ const ReportCardPrintView: React.FC<ReportCardProps> = ({ students, classes, cla
             const isPass = possibleTotal > 0 && ((grandTotal / possibleTotal) * 100) >= 33;
             finalRemarks = isPass ? 'EXCELLENT' : 'NEEDS IMPROVEMENT';
           }
-          metaPromises.push(saveReportCardMeta({
+          metaToSave.push({
             studentId: student.id as string,
-            session: resolvedSession || session,
+            session: targetSession,
             workEducation: mt.work,
             artEducation: mt.art,
             healthEducation: mt.health,
             teacherRemarks: finalRemarks,
             issueDate: mt.date,
             attendance: mt.attendance
-          }));
+          });
         }
       }
 
-      await Promise.all([
+      const [savedMarks, savedMeta] = await Promise.all([
         batchSaveExamMarks(marksToSave, marks, resolvedSession || session),
-        ...metaPromises,
+        batchSaveReportCardMeta(metaToSave, meta),
       ]);
+      setMarks(savedMarks);
+      setMeta(savedMeta);
 
       setTimeout(() => {
         window.print();

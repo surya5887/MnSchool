@@ -11,6 +11,7 @@ import {
   doc,
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
+import { getStoredAuthUser } from './authService';
 
 const AUDIT_COLLECTION = 'audit_logs';
 const AUDIT_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes L1 cache
@@ -162,7 +163,7 @@ export const clearSpamLogs = async () => {
 
 export const cleanupExpiredAuditLogsOncePerDay = async () => {
   try {
-    const todayKey = new Date().toISOString().split('T')[0];
+    const todayKey = new Date().toLocaleDateString('en-CA');
     if (localStorage.getItem('audit_cleanup_day') === todayKey) return;
     localStorage.setItem('audit_cleanup_day', todayKey);
 
@@ -246,7 +247,7 @@ export const getAuditLogs = async (maxLimit: number = 50, forceRefresh = false):
 
 export const autoLog = async (action: string, status: 'Success' | 'Failed' = 'Success', systemOverride: boolean = false) => {
   try {
-    const authUser = JSON.parse(localStorage.getItem('authUser') || sessionStorage.getItem('authUser') || '{}');
+    const authUser = getStoredAuthUser();
     let user = authUser.name || 'Unknown User';
     let role = authUser.role || 'Unknown Role';
     if (systemOverride) {

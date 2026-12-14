@@ -13,6 +13,7 @@ import { promoteAndRolloverSession, type PromotionMappingItem } from '../service
 import { getSchoolSettings, saveSchoolSettings, type SchoolSettingsData } from '../services/settingsService';
 import { applySchoolBranding, DEFAULT_LOGO_URL } from '../lib/branding';
 import toast from 'react-hot-toast';
+import { getStoredAuthUser } from '../services/authService';
 
 const SystemSettings: React.FC = () => {
   const [activeTab, setActiveTab] = useState('core');
@@ -176,7 +177,7 @@ const SystemSettings: React.FC = () => {
   const [editingAdmin, setEditingAdmin] = useState<string | null>(null);
   const [editAdminData, setEditAdminData] = useState({ name: '', email: '', password: '' });
   
-  const authUser = JSON.parse(localStorage.getItem('authUser') || sessionStorage.getItem('authUser') || '{}');
+  const authUser = getStoredAuthUser();
   
   useEffect(() => {
     if (authUser.role === 'Super Admin') {

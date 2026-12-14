@@ -435,7 +435,7 @@ const NewAdmission: React.FC = () => {
         rollNumber,
         admissionDate: admissionType === 'Old' && formData.originalAdmissionDate ? formData.originalAdmissionDate : new Date().toISOString(),
         admissionType: admissionType,
-        originalAdmissionDate: admissionType === 'Old' ? formData.originalAdmissionDate : new Date().toISOString().split('T')[0],
+        originalAdmissionDate: admissionType === 'Old' ? formData.originalAdmissionDate : new Date().toLocaleDateString('en-CA'),
         previousDues: admissionType === 'Old' ? (formData.previousDues || 0) : 0,
         previousPaidAmount: admissionType === 'Old' ? (formData.previousPaidAmount || 0) : 0,
         previousSession: admissionType === 'Old' ? (formData.previousSession || '') : '',

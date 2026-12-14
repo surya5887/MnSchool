@@ -9,6 +9,7 @@ import ProfileSidebar from './ProfileSidebar';
 import { runAutomatedBilling } from '../services/billingService';
 import { migrateMissingSessions } from '../services/migrationService';
 import { getAuditLogs, autoLog, cleanupExpiredAuditLogsOncePerDay } from '../services/auditService';
+import { getStoredAuthUser } from '../services/authService';
 import { clearAllErpCache } from '../lib/erpCache';
 import { CheckCircle2, AlertCircle, RefreshCw } from 'lucide-react';
 
@@ -19,7 +20,7 @@ const Layout: React.FC = () => {
 
   useEffect(() => {
     if (typeof Notification !== 'undefined' && Notification.permission !== 'granted' && Notification.permission !== 'denied') {
-      Notification.requestPermission();
+      Notification.requestPermission()?.catch?.(() => {});
     }
   }, []);
 
@@ -29,9 +30,7 @@ const Layout: React.FC = () => {
   const [activeSession, setActiveSession] = useState(localStorage.getItem('activeSession') || 'Loading...');
   const [schoolSettings, setSchoolSettings] = useState<any>(null);
   const [billingNotification, setBillingNotification] = useState('');
-  const [authUser, setAuthUser] = useState<any>(
-    JSON.parse(localStorage.getItem('authUser') || sessionStorage.getItem('authUser') || '{}')
-  );
+  const [authUser, setAuthUser] = useState<any>(() => getStoredAuthUser());
   const schoolSettingsRef = useRef<any>(null);
   schoolSettingsRef.current = schoolSettings;
   const authUserRef = useRef<any>(authUser);
@@ -51,17 +50,23 @@ const Layout: React.FC = () => {
       // Check for Drafts
       const draftStr = localStorage.getItem('admission_drafts');
       if (draftStr && location.pathname !== '/admission') {
-        const draftsObj = JSON.parse(draftStr);
-        const draftsCount = Object.keys(draftsObj).length;
-        if (draftsCount > 0) {
-          const latestDraftTime = Math.max(...Object.values(draftsObj).map((d: any) => d.timestamp || Date.now()));
-          notifs.push({
-            id: 'draft',
-            title: 'Draft Forms Pending',
-            message: `You have ${draftsCount} admission form(s) saved in draft. Don't forget to complete them.`,
-            time: new Date(latestDraftTime).toISOString(),
-            type: 'warning'
-          });
+        try {
+          const draftsObj = JSON.parse(draftStr);
+          if (draftsObj && typeof draftsObj === 'object' && !Array.isArray(draftsObj)) {
+            const draftEntries = Object.values(draftsObj) as any[];
+            if (draftEntries.length > 0) {
+              const latestDraftTime = Math.max(...draftEntries.map((d) => Number(d?.timestamp) || Date.now()));
+              notifs.push({
+                id: 'draft',
+                title: 'Draft Forms Pending',
+                message: `You have ${draftEntries.length} admission form(s) saved in draft. Don't forget to complete them.`,
+                time: new Date(latestDraftTime).toISOString(),
+                type: 'warning'
+              });
+            }
+          }
+        } catch {
+          // ignore corrupted admission drafts JSON
         }
       }
 
@@ -102,11 +107,15 @@ const Layout: React.FC = () => {
             logs.forEach(log => {
               const logTime = new Date(log.time).getTime();
               if (logTime > lastNotifiedTime) {
-                // Send native push notification
-                new Notification(`${currentSettings?.schoolName || 'School ERP'} Alert`, {
-                  body: `${log.action} by ${log.user} (${log.role})`,
-                  icon: currentSettings?.logoUrl || DEFAULT_LOGO_URL
-                });
+                // Send native push notification (guard against Android PWA Illegal constructor)
+                try {
+                  new Notification(`${currentSettings?.schoolName || 'School ERP'} Alert`, {
+                    body: `${log.action} by ${log.user} (${log.role})`,
+                    icon: currentSettings?.logoUrl || DEFAULT_LOGO_URL
+                  });
+                } catch {
+                  // Ignore Notification constructor errors on mobile/PWA contexts
+                }
                 if (logTime > latestLogTime) latestLogTime = logTime;
               }
             });
@@ -222,7 +231,7 @@ const Layout: React.FC = () => {
   });
   useEffect(() => {
     const handleStorage = () => {
-      setAuthUser(JSON.parse(localStorage.getItem('authUser') || sessionStorage.getItem('authUser') || '{}'));
+      setAuthUser(getStoredAuthUser());
     };
     window.addEventListener('storage', handleStorage);
     return () => window.removeEventListener('storage', handleStorage);

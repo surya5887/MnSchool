@@ -15,9 +15,10 @@ import MasterScheduleConfig from '../components/MasterScheduleConfig';
 import QuestionPaperPrintView from '../components/QuestionPaperPrintView';
 import Loader from '../components/Loader';
 import LivePaperBuilder from '../components/LivePaperBuilder';
+import { getStoredAuthUser } from '../services/authService';
 
 const Examination: React.FC = () => {
-  const authUser = JSON.parse(sessionStorage.getItem('authUser') || localStorage.getItem('authUser') || '{}');
+  const authUser = getStoredAuthUser(true);
   const role = authUser.role || '';
   const [classes, setClasses] = useState<ClassData[]>([]);
   const [students, setStudents] = useState<StudentData[]>([]);
@@ -362,7 +363,15 @@ const Examination: React.FC = () => {
   }
 
   if (view === 'report_config' && selectedStudent) {
-    const displaySubjects = activeSubjects.length > 0 ? activeSubjects : ['English', 'Hindi', 'Mathematics', 'Science', 'Social Science', 'Computer'];
+    const matchedStudentClass = classes.find(
+      c =>
+        c.id === selectedStudent.classId ||
+        (c.className && selectedStudent.classId && c.className.trim().toLowerCase() === selectedStudent.classId.trim().toLowerCase())
+    );
+    const classSubjects = Array.isArray(matchedStudentClass?.subjects) && matchedStudentClass.subjects.length > 0
+      ? matchedStudentClass.subjects
+      : activeSubjects;
+    const displaySubjects = classSubjects.length > 0 ? classSubjects : ['English', 'Hindi', 'Mathematics', 'Science', 'Social Science', 'Computer'];
     return (
       <motion.div initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '16px', marginBottom: '24px' }}>
@@ -371,7 +380,7 @@ const Examination: React.FC = () => {
           </button>
           <div>
             <h2 style={{ margin: 0 }}>Generate Report Card: {selectedStudent.firstName} {selectedStudent.lastName}</h2>
-            <p style={{ margin: 0, color: 'var(--text-muted)' }}>Class: {classFilter} {sectionFilter}</p>
+            <p style={{ margin: 0, color: 'var(--text-muted)' }}>Class: {resolvedSelectedClassName || classFilter} {sectionFilter || selectedStudent.sectionId || ''}</p>
           </div>
         </div>
 

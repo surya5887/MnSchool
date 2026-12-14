@@ -1,4 +1,4 @@
-import { verifyAdminPassword } from '../services/authService';
+import { verifyAdminPassword, getStoredAuthUser } from '../services/authService';
 import toast from 'react-hot-toast';
 import React, { useEffect, useState } from 'react';
 import Loader from '../components/Loader';
@@ -25,7 +25,7 @@ const getISTDateTimeLocalString = () => {
 const StaffProfile: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const authUser = JSON.parse(sessionStorage.getItem('authUser') || localStorage.getItem('authUser') || '{}');
+  const authUser = getStoredAuthUser(true);
   const role = authUser.role || '';
   const [staff, setStaff] = useState<StaffData | null>(null);
   const [loading, setLoading] = useState(true);

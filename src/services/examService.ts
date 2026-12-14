@@ -59,8 +59,8 @@ export const batchSaveExamMarks = async (
   marksList: ExamMarkData[],
   existingMarks?: ExamMarkData[],
   sessionOverride?: string
-): Promise<void> => {
-  if (marksList.length === 0) return;
+): Promise<ExamMarkData[]> => {
+  if (marksList.length === 0) return existingMarks || [];
   const activeSession = sessionOverride || marksList[0]?.session || (await resolveActiveSession()) || '';
   const known = existingMarks || (await getExamMarksByStudentIds(Array.from(new Set(marksList.map((m) => m.studentId)))));
   const existingByComposite = new Map<string, string>();
@@ -77,28 +77,42 @@ export const batchSaveExamMarks = async (
     }
   });
 
+  const savedById = new Map<string, ExamMarkData>();
+  known.forEach((m) => {
+    if (m.id) savedById.set(m.id, m);
+  });
+
   const CHUNK = 400;
   for (let i = 0; i < marksList.length; i += CHUNK) {
     const batch = writeBatch(db);
     for (const item of marksList.slice(i, i + CHUNK)) {
       const targetSess = item.session || activeSession;
-      const existingId = existingByComposite.get(`${item.studentId}__${item.examTerm}__${item.subject}`);
+      const compositeKey = `${item.studentId}__${item.examTerm}__${item.subject}`;
+      const existingId = existingByComposite.get(compositeKey);
       if (existingId) {
         batch.update(doc(db, EXAM_MARKS_COLLECTION, existingId), {
           theoryMarks: item.theoryMarks,
           practicalMarks: item.practicalMarks,
           ...(targetSess ? { session: targetSess } : {}),
         });
+        savedById.set(existingId, {
+          ...item,
+          id: existingId,
+          ...(targetSess ? { session: targetSess } : {}),
+        });
       } else {
         const ref = doc(collection(db, EXAM_MARKS_COLLECTION));
-        batch.set(ref, {
+        const record: ExamMarkData = {
           studentId: item.studentId,
           examTerm: item.examTerm,
           subject: item.subject,
           theoryMarks: item.theoryMarks,
           practicalMarks: item.practicalMarks,
           ...(targetSess ? { session: targetSess } : {}),
-        });
+        };
+        batch.set(ref, record);
+        existingByComposite.set(compositeKey, ref.id);
+        savedById.set(ref.id, { ...record, id: ref.id });
       }
     }
     await batch.commit();
@@ -106,6 +120,7 @@ export const batchSaveExamMarks = async (
 
   await invalidateCachePrefix('exam_marks:');
   await bumpSyncVersion('examMarks');
+  return Array.from(savedById.values());
 };
 
 export const getExamMarksByStudent = async (studentId: string, forceRefresh = false): Promise<ExamMarkData[]> => {

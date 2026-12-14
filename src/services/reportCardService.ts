@@ -1,4 +1,4 @@
-import { collection, addDoc, getDocs, query, where, updateDoc, doc } from 'firebase/firestore';
+import { collection, addDoc, getDocs, query, where, updateDoc, doc, writeBatch } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { bumpSyncVersion, cachedFetch, invalidateCachePrefix } from '../lib/erpCache';
 
@@ -41,6 +41,61 @@ export const saveReportCardMeta = async (data: ReportCardMetaData) => {
     console.error("Error saving report card meta: ", error);
     throw error;
   }
+};
+
+export const batchSaveReportCardMeta = async (
+  metaList: ReportCardMetaData[],
+  existingMeta?: ReportCardMetaData[]
+): Promise<ReportCardMetaData[]> => {
+  if (metaList.length === 0) return existingMeta || [];
+  const known = existingMeta ?? [];
+  const existingByKey = new Map<string, string>();
+  const savedById = new Map<string, ReportCardMetaData>();
+
+  known.forEach((m) => {
+    if (!m.id) return;
+    existingByKey.set(`${m.studentId}__${m.session || ''}`, m.id);
+    savedById.set(m.id, m);
+  });
+
+  if (existingMeta === undefined) {
+    const uniqueStudentIds = Array.from(new Set(metaList.map((m) => m.studentId).filter(Boolean)));
+    const CHUNK_IN = 30;
+    for (let i = 0; i < uniqueStudentIds.length; i += CHUNK_IN) {
+      const snap = await getDocs(
+        query(collection(db, REPORT_CARD_META_COLLECTION), where("studentId", "in", uniqueStudentIds.slice(i, i + CHUNK_IN)))
+      );
+      snap.docs.forEach((d) => {
+        const row = { id: d.id, ...(d.data() as object) } as unknown as ReportCardMetaData;
+        existingByKey.set(`${row.studentId}__${row.session || ''}`, d.id);
+        savedById.set(d.id, row);
+      });
+    }
+  }
+
+  const CHUNK = 400;
+  for (let i = 0; i < metaList.length; i += CHUNK) {
+    const batch = writeBatch(db);
+    for (const item of metaList.slice(i, i + CHUNK)) {
+      const key = `${item.studentId}__${item.session || ''}`;
+      const existingId = existingByKey.get(key);
+      const { id: _ignored, ...payload } = item;
+      if (existingId) {
+        batch.update(doc(db, REPORT_CARD_META_COLLECTION, existingId), payload as any);
+        savedById.set(existingId, { ...payload, id: existingId });
+      } else {
+        const ref = doc(collection(db, REPORT_CARD_META_COLLECTION));
+        batch.set(ref, payload as any);
+        existingByKey.set(key, ref.id);
+        savedById.set(ref.id, { ...payload, id: ref.id });
+      }
+    }
+    await batch.commit();
+  }
+
+  await invalidateCachePrefix('report_meta:');
+  await bumpSyncVersion('reportCardMeta');
+  return Array.from(savedById.values());
 };
 
 export const getReportCardMetaByStudent = async (

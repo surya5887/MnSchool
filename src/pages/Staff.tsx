@@ -1,4 +1,4 @@
-import { verifyAdminPassword } from '../services/authService';
+import { verifyAdminPassword, getStoredAuthUser } from '../services/authService';
 import React, { useEffect, useState, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { UserPlus, Briefcase, Trash2, Mail, Phone, Search, Users, Shield, GraduationCap, Truck, Settings, Coffee, BookOpen, Clock } from 'lucide-react';
@@ -21,7 +21,7 @@ const ROLES = [
 ];
 
 const Staff: React.FC = () => {
-  const authUser = JSON.parse(sessionStorage.getItem('authUser') || localStorage.getItem('authUser') || '{}');
+  const authUser = getStoredAuthUser(true);
   const userRole = authUser.role || '';
   const navigate = useNavigate();
   

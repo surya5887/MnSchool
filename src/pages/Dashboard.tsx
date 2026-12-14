@@ -17,6 +17,8 @@ import {
   type TimetableStructure,
 } from '../services/timetableService';
 import TeacherLectureModal from '../components/TeacherLectureModal';
+import { getStoredAuthUser } from '../services/authService';
+import toast from 'react-hot-toast';
 
 const toLocalDateStr = (d: Date = new Date()) => {
   const yyyy = d.getFullYear();
@@ -70,7 +72,7 @@ const Dashboard: React.FC = () => {
   const [allStructures, setAllStructures] = useState<Record<string, TimetableStructure>>({});
   const [showLectureModal, setShowLectureModal] = useState(false);
 
-  const authUser = JSON.parse(localStorage.getItem('authUser') || sessionStorage.getItem('authUser') || '{}');
+  const authUser = getStoredAuthUser();
   const role = String(authUser.role || 'Admin').trim();
   const isTeacher = role.toLowerCase() === 'teacher';
   const isStudent = role.toLowerCase() === 'student';
@@ -79,18 +81,30 @@ const Dashboard: React.FC = () => {
 
   const handleToggleAutoFee = async () => {
     if (!settings) return;
-    const newVal = !(settings.autoFeeEnabled ?? false);
-    const updated = { ...settings, autoFeeEnabled: newVal };
+    const prev = settings;
+    const updated = { ...settings, autoFeeEnabled: !(settings.autoFeeEnabled ?? false) };
     setSettings(updated);
-    await saveSchoolSettings(updated);
+    try {
+      await saveSchoolSettings(updated);
+    } catch (err) {
+      console.error('Failed to update auto fee setting:', err);
+      setSettings(prev);
+      toast.error('Failed to update Auto Monthly Fee setting.');
+    }
   };
 
   const handleToggleAutoTransport = async () => {
     if (!settings) return;
-    const newVal = !(settings.autoTransportFeeEnabled ?? false);
-    const updated = { ...settings, autoTransportFeeEnabled: newVal };
+    const prev = settings;
+    const updated = { ...settings, autoTransportFeeEnabled: !(settings.autoTransportFeeEnabled ?? false) };
     setSettings(updated);
-    await saveSchoolSettings(updated);
+    try {
+      await saveSchoolSettings(updated);
+    } catch (err) {
+      console.error('Failed to update auto transport setting:', err);
+      setSettings(prev);
+      toast.error('Failed to update Auto Transport Fee setting.');
+    }
   };
 
   useEffect(() => {
