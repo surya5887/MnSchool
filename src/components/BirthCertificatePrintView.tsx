@@ -26,7 +26,7 @@ const BirthCertificatePrintView: React.FC<BCProps> = ({ student, className, onCl
   })();
 
   const [formData, setFormData] = useState({
-    issueDate: new Date().toISOString().split('T')[0],
+    issueDate: new Date().toLocaleDateString('en-CA'),
     admissionNumber: student.admissionNo || '',
     dobWords: '',
     studentName: `${student.firstName || ''} ${student.lastName || ''}`.trim(),

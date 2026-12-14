@@ -77,10 +77,10 @@ useEffect(() => {
   }, []);
 
   const saveTemplate = async () => {
-    if (!settings) return;
     setIsSavingTemplate(true);
     try {
-      await saveSchoolSettings({ ...settings, feeReminderTemplate: feeTemplate, feeReceiptTemplate: receiptTemplate });
+      await saveSchoolSettings({ feeReminderTemplate: feeTemplate, feeReceiptTemplate: receiptTemplate });
+      setSettings(prev => prev ? { ...prev, feeReminderTemplate: feeTemplate, feeReceiptTemplate: receiptTemplate } : prev);
       toast.success('Fee Reminder Template Saved!');
     } catch (err) {
       console.error('Failed to save template:', err);

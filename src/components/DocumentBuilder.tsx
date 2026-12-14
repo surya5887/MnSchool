@@ -98,10 +98,13 @@ const DraggableElement: React.FC<{
             onFocus={() => {
                 if (el.type === 'text') setSelectedId(el.id);
             }}
-            onBlur={(e) => {
+            onBlur={() => {
                 if (el.type === 'text') {
-                    const newElements = elements.map(e_inner => e_inner.id === el.id ? { ...e_inner, content: (e.target as HTMLElement).innerHTML } : e_inner);
-                    setElements(newElements);
+                    const editorNode = document.getElementById(`editor-${el.id}`);
+                    if (editorNode) {
+                        const newElements = elements.map(e_inner => e_inner.id === el.id ? { ...e_inner, content: editorNode.innerHTML } : e_inner);
+                        setElements(newElements);
+                    }
                 }
             }}
             style={{
@@ -232,11 +235,12 @@ const DocumentBuilder: React.FC = () => {
     const file = e.target.files?.[0];
     if (file) {
       const reader = new FileReader();
-      reader.onload = (e) => {
-        if (e.target?.result) compressAndSaveBg(e.target.result as string);
+      reader.onload = (ev) => {
+        if (ev.target?.result) compressAndSaveBg(ev.target.result as string);
       };
       reader.readAsDataURL(file);
     }
+    e.target.value = '';
   };
 
   const deleteTemplate = async () => {
@@ -271,6 +275,8 @@ const DocumentBuilder: React.FC = () => {
       }]);
     } catch {
       toast.error('Failed to process image');
+    } finally {
+      e.target.value = '';
     }
   };
 
@@ -297,6 +303,11 @@ const DocumentBuilder: React.FC = () => {
   };
 
   const handlePrint = () => {
+    setElements(prev => prev.map(el => {
+      if (el.type !== 'text') return el;
+      const editorNode = document.getElementById(`editor-${el.id}`);
+      return editorNode ? { ...el, content: editorNode.innerHTML } : el;
+    }));
     setSelectedId(null);
     setIsPrinting(true);
     setTimeout(() => {

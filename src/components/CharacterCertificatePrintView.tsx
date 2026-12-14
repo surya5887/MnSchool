@@ -31,7 +31,7 @@ const CharacterCertificatePrintView: React.FC<CCProps> = ({ student, className, 
   })();
 
   const [formData, setFormData] = useState({
-    issueDate: new Date().toISOString().split('T')[0],
+    issueDate: new Date().toLocaleDateString('en-CA'),
     character: 'GOOD',
     session: student.session || localStorage.getItem('activeSession') || '2026-2027',
     dobWords: '',

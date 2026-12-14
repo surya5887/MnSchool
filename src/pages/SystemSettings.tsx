@@ -474,9 +474,11 @@ const SystemSettings: React.FC = () => {
                                 await updateAdminCredentials(admin.id, editAdminData.email, editAdminData.name, editAdminData.password);
                                 setAdmins(await getAllAdmins());
                                 if (admin.id === authUser.id) {
-                                  const updatedUser = { ...authUser, name: editAdminData.name };
-                                  localStorage.setItem('authUser', JSON.stringify(updatedUser));
-                                  sessionStorage.setItem('authUser', JSON.stringify(updatedUser));
+                                  const updatedUser = { ...authUser, name: editAdminData.name.trim() || authUser.name };
+                                  const hasLocal = !!localStorage.getItem('authUser');
+                                  const hasSession = !!sessionStorage.getItem('authUser');
+                                  if (hasLocal) localStorage.setItem('authUser', JSON.stringify(updatedUser));
+                                  if (hasSession || !hasLocal) sessionStorage.setItem('authUser', JSON.stringify(updatedUser));
                                   window.dispatchEvent(new Event('storage'));
                                 }
                                 setEditingAdmin(null);

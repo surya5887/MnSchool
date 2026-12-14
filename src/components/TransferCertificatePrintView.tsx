@@ -42,13 +42,16 @@ const TransferCertificatePrintView: React.FC<TCProps> = ({ student, className, o
     });
   }, []);
 
-  const rawAdmDate = (student.originalAdmissionDate || student.admissionDate || '').split('T')[0];
-  const admDateFormatted = (() => {
-    if (!rawAdmDate) return '';
-    const p = rawAdmDate.split('-');
+  const formatDdMmYyyy = (rawVal?: string) => {
+    const clean = (rawVal || '').split('T')[0];
+    if (!clean) return '';
+    const p = clean.split('-');
     if (p.length === 3 && parseInt(p[0], 10) > 1000) return `${p[2]}-${p[1]}-${p[0]}`;
-    return rawAdmDate;
-  })();
+    return clean;
+  };
+
+  const admDateFormatted = formatDdMmYyyy(student.originalAdmissionDate || student.admissionDate);
+  const dobFormatted = formatDdMmYyyy(student.dob || (student as any).dateOfBirth);
 
   const [formData, setFormData] = useState({
     admissionNo: student.admissionNo || '',
@@ -56,7 +59,7 @@ const TransferCertificatePrintView: React.FC<TCProps> = ({ student, className, o
     motherName: student.motherName || '',
     fatherName: student.parentName || '',
     admissionDate: admDateFormatted,
-    dobNumbers: student.dob || '',
+    dobNumbers: dobFormatted,
     dobWords: '',
     lastClass: className || '',
     annualExam: `${className || ''} PASS`,

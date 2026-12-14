@@ -106,8 +106,10 @@ const Timetable: React.FC = () => {
           let defaultClass = classData[0].id || '';
           if (role === 'Teacher') {
             const myClassByMapping = classData.find(c => c.classTeacher === authUser.name);
-            const isValidAssigned = authUser.assignedClass && classData.some(c => c.className === authUser.assignedClass);
-            defaultClass = (isValidAssigned && classData.find(c => c.className === authUser.assignedClass)?.id) || (myClassByMapping?.id) || '';
+            const assignedClassDoc = authUser.assignedClass
+              ? classData.find(c => c.className === authUser.assignedClass || c.id === authUser.assignedClass)
+              : undefined;
+            defaultClass = assignedClassDoc?.id || myClassByMapping?.id || '';
           } else if (role === 'Student' && authUser.id) {
             const studentInfo = await getStudentById(authUser.id);
             if (studentInfo && studentInfo.classId) {

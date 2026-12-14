@@ -84,12 +84,19 @@ const ProfileSidebar: React.FC<ProfileSidebarProps> = ({ isOpen, onClose, authUs
   };
 
   const handleSave = async () => {
+    const trimmedName = profileData.name.trim();
+    const trimmedPhone = profileData.phone.trim();
+    if (!trimmedName) {
+      toast.error('Name cannot be empty.');
+      return;
+    }
+
     setLoading(true);
     try {
       if (isStudentRole) {
-        const parts = profileData.name.trim().split(' ');
+        const parts = trimmedName.split(/\s+/);
         const payload: Record<string, any> = {
-          phone: profileData.phone,
+          phone: trimmedPhone,
           firstName: parts[0] || '',
           lastName: parts.slice(1).join(' ') || '',
         };
@@ -98,8 +105,8 @@ const ProfileSidebar: React.FC<ProfileSidebarProps> = ({ isOpen, onClose, authUs
       } else {
         const staffDoc = await getStaffById(authUser.id).catch(() => null);
         const payload: Record<string, any> = {
-          name: profileData.name,
-          phone: profileData.phone,
+          name: trimmedName,
+          phone: trimmedPhone,
         };
         if (profileData.photoUrl) payload.photoUrl = profileData.photoUrl;
 
@@ -110,11 +117,13 @@ const ProfileSidebar: React.FC<ProfileSidebarProps> = ({ isOpen, onClose, authUs
         }
       }
 
-      const updatedUser = { ...authUser, name: profileData.name };
+      const updatedUser = { ...authUser, name: trimmedName, phone: trimmedPhone };
       if (profileData.photoUrl) updatedUser.photoUrl = profileData.photoUrl;
 
-      localStorage.setItem('authUser', JSON.stringify(updatedUser));
-      sessionStorage.setItem('authUser', JSON.stringify(updatedUser));
+      const hasLocal = !!localStorage.getItem('authUser');
+      const hasSession = !!sessionStorage.getItem('authUser');
+      if (hasLocal) localStorage.setItem('authUser', JSON.stringify(updatedUser));
+      if (hasSession || !hasLocal) sessionStorage.setItem('authUser', JSON.stringify(updatedUser));
       window.dispatchEvent(new Event('storage'));
 
       toast.success("Profile updated successfully!");

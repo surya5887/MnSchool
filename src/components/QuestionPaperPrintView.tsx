@@ -443,7 +443,7 @@ const QuestionPaperPrintView: React.FC<QuestionPaperProps> = ({ paperData, onClo
                               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', marginTop: '12px' }}>
                                 {q.options.map((opt, optIdx) => (
                                   <div key={optIdx} style={{ display: 'flex', gap: '8px', alignItems: 'flex-start' }}>
-                                    <span>({['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'][optIdx]})</span>
+                                    <span>({optIdx < 26 ? String.fromCharCode(97 + optIdx) : optIdx + 1})</span>
                                     <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
                                       {q.optionShapes && q.optionShapes[optIdx] && (
                                         <div style={{ width: '40px', height: '40px' }}>
@@ -599,7 +599,7 @@ const QuestionPaperPrintView: React.FC<QuestionPaperProps> = ({ paperData, onClo
       {paperData.includeOMR && (
         <div className="paper-container" style={{ marginTop: '20px', pageBreakBefore: 'always', padding: '40px', boxSizing: 'border-box' }}>
           <div style={{ textAlign: 'center', marginBottom: '20px', borderBottom: '2px solid #000', paddingBottom: '10px' }}>
-            <h1 style={{ margin: '0 0 5px 0', fontSize: '24px', textTransform: 'uppercase' }}>MN PUBLIC SCHOOL</h1>
+            <h1 style={{ margin: '0 0 5px 0', fontSize: '24px', textTransform: 'uppercase' }}>{schoolSettings?.schoolName || 'MN PUBLIC SCHOOL'}</h1>
             <h2 style={{ margin: '0 0 10px 0', fontSize: '18px' }}>OMR ANSWER SHEET</h2>
           </div>
 

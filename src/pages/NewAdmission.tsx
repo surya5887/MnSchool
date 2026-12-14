@@ -74,6 +74,17 @@ const INITIAL_FORM_DATA: Partial<StudentData> = {
   fatherOccupation: '',
 };
 
+const readAdmissionDrafts = (): Record<string, any> => {
+  try {
+    const existingStr = localStorage.getItem('admission_drafts');
+    if (!existingStr) return {};
+    const parsed = JSON.parse(existingStr);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+};
+
 const NewAdmission: React.FC = () => {
   const navigate = useNavigate();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -134,6 +145,18 @@ const NewAdmission: React.FC = () => {
   const [savedDrafts, setSavedDrafts] = useState<any[]>([]);
 
   useEffect(() => {
+    return () => {
+      if (rawImage?.startsWith('blob:')) URL.revokeObjectURL(rawImage);
+    };
+  }, [rawImage]);
+
+  useEffect(() => {
+    return () => {
+      if (photoPreview?.startsWith('blob:')) URL.revokeObjectURL(photoPreview);
+    };
+  }, [photoPreview]);
+
+  useEffect(() => {
     const timer = setTimeout(() => {
       const hasData = Object.keys(formData).some(key => {
           // Ignore fields that have default values or are auto-populated
@@ -154,8 +177,7 @@ const NewAdmission: React.FC = () => {
           return true;
         });
       if (hasData) {
-        const existingStr = localStorage.getItem('admission_drafts');
-        let drafts = existingStr ? JSON.parse(existingStr) : {};
+        const drafts = readAdmissionDrafts();
         drafts[draftId] = {
           timestamp: Date.now(),
           data: formData
@@ -167,17 +189,12 @@ const NewAdmission: React.FC = () => {
   }, [formData, draftId]);
 
   const loadDrafts = () => {
-    const existingStr = localStorage.getItem('admission_drafts');
-    if (existingStr) {
-      const draftsObj = JSON.parse(existingStr);
-      const draftsArray = Object.keys(draftsObj).map(key => ({
-        id: key,
-        ...draftsObj[key]
-      })).sort((a, b) => b.timestamp - a.timestamp);
-      setSavedDrafts(draftsArray);
-    } else {
-      setSavedDrafts([]);
-    }
+    const draftsObj = readAdmissionDrafts();
+    const draftsArray = Object.keys(draftsObj).map(key => ({
+      id: key,
+      ...draftsObj[key]
+    })).sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+    setSavedDrafts(draftsArray);
   };
 
   useEffect(() => {
@@ -194,13 +211,11 @@ const NewAdmission: React.FC = () => {
   };
 
   const deleteDraft = (id: string) => {
-    const existingStr = localStorage.getItem('admission_drafts');
-    if (existingStr) {
-      const draftsObj = JSON.parse(existingStr);
-      delete draftsObj[id];
-      localStorage.setItem('admission_drafts', JSON.stringify(draftsObj));
-      loadDrafts();
-    }
+    if (!localStorage.getItem('admission_drafts')) return;
+    const draftsObj = readAdmissionDrafts();
+    delete draftsObj[id];
+    localStorage.setItem('admission_drafts', JSON.stringify(draftsObj));
+    loadDrafts();
   };
 
   useEffect(() => {
@@ -460,13 +475,12 @@ const NewAdmission: React.FC = () => {
       
       // Clear draft on success
       try {
-        const existingStr = localStorage.getItem('admission_drafts');
-        if (existingStr) {
-          const draftsObj = JSON.parse(existingStr);
+        if (localStorage.getItem('admission_drafts')) {
+          const draftsObj = readAdmissionDrafts();
           delete draftsObj[draftId];
           localStorage.setItem('admission_drafts', JSON.stringify(draftsObj));
         }
-      } catch { /* ignore malformed draft JSON */ }
+      } catch { /* ignore malformed draft storage */ }
       
       // Reset form so the useEffect doesn't immediately save a ghost draft
       setFormData(INITIAL_FORM_DATA);

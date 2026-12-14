@@ -287,7 +287,6 @@ const LivePaperBuilder: React.FC<Props> = ({ paperData, setPaperData }) => {
                         <div style={{ flex: 1 }}>
                           <label className="input-label" style={{ fontSize: '11px', marginBottom: '4px' }}>Font Style</label>
                           <select className="glass-input" style={{ marginBottom: 0, background: 'white', fontFamily: q.fontFamily || 'inherit' }} value={q.fontFamily || ''} onChange={e => updateQuestion(selectedItem.sIdx, selectedItem.qIdx!, { fontFamily: e.target.value })}>
-                            <option value="">Default Font</option>
                               <FontSelectOptions />
                           </select>
                         </div>
@@ -303,7 +302,7 @@ const LivePaperBuilder: React.FC<Props> = ({ paperData, setPaperData }) => {
                             </div>
                             <div style={{ width: '80px' }}>
                               <label className="input-label" style={{ fontSize: '11px', marginBottom: '4px' }}>Marks</label>
-                              <input type="number" className="glass-input" style={{ marginBottom: 0, background: 'white' }} value={q.marks} onChange={e => updateQuestion(selectedItem.sIdx, selectedItem.qIdx!, { marks: parseInt(e.target.value) || 0 })} />
+                              <input type="number" min="0" className="glass-input" style={{ marginBottom: 0, background: 'white' }} value={q.marks} onChange={e => updateQuestion(selectedItem.sIdx, selectedItem.qIdx!, { marks: Math.max(0, parseInt(e.target.value) || 0) })} />
                             </div>
                           </>
                         )}
