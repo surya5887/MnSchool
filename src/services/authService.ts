@@ -10,7 +10,7 @@ export const verifyAdminPassword = async (password: string): Promise<boolean> =>
     const authUser = JSON.parse(authUserStr);
     
     // Safety check: Only admins/principals/super admins should be deleting things
-    if (!['Principal', 'Admin', 'Super Admin', 'Manager'].includes(authUser.role)) {
+    if (!['Principal', 'Admin', 'Super Admin', 'Manager'].includes(authUser.role) || !authUser.id) {
        return false;
     }
 
@@ -19,6 +19,7 @@ export const verifyAdminPassword = async (password: string): Promise<boolean> =>
     
     if (docSnap.exists()) {
       const storedPass = docSnap.data().password;
+      if (typeof storedPass !== 'string' || !storedPass) return false;
       if (storedPass.startsWith('$2a$') || storedPass.startsWith('$2b$')) {
         return bcrypt.compareSync(password, storedPass);
       } else {

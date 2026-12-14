@@ -5,6 +5,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { Search, Plus, Trash2, Eye, Download, Archive } from 'lucide-react';
 import { getStudents, getAlumniStudents, deleteStudentsBatch, type StudentData } from '../services/studentService';
 import { exportToCSV } from '../utils/exportUtils';
+import { pickStudentPhone } from '../lib/whatsappPhone';
 import { getClasses, addClass, type ClassData, getSequenceIndex } from '../services/classService';
 import Modal from '../components/Modal';
 import Loader from '../components/Loader';
@@ -71,15 +72,17 @@ const Students: React.FC = () => {
     e.preventDefault();
     if (!newClassData.className || !newClassData.sections) return;
     try {
-      const sectionsArray = newClassData.sections.split(',').map(s => s.trim()).filter(s => s);
+      const trimmedClassName = newClassData.className.trim().toUpperCase();
+      const sectionsArray = Array.from(new Set(newClassData.sections.split(',').map(s => s.trim().toUpperCase()).filter(s => s)));
+      const seqOrder = getSequenceIndex(trimmedClassName);
       const classId = await addClass({
-        className: newClassData.className,
-        order: getSequenceIndex(newClassData.className),
-        sections: sectionsArray,
+        className: trimmedClassName,
+        order: seqOrder !== 999 ? seqOrder + 1 : classes.length + 1,
+        sections: sectionsArray.length > 0 ? sectionsArray : ['A'],
         subjects: [],
         classTeacher: '',
-        monthlyBaseFee: Number(newClassData.feeAmount) || 0,
-        fees: [{ feeName: newClassData.feeName || 'Monthly Tuition', amount: Number(newClassData.feeAmount) || 0 }]
+        monthlyBaseFee: Math.max(0, Number(newClassData.feeAmount) || 0),
+        fees: [{ feeName: newClassData.feeName || 'Monthly Tuition', amount: Math.max(0, Number(newClassData.feeAmount) || 0) }]
       });
       console.log('Added class with ID:', classId);
       setClassModalOpen(false);
@@ -209,7 +212,7 @@ const Students: React.FC = () => {
         'Status': s.status === 'Inactive' && s.alumniStatus ? `${s.alumniStatus} (${s.leftSession || s.session || ''})` : (s.status || 'Active'),
         'Father Name': s.parentName || (s as any).fatherName || '',
         'Mother Name': s.motherName || '',
-        'Phone Number': s.phone || ''
+        'Phone Number': pickStudentPhone(s) || ''
       };
     });
     exportToCSV(dataToExport.sort((a, b) => a['Class'].localeCompare(b['Class']) || a['Section'].localeCompare(b['Section']) || Number(a['Roll No'] || 0) - Number(b['Roll No'] || 0)), `Students_Directory_${selectedClass === 'All' ? 'All' : selectedClass}`);
@@ -289,7 +292,11 @@ const Students: React.FC = () => {
                   className="glass-input" 
                   style={{ width: '200px', margin: 0 }}
                   value={selectedClass}
-                  onChange={(e) => setSelectedClass(e.target.value)}
+                  onChange={(e) => {
+                    setSelectedClass(e.target.value);
+                    setSelectedSection('All');
+                    setSelectedStudents([]);
+                  }}
                 >
                   <option value="All">All Classes</option>
                   {sortedClasses.map(c => (
@@ -472,7 +479,7 @@ const Students: React.FC = () => {
           }
         }
       `}</style>
-      <Modal isOpen={deleteModalOpen} onClose={() => { setDeleteModalOpen(false); setDeleteError(''); }} title="Delete Student Record">
+      <Modal isOpen={deleteModalOpen} onClose={() => { setDeleteModalOpen(false); setDeletePassword(''); setDeleteError(''); }} title="Delete Student Record">
         <form onSubmit={handleSecureDelete} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
           <div className="alert-warning" style={{ background: 'rgba(239,68,68,0.1)', color: 'var(--danger)', padding: '12px', borderRadius: '8px', fontSize: '0.9rem' }}>
             Warning: This action will permanently remove the {studentToDelete.length > 1 ? `${studentToDelete.length} selected students` : "student"} and all associated records (fees, attendance) from the system.
@@ -483,7 +490,7 @@ const Students: React.FC = () => {
             {deleteError && <p style={{ color: 'var(--danger)', fontSize: '0.8rem', marginTop: '4px' }}>{deleteError}</p>}
           </div>
           <div style={{ display: 'flex', gap: '12px', marginTop: '16px' }}>
-            <button type="button" className="btn-secondary" onClick={() => setDeleteModalOpen(false)}>Cancel</button>
+            <button type="button" className="btn-secondary" onClick={() => { setDeleteModalOpen(false); setDeletePassword(''); setDeleteError(''); }}>Cancel</button>
             <button type="submit" className="btn-primary" style={{ background: 'var(--danger)' }}>Confirm Delete</button>
           </div>
         </form>

@@ -98,6 +98,7 @@ export const addStudent = async (studentData: StudentData) => {
   try {
     const payload: StudentData = {
       ...studentData,
+      ...(typeof studentData.email === 'string' ? { email: studentData.email.trim().toLowerCase() } : {}),
       createdAt: studentData.createdAt || new Date().toISOString(),
       updatedAt: Date.now(),
       status: studentData.status || 'Active',
@@ -247,7 +248,11 @@ export const getStudentById = async (id: string, forceRefresh = false): Promise<
 
 export const updateStudent = async (id: string, updateData: Partial<StudentData>) => {
   try {
-    const payload = { ...updateData, updatedAt: Date.now() };
+    const payload = {
+      ...updateData,
+      ...(typeof updateData.email === 'string' ? { email: updateData.email.trim().toLowerCase() } : {}),
+      updatedAt: Date.now()
+    };
     if (payload.password && !payload.password.startsWith('$2a$') && !payload.password.startsWith('$2b$')) {
       payload.password = bcrypt.hashSync(payload.password, 10);
     }
@@ -257,7 +262,8 @@ export const updateStudent = async (id: string, updateData: Partial<StudentData>
     const activeSession = await resolveActiveSession();
     const sessionKey = getStudentsCacheKey(activeSession);
     const cached = await getCacheEntry<StudentData[]>(sessionKey);
-    if (cached && cached.value.some((s) => s.id === id)) {
+    const movedSession = Boolean(payload.session && activeSession && payload.session !== activeSession);
+    if (!movedSession && cached && cached.value.some((s) => s.id === id)) {
       await patchCachedArray<StudentData>(
         sessionKey,
         'students',

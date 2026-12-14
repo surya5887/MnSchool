@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { getSchoolSettings, type SchoolSettingsData } from '../services/settingsService';
 import { ArrowLeft, Printer, Loader } from 'lucide-react';
 import { getExamSchedulesByTerm, type ExamScheduleData } from '../services/examService';
+import { getSequenceIndex } from '../services/classService';
 
 interface DateSheetProps {
   scheduleData: ExamScheduleData;
@@ -126,9 +127,8 @@ const DateSheetPrintView: React.FC<DateSheetProps> = ({ scheduleData, onClose })
     sortedDates = Array.from(uniqueDatesSet).sort((a, b) => parseLocalDate(a) - parseLocalDate(b));
     
     sortedClasses = [...new Set(allSchedules.map(s => s.classId))].sort((a, b) => {
-      const numA = parseInt(a.replace(/[^0-9]/g, '')) || 999;
-      const numB = parseInt(b.replace(/[^0-9]/g, '')) || 999;
-      if (numA !== numB) return numA - numB;
+      const seqDiff = getSequenceIndex(a) - getSequenceIndex(b);
+      if (seqDiff !== 0) return seqDiff;
       return a.localeCompare(b);
     });
   }

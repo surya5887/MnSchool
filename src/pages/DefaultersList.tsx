@@ -109,10 +109,10 @@ const DefaultersList: React.FC = () => {
     const classMatch = d.className?.toLowerCase()?.includes(searchLower);
     const pickedPhone = pickStudentPhone(d.student);
     const phoneMatch =
-      d.student?.parentPhone?.includes(searchTrim) ||
-      d.student?.phone?.includes(searchTrim) ||
-      d.student?.motherPhone?.includes(searchTrim) ||
-      d.student?.emergencyContact?.includes(searchTrim) ||
+      String(d.student?.parentPhone || '').includes(searchTrim) ||
+      String(d.student?.phone || '').includes(searchTrim) ||
+      String(d.student?.motherPhone || '').includes(searchTrim) ||
+      String(d.student?.emergencyContact || '').includes(searchTrim) ||
       pickedPhone.includes(searchTrim);
     return firstMatch || lastMatch || admMatch || classMatch || phoneMatch;
   });

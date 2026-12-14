@@ -13,12 +13,17 @@ export default async function handler(req: any, res: any) {
   }
 
   try {
+    const broadcastStartedAt = Date.now();
     const result = await withWhatsAppSocket(
       async (sock) => {
         let successCount = 0;
         const errors: string[] = [];
 
         for (let i = 0; i < groupJids.length; i++) {
+          if (Date.now() - broadcastStartedAt > 45000) {
+            errors.push(`Stopped after ${successCount} groups to avoid serverless timeout (${groupJids.length - i} remaining).`);
+            break;
+          }
           const jid = groupJids[i];
           try {
             await sock.sendMessage(jid, { text: String(message) });
@@ -45,8 +50,18 @@ export default async function handler(req: any, res: any) {
       { sessionId, timeoutMs: 25000 }
     );
 
+    if (result.successCount === 0) {
+      return res.status(500).json({
+        success: false,
+        sent: 0,
+        total: groupJids.length,
+        error: result.errors[0] || 'Failed to deliver message to selected groups.',
+        errors: result.errors,
+      });
+    }
+
     return res.status(200).json({
-      success: result.successCount > 0,
+      success: true,
       sent: result.successCount,
       total: groupJids.length,
       errors: result.errors.length > 0 ? result.errors : undefined,

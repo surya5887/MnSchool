@@ -2,7 +2,8 @@ import { doc, updateDoc, deleteDoc, collection, query, where, getDocs, addDoc } 
 import { db } from '../lib/firebase';
 import bcrypt from 'bcryptjs';
 import { getSchoolSettings, saveSchoolSettings } from './settingsService';
-import { bumpSyncVersion } from '../lib/erpCache';
+import { bumpSyncVersion, invalidateCacheKey } from '../lib/erpCache';
+import { deleteStaff, getStaff } from './staffService';
 
 export const getAdminByEmail = async (email: string) => {
   const q = query(collection(db, 'staff'), where('email', '==', email));
@@ -85,9 +86,7 @@ export const createDefaultAdminIfNeeded = async () => {
     }
 
     localStorage.setItem('default_admins_seeded_v1', 'true');
-    if (existingSettings) {
-      await saveSchoolSettings({ adminsSeeded: true }).catch(() => {});
-    }
+    await saveSchoolSettings({ adminsSeeded: true }).catch(() => {});
   } catch (error) {
     console.error('Error creating default admins', error);
   }
@@ -95,24 +94,26 @@ export const createDefaultAdminIfNeeded = async () => {
 
 
 export const getAllAdmins = async () => {
-  const q = query(collection(db, 'staff'), where('role', 'in', ['Admin', 'Principal', 'Manager', 'Super Admin']));
-  const snap = await getDocs(q);
-  const admins = snap.docs.map(doc => ({ id: doc.id, ...doc.data() as any })).filter(a => a.role !== 'Super Admin');
+  const allStaff = await getStaff();
+  const admins = allStaff.filter((a) => ['Admin', 'Principal', 'Manager'].includes(a.role));
   
-  const uniqueEmails = new Set();
+  const uniqueEmails = new Set<string>();
   const uniqueAdmins = [];
   
   for (const admin of admins) {
-    if (uniqueEmails.has(admin.email)) {
-      // Duplicate found in database! Let's delete it automatically to keep the DB clean.
+    const normEmail = (admin.email || '').trim().toLowerCase();
+    if (normEmail && uniqueEmails.has(normEmail)) {
+      // Duplicate found in database! Let's delete it cleanly and sync cache.
       try {
-        await deleteDoc(doc(db, 'staff', admin.id));
-        console.log(`Deleted duplicate admin for ${admin.email}`);
+        if (admin.id) {
+          await deleteStaff(admin.id);
+          console.log(`Deleted duplicate admin for ${normEmail}`);
+        }
       } catch(e) {
         console.error("Could not delete duplicate", e);
       }
     } else {
-      uniqueEmails.add(admin.email);
+      if (normEmail) uniqueEmails.add(normEmail);
       uniqueAdmins.push(admin);
     }
   }
@@ -122,11 +123,12 @@ export const getAllAdmins = async () => {
 
 export const updateAdminCredentials = async (id: string, email: string, name: string, password?: string) => {
   const adminRef = doc(db, 'staff', id);
-  const updateData: any = { email, name, updatedAt: Date.now() };
+  const updateData: any = { email: email.trim().toLowerCase(), name, updatedAt: Date.now() };
   if (password) {
     updateData.password = bcrypt.hashSync(password, 10);
   }
   await updateDoc(adminRef, updateData);
+  await invalidateCacheKey('staff:all');
   await bumpSyncVersion('staff');
 };
 

@@ -98,7 +98,7 @@ const Transport: React.FC = () => {
       setStudents(s.filter(stu => stu.status === 'Active' || !stu.status));
       setClasses(c);
       
-      const transportTxns = t.filter(txn => txn.category.includes('Transport') || txn.category === 'Driver Salary');
+      const transportTxns = t.filter(txn => (txn.category || '').includes('Transport') || txn.category === 'Driver Salary');
       setTransactions(transportTxns);
     } catch (error) {
       console.error("Error fetching transport data", error);
@@ -114,10 +114,15 @@ const Transport: React.FC = () => {
   const handleSaveVehicle = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
+      const normalizedVehicle = {
+        ...vehicleForm,
+        capacity: Math.max(0, Number(vehicleForm.capacity) || 0),
+        monthlyFee: Math.max(0, Number(vehicleForm.monthlyFee) || 0),
+      };
       if (editingId) {
-        await updateVehicle(editingId, vehicleForm);
+        await updateVehicle(editingId, normalizedVehicle);
       } else {
-        await addVehicle(vehicleForm);
+        await addVehicle(normalizedVehicle);
       }
       setIsVehicleModalOpen(false);
       setEditingId(null);
@@ -352,7 +357,7 @@ const Transport: React.FC = () => {
                       <div style={{ color: 'var(--text-main)' }}>{txn.description}</div>
                     </td>
                     <td style={{ padding: '16px 24px' }}>
-                      <span style={{ display: 'inline-block', padding: '4px 10px', background: txn.category.includes('Fuel') ? '#fef3c7' : txn.category.includes('Maintenance') ? '#fee2e2' : '#e0e7ff', color: txn.category.includes('Fuel') ? '#b45309' : txn.category.includes('Maintenance') ? '#b91c1c' : '#4338ca', borderRadius: '12px', fontSize: '0.85rem', fontWeight: 600 }}>
+                      <span style={{ display: 'inline-block', padding: '4px 10px', background: (txn.category || '').includes('Fuel') ? '#fef3c7' : (txn.category || '').includes('Maintenance') ? '#fee2e2' : '#e0e7ff', color: (txn.category || '').includes('Fuel') ? '#b45309' : (txn.category || '').includes('Maintenance') ? '#b91c1c' : '#4338ca', borderRadius: '12px', fontSize: '0.85rem', fontWeight: 600 }}>
                         {txn.category}
                       </span>
                     </td>
@@ -512,7 +517,7 @@ const Transport: React.FC = () => {
         </form>
       </Modal>
 
-      <Modal isOpen={isDeleteTxnModalOpen} onClose={() => setIsDeleteTxnModalOpen(false)} title="Delete Transaction">
+      <Modal isOpen={isDeleteTxnModalOpen} onClose={() => { setIsDeleteTxnModalOpen(false); setDeleteTxnId(null); setAdminPassword(''); setPasswordError(''); }} title="Delete Transaction">
         <form onSubmit={handleDeleteTxn}>
           <div style={{ marginBottom: '16px', color: 'var(--danger)', background: '#fee2e2', padding: '12px', borderRadius: '8px', fontSize: '0.9rem' }}>
             Warning: This action cannot be undone and will affect financial reports.
@@ -523,13 +528,13 @@ const Transport: React.FC = () => {
             {passwordError && <p style={{ color: 'var(--danger)', fontSize: '0.8rem', marginTop: '4px' }}>{passwordError}</p>}
           </div>
           <div style={{ display: 'flex', gap: '12px', marginTop: '16px', justifyContent: 'flex-end' }}>
-            <button type="button" onClick={() => setIsDeleteTxnModalOpen(false)} className="btn-secondary">Cancel</button>
+            <button type="button" onClick={() => { setIsDeleteTxnModalOpen(false); setDeleteTxnId(null); setAdminPassword(''); setPasswordError(''); }} className="btn-secondary">Cancel</button>
             <button type="submit" className="btn-primary" style={{ background: 'var(--danger)', border: 'none' }}>Delete Entry</button>
           </div>
         </form>
       </Modal>
 
-      <Modal isOpen={isEditTxnModalOpen} onClose={() => setIsEditTxnModalOpen(false)} title="Edit Transaction">
+      <Modal isOpen={isEditTxnModalOpen} onClose={() => { setIsEditTxnModalOpen(false); setEditTxnData(null); setAdminPassword(''); setPasswordError(''); }} title="Edit Transaction">
         {editTxnData && (
           <form onSubmit={handleEditTxn}>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: '16px', marginBottom: '24px' }}>
@@ -552,7 +557,7 @@ const Transport: React.FC = () => {
               </div>
             </div>
             <div style={{ display: 'flex', gap: '12px', justifyContent: 'flex-end' }}>
-              <button type="button" onClick={() => setIsEditTxnModalOpen(false)} className="btn-secondary">Cancel</button>
+              <button type="button" onClick={() => { setIsEditTxnModalOpen(false); setEditTxnData(null); setAdminPassword(''); setPasswordError(''); }} className="btn-secondary">Cancel</button>
               <button type="submit" className="btn-primary">Save Changes</button>
             </div>
           </form>

@@ -70,8 +70,9 @@ export const runAutomatedBilling = async (): Promise<number> => {
         let baseFee = classMap.get(student.classId) || 0;
         let generatedForStudent = false;
 
-        if (baseFee > 0 && student.discountPercent && student.discountPercent > 0) {
-          const discount = (baseFee * student.discountPercent) / 100;
+        const disc = Math.min(100, Math.max(0, Number(student.discountPercent) || 0));
+        if (baseFee > 0 && disc > 0) {
+          const discount = (baseFee * disc) / 100;
           baseFee = Math.max(0, baseFee - discount);
         }
 

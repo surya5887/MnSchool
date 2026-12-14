@@ -43,6 +43,9 @@ export interface StaffData {
 
 export const addStaff = async (staffData: StaffData) => {
   try {
+    if (typeof staffData.email === 'string') {
+      staffData.email = staffData.email.trim().toLowerCase();
+    }
     staffData.createdAt = new Date().toISOString();
     staffData.updatedAt = Date.now();
     staffData.salaryStatus = staffData.salaryStatus || 'Pending';
@@ -120,7 +123,11 @@ export const updateStaffSalaryStatus = async (id: string, salaryStatus: 'Paid' |
 
 export const updateStaff = async (id: string, staffData: Partial<StaffData>) => {
   try {
-    const payload = { ...staffData, updatedAt: Date.now() };
+    const payload = {
+      ...staffData,
+      ...(typeof staffData.email === 'string' ? { email: staffData.email.trim().toLowerCase() } : {}),
+      updatedAt: Date.now()
+    };
     if (payload.password && !payload.password.startsWith('$2a$') && !payload.password.startsWith('$2b$')) {
       payload.password = bcrypt.hashSync(payload.password, 10);
     }

@@ -268,7 +268,7 @@ const Dashboard: React.FC = () => {
   // General Metrics
   const today = toLocalDateStr();
   const todaysCollection = transactions
-    .filter(t => t.type === 'Income' && t.date.startsWith(today))
+    .filter(t => t.type === 'Income' && (t.date || '').startsWith(today))
     .reduce((sum, t) => sum + t.amount, 0);
 
   const totalPendingDues = useMemo(() => {
@@ -299,7 +299,15 @@ const Dashboard: React.FC = () => {
   });
 
   // Teacher Logic
-  const teacherFallback = { class: authUser.assignedClass || '', section: authUser.assignedSection || '' };
+  const teacherFallback = useMemo(() => {
+    if (!isTeacher) return { class: '', section: '' };
+    const myClassByMapping = classes.find(c => c.classTeacher === authUser.name);
+    const isValidAssigned = authUser.assignedClass && classes.some(c => c.className === authUser.assignedClass || c.id === authUser.assignedClass);
+    return {
+      class: isValidAssigned ? authUser.assignedClass : (myClassByMapping?.className || authUser.assignedClass || ''),
+      section: authUser.assignedSection || (myClassByMapping?.sections?.[0] || '')
+    };
+  }, [classes, isTeacher, authUser.name, authUser.assignedClass, authUser.assignedSection]);
   const myStudentsList = students.filter(s => (() => { const tfC = classes.find(c => c.id === teacherFallback.class || c.className === teacherFallback.class); return tfC ? (s.classId === tfC.id || (s.classId && s.classId.trim().toLowerCase() === tfC.className.trim().toLowerCase())) : false; })() && (!teacherFallback.section || s.sectionId === teacherFallback.section) && s.status !== 'Inactive');
   const myStudentsCount = myStudentsList.length;
   const presentCount = myStudentsList.filter(s => s.id && todayAttendance[s.id] === 'Present').length;

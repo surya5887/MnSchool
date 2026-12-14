@@ -694,6 +694,10 @@ const Examination: React.FC = () => {
           <div style={{ display: 'flex', gap: '16px', justifyContent: 'flex-end', marginTop: '32px' }}>
              <button className="btn-primary" onClick={async () => {
                if (!paperData) return;
+               if (!paperData.classId?.trim() || !paperData.examTerm?.trim() || !paperData.subject?.trim()) {
+                 alert('Please fill Class, Exam Term, and Subject first.');
+                 return;
+               }
                setIsSaving(true);
                try {
                  const savedId = await saveQuestionPaper(paperData);

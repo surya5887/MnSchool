@@ -64,13 +64,21 @@ const ReportCardPrintView: React.FC<ReportCardProps> = ({ students, classes, cla
           : await getAllReportCardMeta(session);
       }
       
-      const uniqueClassSections = Array.from(new Set(students.map(s => `${s.classId}_${s.sectionId}`)));
-      let allAtt: any[] = [];
-      for (const cs of uniqueClassSections) {
-        const [cId, sId] = cs.split('_');
-        const recs = await getAllAttendanceForClass(cId, sId, activeSession);
-        allAtt = [...allAtt, ...recs];
-      }
+      const pairKeys = new Map<string, { classId: string; sectionId: string }>();
+      students.forEach(s => {
+        const matchedClassId =
+          classes.find(c => c.id === s.classId || (c.className && s.classId && c.className.trim().toLowerCase() === s.classId.trim().toLowerCase()))?.id ||
+          s.classId;
+        if (matchedClassId && s.sectionId) {
+          pairKeys.set(`${matchedClassId}|||${s.sectionId}`, { classId: matchedClassId, sectionId: s.sectionId });
+        }
+      });
+      const attChunks = await Promise.all(
+        Array.from(pairKeys.values()).map(({ classId, sectionId }) =>
+          getAllAttendanceForClass(classId, sectionId, activeSession)
+        )
+      );
+      const allAtt = attChunks.flat();
       
       setMarks(allMarks);
 
@@ -106,9 +114,14 @@ const ReportCardPrintView: React.FC<ReportCardProps> = ({ students, classes, cla
         const todayStr = new Date().toLocaleDateString('en-IN').replace(/\//g, '-');
         
         // Auto Attendance logic
-        const studentAtt = allAtt.filter(r => r.classId === student.classId && r.sectionId === student.sectionId && r.records[student.id!] !== undefined);
+        const resolvedAttClassId = studentClass?.id || student.classId;
+        const studentAtt = allAtt.filter(r =>
+          (r.classId === resolvedAttClassId || r.classId === student.classId) &&
+          r.sectionId === student.sectionId &&
+          r.records?.[student.id!] !== undefined
+        );
         const totalDays = studentAtt.length;
-        const presentDays = studentAtt.filter(r => r.records[student.id!] === 'Present').length;
+        const presentDays = studentAtt.filter(r => r.records?.[student.id!] === 'Present').length;
         const autoAttendance = totalDays > 0 ? `${presentDays}/${totalDays}` : '';
         
         newLocalMeta[student.id!] = {

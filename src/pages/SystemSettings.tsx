@@ -403,6 +403,9 @@ const SystemSettings: React.FC = () => {
                               await new Promise(r => setTimeout(r, 40));
                             }
                             await saveSchoolSettings(settings);
+                            if (settings.activeSession) {
+                              try { localStorage.setItem('activeSession', settings.activeSession); } catch { /* ignore */ }
+                            }
                             applySchoolBranding(settings);
                             window.dispatchEvent(new Event('settingsUpdated'));
                             await handleSave('Core');

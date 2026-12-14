@@ -83,7 +83,7 @@ const StaffProfile: React.FC = () => {
     if (!id) return;
     try {
       const data = await getTransactions({ staffId: id });
-      data.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+      data.sort((a, b) => (new Date(b.date).getTime() || 0) - (new Date(a.date).getTime() || 0));
       setTransactions(data);
     } catch (error) {
       console.error('Error fetching ledger', error);
@@ -201,10 +201,10 @@ const StaffProfile: React.FC = () => {
   if (loading) return <Loader message="Loading data..." />;
   if (!staff) return <div style={{ padding: '24px' }}>Staff not found</div>;
 
-  const availableMonths = Array.from(new Set(transactions.map(t => t.date.substring(0, 7)))).sort().reverse();
+  const availableMonths = Array.from(new Set(transactions.map(t => (t.date || '').substring(0, 7)).filter(m => /^\d{4}-\d{2}$/.test(m)))).sort().reverse();
   const displayedRows = filterMonth === 'All' 
     ? transactions 
-    : transactions.filter(t => t.date.startsWith(filterMonth));
+    : transactions.filter(t => (t.date || '').startsWith(filterMonth));
 
   return (
     <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
@@ -459,7 +459,7 @@ const StaffProfile: React.FC = () => {
       </div>
 
       {/* Delete Staff Modal */}
-      <Modal isOpen={isDeleteModalOpen} onClose={() => { setIsDeleteModalOpen(false); setDeleteError(''); }} title="Delete Staff">
+      <Modal isOpen={isDeleteModalOpen} onClose={() => { setIsDeleteModalOpen(false); setDeletePassword(''); setDeleteError(''); }} title="Delete Staff">
         <form onSubmit={handleDeleteStaff} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
           <div className="alert-warning" style={{ background: 'rgba(239,68,68,0.1)', color: 'var(--danger)', padding: '12px', borderRadius: '8px', fontSize: '0.9rem' }}>
             Warning: This action cannot be undone and will permanently remove this staff member from the system.
@@ -470,7 +470,7 @@ const StaffProfile: React.FC = () => {
             {deleteError && <p style={{ color: 'var(--danger)', fontSize: '0.8rem', marginTop: '4px' }}>{deleteError}</p>}
           </div>
           <div style={{ display: 'flex', gap: '12px', marginTop: '16px' }}>
-            <button type="button" className="btn-secondary" onClick={() => setIsDeleteModalOpen(false)}>Cancel</button>
+            <button type="button" className="btn-secondary" onClick={() => { setIsDeleteModalOpen(false); setDeletePassword(''); setDeleteError(''); }}>Cancel</button>
             <button type="submit" className="btn-primary" style={{ background: 'var(--danger)' }}>Confirm Delete</button>
           </div>
         </form>
@@ -517,7 +517,7 @@ const StaffProfile: React.FC = () => {
       </Modal>
 
       {/* Delete Transaction Modal */}
-      <Modal isOpen={isDeleteTxnModalOpen} onClose={() => { setIsDeleteTxnModalOpen(false); setDeleteTxnId(null); setDeleteTxnError(''); }} title="Delete Transaction">
+      <Modal isOpen={isDeleteTxnModalOpen} onClose={() => { setIsDeleteTxnModalOpen(false); setDeleteTxnId(null); setDeleteTxnPassword(''); setDeleteTxnError(''); }} title="Delete Transaction">
         <form onSubmit={handleDeleteTransaction} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
           <div className="alert-warning" style={{ background: 'rgba(239,68,68,0.1)', color: 'var(--danger)', padding: '12px', borderRadius: '8px', fontSize: '0.9rem' }}>
             Warning: This action cannot be undone and will permanently remove this record from the system.
@@ -528,7 +528,7 @@ const StaffProfile: React.FC = () => {
             {deleteTxnError && <p style={{ color: 'var(--danger)', fontSize: '0.8rem', marginTop: '4px' }}>{deleteTxnError}</p>}
           </div>
           <div style={{ display: 'flex', gap: '12px', marginTop: '16px' }}>
-            <button type="button" className="btn-secondary" onClick={() => setIsDeleteTxnModalOpen(false)}>Cancel</button>
+            <button type="button" className="btn-secondary" onClick={() => { setIsDeleteTxnModalOpen(false); setDeleteTxnId(null); setDeleteTxnPassword(''); setDeleteTxnError(''); }}>Cancel</button>
             <button type="submit" className="btn-primary" style={{ background: 'var(--danger)' }}>Confirm Delete</button>
           </div>
         </form>

@@ -93,7 +93,7 @@ const Attendance: React.FC = () => {
           try {
             const realClassId = classes.find(c => c.id === studentInfo.classId || c.className === studentInfo.classId)?.id || studentInfo.classId;
             const allAtt = await getAllAttendanceForClass(realClassId, studentInfo.sectionId, activeSession);
-            const filtered = allAtt.filter(r => r.date.startsWith(studentMonth));
+            const filtered = allAtt.filter(r => (r.date || '').startsWith(studentMonth));
             setStudentRecords(filtered);
           } catch (e) {
             console.error("Error fetching student attendance", e);
@@ -371,7 +371,7 @@ const Attendance: React.FC = () => {
     );
     
     // Filter records by selected month (based on current date picker value)
-    const monthRecords = allRecords.filter(r => r.date.startsWith(currentMonth));
+    const monthRecords = allRecords.filter(r => (r.date || '').startsWith(currentMonth));
     if (monthRecords.length === 0) {
       alert(`No attendance records found for ${currentMonth}`);
       return;

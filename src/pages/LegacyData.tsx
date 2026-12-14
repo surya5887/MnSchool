@@ -24,7 +24,8 @@ const LegacyData: React.FC = () => {
         amount: Number(formData.amount),
         type: formData.type as 'Income' | 'Expense',
         category: formData.type === 'Income' ? 'Legacy Arrears' : 'Legacy Expense',
-        paymentMethod: 'Cash'
+        paymentMethod: 'Cash',
+        session: formData.session
       });
       setSaved(true);
       setFormData({...formData, particulars: '', amount: ''});

@@ -481,6 +481,15 @@ const StudentProfile: React.FC = () => {
       }
 
       await updateStudent(id, updatedData);
+      if (updatedData.classId && updatedData.classId !== student.classId) {
+        const clsList = await getClasses(updatedData.session || student.session);
+        const matched = clsList.find(
+          (c) =>
+            c.id === updatedData.classId ||
+            (c.className && c.className.trim().toLowerCase() === updatedData.classId!.trim().toLowerCase())
+        );
+        setStudentClass(matched || null);
+      }
       setStudent(updatedData as StudentData);
       setEditData(updatedData);
       setIsEditing(false);

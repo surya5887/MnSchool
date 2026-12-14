@@ -39,6 +39,10 @@ const Login: React.FC = () => {
     setIsLoading(true);
 
     const saveSession = (data: any) => {
+      try {
+        localStorage.removeItem('authUser');
+        sessionStorage.removeItem('authUser');
+      } catch { /* ignore */ }
       const storage = rememberMe ? localStorage : sessionStorage;
       storage.setItem('authUser', JSON.stringify(data));
     };
@@ -66,13 +70,18 @@ const Login: React.FC = () => {
         const adminSnap = await getDocs(adminQ);
         if (!adminSnap.empty) {
           const adminDoc = adminSnap.docs[0];
+          const docRole = adminDoc.data().role || 'Principal';
+          if (!['Admin', 'Principal', 'Manager', 'Super Admin'].includes(docRole)) {
+            setError('This email belongs to a non-admin staff account. Please use the Teacher tab.');
+            return;
+          }
           if (['Inactive', 'Resigned'].includes(adminDoc.data().status)) {
             setError('This staff account is inactive. Contact administration.');
             return;
           }
           const isValid = await verifyPassword(password, adminDoc.data().password, adminDoc.ref);
           if (isValid) {
-            saveSession({ role: adminDoc.data().role || 'Principal', id: adminDoc.id, name: adminDoc.data().name });
+            saveSession({ role: docRole, id: adminDoc.id, name: adminDoc.data().name });
             await autoLog('User logged in', 'Success');
             navigate('/dashboard');
             return;
@@ -84,6 +93,11 @@ const Login: React.FC = () => {
         const staffSnap = await getDocs(staffQ);
         if (!staffSnap.empty) {
           const staffDoc = staffSnap.docs[0];
+          const staffRole = staffDoc.data().role || '';
+          if (['Admin', 'Principal', 'Manager', 'Super Admin'].includes(staffRole)) {
+            setError('Admin/Principal accounts should sign in using the Admin tab.');
+            return;
+          }
           if (['Inactive', 'Resigned'].includes(staffDoc.data().status)) {
             setError('This teacher account is inactive. Contact administration.');
             return;

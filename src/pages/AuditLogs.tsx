@@ -109,13 +109,13 @@ const AuditLogs: React.FC = () => {
             <tbody>
               {filteredLogs.map(log => (
                 <tr key={log.id} style={{ transition: 'background 0.2s' }}>
-                  <td style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}><Clock size={12} style={{ display: 'inline', marginRight: '6px', color: 'var(--primary)' }}/>{new Date(log.time).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</td>
+                  <td style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}><Clock size={12} style={{ display: 'inline', marginRight: '6px', color: 'var(--primary)' }}/>{isNaN(new Date(log.time).getTime()) ? 'N/A' : new Date(log.time).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}</td>
                   <td style={{ fontWeight: 600 }}>
                     {log.user} <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', display: 'block', fontWeight: 500 }}>{log.role}</span>
                   </td>
                   <td style={{ color: 'var(--text-main)' }}>{log.action}</td>
                   <td style={{ fontFamily: 'monospace', fontSize: '0.85rem', color: 'var(--text-muted)' }}>
-                    {(log.ip || '').includes('GPS:') ? (
+                    {(log.ip || '').includes('GPS:') && (log.ip || '').split('GPS:')[1]?.trim() ? (
                       <>
                         {log.ip.split('GPS:')[0]} <br/>
                         <a href={`https://www.google.com/maps?q=${log.ip.split('GPS:')[1].trim()}`} target="_blank" rel="noreferrer" style={{ color: '#10b981', textDecoration: 'underline', fontWeight: 'bold', display: 'inline-flex', alignItems: 'center', gap: '4px', marginTop: '4px' }}>

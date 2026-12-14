@@ -86,7 +86,7 @@ const MasterLedger: React.FC = () => {
         getStudents({ session: targetSession }),
         getClasses(targetSession)
       ]);
-      data.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+      data.sort((a, b) => (new Date(a.date).getTime() || 0) - (new Date(b.date).getTime() || 0));
       setTransactions(data);
       setStudents(stData);
       setClasses(clData);
@@ -284,7 +284,7 @@ const MasterLedger: React.FC = () => {
       return dt >= startT && dt < endT;
     });
   } else if (filterMonth !== 'All') {
-    displayedRows = displayedRows.filter(t => t.date.startsWith(filterMonth));
+    displayedRows = displayedRows.filter(t => (t.date || '').startsWith(filterMonth));
   }
 
   // Stats Calculations
@@ -312,7 +312,7 @@ const MasterLedger: React.FC = () => {
         </div>
         
         <div style={{ display: 'flex', gap: '16px', alignItems: 'center' }}>
-          <select className="glass-input" value={session} onChange={(e) => setSession(e.target.value)} style={{ width: 'auto', minWidth: '150px' }}>
+          <select className="glass-input" value={session} onChange={(e) => { setSession(e.target.value); setSelectedIds([]); setFilterMonth('All'); }} style={{ width: 'auto', minWidth: '150px' }}>
             {academicSessions.map(s => (
               <option key={s} value={s}>Session: {s}</option>
             ))}
@@ -432,7 +432,7 @@ const MasterLedger: React.FC = () => {
                       checked={displayedRows.length > 0 && selectedIds.length === displayedRows.length}
                       onChange={(e) => {
                         if (e.target.checked) {
-                          setSelectedIds(displayedRows.map(r => r.id as string));
+                          setSelectedIds(displayedRows.map(r => r.id).filter((id): id is string => Boolean(id)));
                         } else {
                           setSelectedIds([]);
                         }
@@ -672,7 +672,7 @@ const MasterLedger: React.FC = () => {
       </Modal>
 
       {/* Delete Transaction Modal */}
-      <Modal isOpen={isDeleteModalOpen} onClose={() => { setIsDeleteModalOpen(false); setDeleteTxnId(null); setDeleteError(''); }} title="Delete Transaction">
+      <Modal isOpen={isDeleteModalOpen} onClose={() => { setIsDeleteModalOpen(false); setDeleteTxnId(null); setDeletePassword(''); setDeleteError(''); }} title="Delete Transaction">
         <form onSubmit={handleDelete} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
           <div className="alert-warning" style={{ background: 'rgba(239,68,68,0.1)', color: 'var(--danger)', padding: '12px', borderRadius: '8px', fontSize: '0.9rem' }}>
             Warning: This action cannot be undone and will permanently remove this record from the system.
@@ -683,7 +683,7 @@ const MasterLedger: React.FC = () => {
             {deleteError && <p style={{ color: 'var(--danger)', fontSize: '0.8rem', marginTop: '4px' }}>{deleteError}</p>}
           </div>
           <div style={{ display: 'flex', gap: '12px', marginTop: '16px' }}>
-            <button type="button" className="btn-secondary" onClick={() => setIsDeleteModalOpen(false)}>Cancel</button>
+            <button type="button" className="btn-secondary" onClick={() => { setIsDeleteModalOpen(false); setDeleteTxnId(null); setDeletePassword(''); setDeleteError(''); }}>Cancel</button>
             <button type="submit" className="btn-primary" style={{ background: 'var(--danger)' }}>Confirm Delete</button>
           </div>
         </form>
@@ -691,7 +691,7 @@ const MasterLedger: React.FC = () => {
 
     
       {/* Edit Transaction Modal */}
-      <Modal isOpen={isEditModalOpen} onClose={() => { setIsEditModalOpen(false); setEditTxnData(null); setEditError(''); }} title="Edit Transaction">
+      <Modal isOpen={isEditModalOpen} onClose={() => { setIsEditModalOpen(false); setEditTxnData(null); setEditPassword(''); setEditError(''); }} title="Edit Transaction">
         {editTxnData && (
           <form onSubmit={handleEdit} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
@@ -723,7 +723,7 @@ const MasterLedger: React.FC = () => {
               {editError && <p style={{ color: 'var(--danger)', fontSize: '0.8rem', marginTop: '4px' }}>{editError}</p>}
             </div>
             <div style={{ display: 'flex', gap: '12px', marginTop: '16px', justifyContent: 'flex-end' }}>
-              <button type="button" className="btn-secondary" onClick={() => setIsEditModalOpen(false)}>Cancel</button>
+              <button type="button" className="btn-secondary" onClick={() => { setIsEditModalOpen(false); setEditTxnData(null); setEditPassword(''); setEditError(''); }}>Cancel</button>
               <button type="submit" className="btn-primary" style={{ background: '#d97706' }}>Save Changes</button>
             </div>
           </form>

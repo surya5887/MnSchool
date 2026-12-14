@@ -459,12 +459,14 @@ const NewAdmission: React.FC = () => {
       }
       
       // Clear draft on success
-      const existingStr = localStorage.getItem('admission_drafts');
-      if (existingStr) {
-        const draftsObj = JSON.parse(existingStr);
-        delete draftsObj[draftId];
-        localStorage.setItem('admission_drafts', JSON.stringify(draftsObj));
-      }
+      try {
+        const existingStr = localStorage.getItem('admission_drafts');
+        if (existingStr) {
+          const draftsObj = JSON.parse(existingStr);
+          delete draftsObj[draftId];
+          localStorage.setItem('admission_drafts', JSON.stringify(draftsObj));
+        }
+      } catch { /* ignore malformed draft JSON */ }
       
       // Reset form so the useEffect doesn't immediately save a ghost draft
       setFormData(INITIAL_FORM_DATA);
