@@ -6,6 +6,7 @@ import { addTransaction } from '../services/financeService';
 const LegacyData: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'bulk' | 'manual'>('manual');
   const [saved, setSaved] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [formData, setFormData] = useState({
     type: 'Income',
     session: '2022-2023',
@@ -15,13 +16,20 @@ const LegacyData: React.FC = () => {
   });
 
   const handleSave = async () => {
-    if (!formData.particulars || !formData.amount) return;
-    
+    if (saving) return;
+    const cleanParticulars = formData.particulars.trim();
+    const cleanAmount = Number(formData.amount);
+    if (!cleanParticulars || !Number.isFinite(cleanAmount) || cleanAmount <= 0) {
+      alert('Please enter valid particulars and an amount greater than 0.');
+      return;
+    }
+
+    setSaving(true);
     try {
       await addTransaction({
         date: formData.date,
-        description: `[Legacy: ${formData.session}] ${formData.particulars}`,
-        amount: Number(formData.amount),
+        description: `[Legacy: ${formData.session}] ${cleanParticulars}`,
+        amount: cleanAmount,
         type: formData.type as 'Income' | 'Expense',
         category: formData.type === 'Income' ? 'Legacy Arrears' : 'Legacy Expense',
         paymentMethod: 'Cash',
@@ -32,6 +40,9 @@ const LegacyData: React.FC = () => {
       setTimeout(() => setSaved(false), 3000);
     } catch (error) {
       console.error("Error saving legacy record", error);
+      alert('Failed to save legacy record. Please try again.');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -90,12 +101,12 @@ const LegacyData: React.FC = () => {
             
             <div>
               <label style={{ display: 'block', marginBottom: '8px', color: 'var(--text-muted)' }}>Amount (₹)</label>
-              <input type="number" className="glass-input" placeholder="0.00" value={formData.amount} onChange={e => setFormData({...formData, amount: e.target.value})} />
+              <input type="number" min={1} className="glass-input" placeholder="0.00" value={formData.amount} onChange={e => setFormData({...formData, amount: e.target.value})} />
             </div>
           </div>
 
-          <button className="btn-primary" style={{ width: '100%' }} onClick={handleSave}>
-            <Save size={18} /> Save into Historical Ledger
+          <button className="btn-primary" style={{ width: '100%' }} disabled={saving} onClick={handleSave}>
+            <Save size={18} /> {saving ? 'Saving...' : 'Save into Historical Ledger'}
           </button>
         </div>
       )}

@@ -112,9 +112,9 @@ useEffect(() => {
   const handleMessageChange = async (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     const text = e.target.value;
     const cursor = e.target.selectionStart;
-    
-    if (hindiEnabled && text.length > message.length) {
-      setMessage(text);
+    setMessage(text);
+
+    if (hindiEnabled && text.length > message.length && cursor === text.length) {
       if (text.endsWith(' ') || text.endsWith('\n')) {
         const words = text.split(/(\s+)/);
         const lastWordIndex = words.length - 3; 
@@ -122,9 +122,12 @@ useEffect(() => {
         
         if (lastWord && /^[a-zA-Z]+$/.test(lastWord)) {
           try {
-            const res = await fetch(`https://inputtools.google.com/request?text=${lastWord}&itc=hi-t-i0-und&num=1`);
+            const res = await fetch(`https://inputtools.google.com/request?text=${encodeURIComponent(lastWord)}&itc=hi-t-i0-und&num=1`);
             const rawRes = await res.text();
             const data = JSON.parse(rawRes);
+            if (textareaRef.current && textareaRef.current.value !== text) {
+              return;
+            }
             if (data[0] === 'SUCCESS' && data[1][0][1][0]) {
               words[lastWordIndex] = data[1][0][1][0];
               const newText = words.join('');
@@ -136,7 +139,6 @@ useEffect(() => {
                   textareaRef.current.setSelectionRange(newCursorPos, newCursorPos);
                 }
               }, 0);
-              return;
             }
           } catch (e) {
             console.error("Transliteration failed", e);
@@ -144,7 +146,6 @@ useEffect(() => {
         }
       }
     }
-    setMessage(text);
   };
 
   const sendMessage = async () => {

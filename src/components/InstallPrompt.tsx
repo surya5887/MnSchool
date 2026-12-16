@@ -22,7 +22,12 @@ const InstallPrompt: React.FC = () => {
       e.preventDefault();
       setDeferredPrompt(e);
       // Ensure we prompt every time for PWA installation (if not installed yet)
-      const lastDismissed = localStorage.getItem('pwa_prompt_dismissed_date');
+      let lastDismissed: string | null = null;
+      try {
+        lastDismissed = localStorage.getItem('pwa_prompt_dismissed_date');
+      } catch {
+        // ignore storage errors
+      }
       const today = new Date().toDateString();
       if (lastDismissed !== today) {
         setShowPrompt(true);
@@ -49,7 +54,11 @@ const InstallPrompt: React.FC = () => {
 
   const handleDismiss = () => {
     setShowPrompt(false);
-    localStorage.setItem('pwa_prompt_dismissed_date', new Date().toDateString());
+    try {
+      localStorage.setItem('pwa_prompt_dismissed_date', new Date().toDateString());
+    } catch {
+      // ignore storage errors
+    }
   };
 
   return (

@@ -152,6 +152,7 @@ const WhatsAppSetup: React.FC = () => {
       eventSourceRef.current = source;
 
       source.onmessage = (event) => {
+        if (eventSourceRef.current !== source) return;
         try {
           const data = JSON.parse(event.data);
           if (data.status === 'info') {
@@ -161,6 +162,7 @@ const WhatsAppSetup: React.FC = () => {
             setStatusMsg('Scan QR with WhatsApp -> Linked Devices within 45s.');
             setLoading(false);
           } else if (data.status === 'success') {
+            closeActiveStream();
             setConnected(true);
             if (data.number) setConnectedNumber(data.number);
             setLoading(false);
@@ -169,12 +171,11 @@ const WhatsAppSetup: React.FC = () => {
             setLiveVerifiedOk(true);
             setLiveVerifiedNote('Paired & session keys saved securely!');
             toast.success('WhatsApp Linked Successfully!');
-            closeActiveStream();
           } else if (data.status === 'timeout' || data.status === 'error') {
+            closeActiveStream();
             setError(data.message);
             setQrCode(null);
             setLoading(false);
-            closeActiveStream();
           }
         } catch {
           // ignore malformed SSE chunk
@@ -182,10 +183,11 @@ const WhatsAppSetup: React.FC = () => {
       };
 
       source.onerror = () => {
+        if (eventSourceRef.current !== source) return;
+        closeActiveStream();
         setError('Connection to server interrupted. Click Generate QR Code to retry.');
         setQrCode(null);
         setLoading(false);
-        closeActiveStream();
       };
     } catch (err: any) {
       setError(err.message || 'An unexpected error occurred.');

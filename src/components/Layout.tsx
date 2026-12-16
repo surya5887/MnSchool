@@ -93,13 +93,15 @@ const Layout: React.FC = () => {
         notifs = [...notifs, ...recentLogs];
 
         // OS PUSH NOTIFICATIONS LOGIC
-        if (Notification.permission === 'granted' && logs.length > 0) {
-          const lastNotifiedTimeStr = localStorage.getItem('last_os_notification_time');
+        const hasNotificationApi = typeof Notification !== 'undefined';
+        if (hasNotificationApi && Notification.permission === 'granted' && logs.length > 0) {
+          let lastNotifiedTimeStr: string | null = null;
+          try { lastNotifiedTimeStr = localStorage.getItem('last_os_notification_time'); } catch { /* ignore */ }
           
           if (!lastNotifiedTimeStr) {
              // First run (or after clearing data) with permission already granted.
              // Just set baseline so we don't spam past logs.
-             localStorage.setItem('last_os_notification_time', new Date(logs[0].time).toISOString());
+             try { localStorage.setItem('last_os_notification_time', new Date(logs[0].time).toISOString()); } catch { /* ignore */ }
           } else {
             const lastNotifiedTime = new Date(lastNotifiedTimeStr).getTime();
             let latestLogTime = lastNotifiedTime;
@@ -122,21 +124,26 @@ const Layout: React.FC = () => {
 
             // Update the last notified time if we sent new ones
             if (latestLogTime > lastNotifiedTime) {
-              localStorage.setItem('last_os_notification_time', new Date(latestLogTime).toISOString());
+              try { localStorage.setItem('last_os_notification_time', new Date(latestLogTime).toISOString()); } catch { /* ignore */ }
             }
           }
-        } else if (Notification.permission !== 'denied') {
+        } else if (hasNotificationApi && Notification.permission !== 'denied') {
            // If they haven't explicitly denied, request on mount will handle it, 
            // but we can ensure first run sets the baseline time so we don't spam 50 old logs when they accept.
-           if (!localStorage.getItem('last_os_notification_time') && logs.length > 0) {
-              localStorage.setItem('last_os_notification_time', new Date(logs[0].time).toISOString());
-           }
+           try {
+             if (!localStorage.getItem('last_os_notification_time') && logs.length > 0) {
+                localStorage.setItem('last_os_notification_time', new Date(logs[0].time).toISOString());
+             }
+           } catch { /* ignore */ }
         }
       }
 
       setNotifications(notifs);
       
-        const lastRead = parseInt(localStorage.getItem('lastReadTimestamp_' + currentAuth.id) || '0');
+        let lastRead = 0;
+        try {
+          lastRead = parseInt(localStorage.getItem('lastReadTimestamp_' + currentAuth.id) || '0', 10) || 0;
+        } catch { /* ignore */ }
         const unread = notifs.filter(n => new Date(n.time).getTime() > lastRead).length;
         setUnreadCount(unread);
 
@@ -437,7 +444,7 @@ const Layout: React.FC = () => {
                     >
                       <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--glass-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'rgba(99, 102, 241, 0.05)' }}>
                         <h3 style={{ margin: 0, fontSize: '1.1rem', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '8px' }}><Bell size={18} color="var(--primary-color)"/> Notifications</h3>
-                        <span style={{ fontSize: '0.8rem', color: 'var(--primary-color)', fontWeight: 600, cursor: 'pointer' }} onClick={() => { localStorage.setItem('lastReadTimestamp_' + authUser.id, Date.now().toString()); setUnreadCount(0); }}>Mark all read</span>
+                        <span style={{ fontSize: '0.8rem', color: 'var(--primary-color)', fontWeight: 600, cursor: 'pointer' }} onClick={() => { try { localStorage.setItem('lastReadTimestamp_' + authUser.id, Date.now().toString()); } catch { /* ignore */ } setUnreadCount(0); }}>Mark all read</span>
                       </div>
                       <div style={{ overflowY: 'auto', flex: 1, padding: '8px 0' }}>
                         {notifications.length === 0 ? (

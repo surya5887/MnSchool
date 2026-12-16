@@ -13,6 +13,15 @@ import { getStoredAuthUser } from '../services/authService';
 const getLocalDateString = (d: Date = new Date()) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
+const parseLocalDateSafe = (raw: string): Date => {
+  const s = (raw || '').trim();
+  const ym = s.match(/^(\d{4})-(\d{2})$/);
+  if (ym) return new Date(Number(ym[1]), Number(ym[2]) - 1, 1);
+  const ymd = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (ymd) return new Date(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3]));
+  return new Date(s);
+};
+
 const Attendance: React.FC = () => {
   const authUser = getStoredAuthUser(true);
   const role = authUser.role || '';
@@ -319,7 +328,7 @@ const Attendance: React.FC = () => {
         </div>
 
         <div className="glass-panel" style={{ padding: '24px' }}>
-          <h3 style={{ margin: '0 0 20px 0', color: 'var(--text-main)', fontSize: '1.2rem' }}>Attendance Details - {new Date(studentMonth + '-01').toLocaleString('default', { month: 'long', year: 'numeric' })}</h3>
+          <h3 style={{ margin: '0 0 20px 0', color: 'var(--text-main)', fontSize: '1.2rem' }}>Attendance Details - {parseLocalDateSafe(studentMonth).toLocaleString('default', { month: 'long', year: 'numeric' })}</h3>
           
           {sortedRecords.length === 0 ? (
              <div style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '40px' }}>No attendance records found for this month.</div>
@@ -338,7 +347,7 @@ const Attendance: React.FC = () => {
                     return (
                       <tr key={r.date} style={{ borderBottom: '1px solid var(--glass-border)' }}>
                         <td style={{ padding: '12px', color: 'var(--text-main)', fontWeight: 500 }}>
-                          {new Date(r.date).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}
+                          {parseLocalDateSafe(r.date).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}
                         </td>
                         <td style={{ padding: '12px' }}>
                           {status === 'Present' && <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', color: 'var(--success)', background: 'rgba(16,185,129,0.1)', padding: '4px 12px', borderRadius: '20px', fontSize: '0.85rem', fontWeight: 600 }}><CheckCircle size={14} /> Present</span>}

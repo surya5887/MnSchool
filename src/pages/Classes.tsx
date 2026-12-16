@@ -19,6 +19,8 @@ const Classes: React.FC = () => {
   const [classToDelete, setClassToDelete] = useState<string | null>(null);
   const [deletePassword, setDeletePassword] = useState('');
   const [deleteError, setDeleteError] = useState('');
+  const [isSavingClass, setIsSavingClass] = useState(false);
+  const [isDeletingClass, setIsDeletingClass] = useState(false);
   const [staffList, setStaffList] = useState<StaffData[]>([]);
   const [students, setStudents] = useState<StudentData[]>([]);
 
@@ -71,8 +73,8 @@ const Classes: React.FC = () => {
     setEditingClassId(c.id || null);
     setNewClassData({
       className: c.className,
-      sections: (c.sections || []).join(', '),
-      subjects: c.subjects.join(', '),
+      sections: Array.isArray(c.sections) ? c.sections.join(', ') : (c.sections || ''),
+      subjects: Array.isArray(c.subjects) ? c.subjects.join(', ') : (c.subjects || ''),
       classTeacher: c.classTeacher,
       feeName: c.fees && c.fees.length > 0 ? c.fees[0].feeName : 'Monthly Tuition',
       feeAmount: c.fees && c.fees.length > 0 ? c.fees[0].amount.toString() : '',
@@ -82,7 +84,9 @@ const Classes: React.FC = () => {
   };
 
   const handleSaveClass = async (e: React.FormEvent) => {
-      e.preventDefault();
+    e.preventDefault();
+    if (isSavingClass) return;
+    setIsSavingClass(true);
     try {
       const activeSession = (await resolveActiveSession()) || '2026-2027';
       const trimmedName = newClassData.className.trim();
@@ -122,6 +126,9 @@ const Classes: React.FC = () => {
       setTimeout(() => setSaved(false), 3000);
     } catch (error) {
       console.error("Error saving class", error);
+      alert('Failed to save class. Please try again.');
+    } finally {
+      setIsSavingClass(false);
     }
   };
 
@@ -134,20 +141,24 @@ const Classes: React.FC = () => {
 
   const confirmDeleteClass = async (e: React.FormEvent) => {
     e.preventDefault();
-    const isValid = await verifyAdminPassword(deletePassword);
-    if (isValid) {
-      try {
+    if (isDeletingClass) return;
+    setIsDeletingClass(true);
+    try {
+      const isValid = await verifyAdminPassword(deletePassword);
+      if (isValid) {
         if (classToDelete) {
           await deleteClass(classToDelete);
           fetchData();
         }
         setClassToDelete(null);
-      } catch (error) {
-        console.error("Error deleting class", error);
-        setDeleteError('Failed to delete class.');
+      } else {
+        setDeleteError('Incorrect password! Deletion cancelled.');
       }
-    } else {
-      setDeleteError('Incorrect password! Deletion cancelled.');
+    } catch (error) {
+      console.error("Error deleting class", error);
+      setDeleteError('Failed to delete class.');
+    } finally {
+      setIsDeletingClass(false);
     }
   };
 
@@ -329,7 +340,7 @@ const Classes: React.FC = () => {
             </div>
             <div style={{ display: 'flex', gap: '12px', marginTop: '16px' }}>
               <button type="button" className="btn-secondary" onClick={() => setClassModalOpen(false)}>Cancel</button>
-              <button type="submit" className="btn-primary">{editingClassId ? "Update Class" : "Save Class"}</button>
+              <button type="submit" disabled={isSavingClass} className="btn-primary">{isSavingClass ? "Saving..." : (editingClassId ? "Update Class" : "Save Class")}</button>
             </div>
           </form>
       </Modal>
@@ -344,7 +355,7 @@ const Classes: React.FC = () => {
           </div>
           <div style={{ display: 'flex', gap: '12px', marginTop: '16px' }}>
             <button type="button" className="btn-secondary" onClick={() => setClassToDelete(null)}>Cancel</button>
-            <button type="submit" className="btn-primary" style={{ background: 'var(--danger)' }}>Delete Class</button>
+            <button type="submit" disabled={isDeletingClass} className="btn-primary" style={{ background: 'var(--danger)' }}>{isDeletingClass ? "Deleting..." : "Delete Class"}</button>
           </div>
         </form>
       </Modal>
