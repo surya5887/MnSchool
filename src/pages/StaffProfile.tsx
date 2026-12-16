@@ -314,6 +314,21 @@ const StaffProfile: React.FC = () => {
                   )}
                 <div><label className="form-label">Experience</label><input type="text" className="glass-input" value={editData.experience || ''} onChange={e => setEditData({...editData, experience: e.target.value})} /></div>
                 <div><label className="form-label">Base Salary (₹)</label><input type="number" className="glass-input" value={editData.salary === 0 ? '' : (editData.salary || '')} onChange={e => setEditData({...editData, salary: e.target.value === '' ? '' as any : Number(e.target.value)})} /></div>
+                {role === 'Super Admin' && (
+                  <div style={{ gridColumn: '1 / -1', background: 'rgba(99, 102, 241, 0.05)', padding: '16px', borderRadius: '12px', marginTop: '4px' }}>
+                    <div className="detail-label" style={{ color: 'var(--primary-color)', marginBottom: '8px' }}>System Credentials (Super Admin Only)</div>
+                    <div className="settings-grid" style={{ gap: '16px' }}>
+                      <div>
+                        <label className="form-label">Login ID (Email)</label>
+                        <input type="email" className="glass-input" value={editData.email || ''} onChange={e => setEditData({...editData, email: e.target.value})} />
+                      </div>
+                      <div>
+                        <label className="form-label">Reset Password</label>
+                        <input type="text" className="glass-input" placeholder="Leave blank to keep current password" value={editData.password && !editData.password.startsWith('$2a$') && !editData.password.startsWith('$2b$') ? editData.password : ''} onChange={e => setEditData({...editData, password: e.target.value})} />
+                      </div>
+                    </div>
+                  </div>
+                )}
                 
                 <div>
                   <label className="form-label">Update Photo</label>
@@ -349,19 +364,11 @@ const StaffProfile: React.FC = () => {
                     <div className="settings-grid" style={{ gap: '20px', marginTop: '8px' }}>
                       <div>
                         <div className="detail-label">Login ID (Email)</div>
-                        {isEditing ? (
-                          <input type="email" className="glass-input" style={{ width: '100%' }} value={editData.email || ''} onChange={e => setEditData({...editData, email: e.target.value})} />
-                        ) : (
-                          <div className="detail-value" style={{ fontFamily: 'monospace' }}>{staff.email || 'N/A'}</div>
-                        )}
+                        <div className="detail-value" style={{ fontFamily: 'monospace' }}>{staff.email || 'N/A'}</div>
                       </div>
                       <div>
                         <div className="detail-label">Password</div>
-                        {isEditing ? (
-                          <input type="text" className="glass-input" style={{ width: '100%' }} placeholder="******** (Type to change)" value={editData.password && !editData.password.startsWith('$2a$') && !editData.password.startsWith('$2b$') ? editData.password : ''} onChange={e => setEditData({...editData, password: e.target.value})} />
-                        ) : (
-                          <div className="detail-value" style={{ fontFamily: 'monospace' }}>********</div>
-                        )}
+                        <div className="detail-value" style={{ fontFamily: 'monospace' }}>********</div>
                       </div>
                     </div>
                   </div>

@@ -76,6 +76,19 @@ const InfoBadge = ({ icon, bg, label, value, wrapText = false }: { icon: React.R
   </div>
 );
 
+const formatSafeDate = (raw?: string, locale?: string, options?: Intl.DateTimeFormatOptions): string => {
+  if (!raw) return '';
+  const clean = raw.split('T')[0];
+  const parts = clean.split('-').map(Number);
+  if (parts.length === 3 && parts[0] > 1000 && !parts.some(isNaN)) {
+    const local = new Date(parts[0], parts[1] - 1, parts[2]);
+    return locale ? local.toLocaleDateString(locale, options) : local.toLocaleDateString();
+  }
+  const d = new Date(raw);
+  if (isNaN(d.getTime())) return raw;
+  return locale ? d.toLocaleDateString(locale, options) : d.toLocaleDateString();
+};
+
 const calculateAge = (dobString: string | undefined) => {
   if (!dobString) return '';
   const birthDate = new Date(dobString);
@@ -679,7 +692,7 @@ const StudentProfile: React.FC = () => {
               <div style={{ background: '#e0e7ff', padding: '8px', borderRadius: '10px' }}><GraduationCap size={20} color="#4f46e5" /></div> Academic Details
             </h3>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '24px' }}>
-              <InfoBadge icon={<Calendar size={20} color="#0284c7" />} bg="#e0f2fe" label="Admission Date" value={student.admissionDate ? new Date(student.admissionDate).toLocaleDateString() : ''} />
+              <InfoBadge icon={<Calendar size={20} color="#0284c7" />} bg="#e0f2fe" label="Admission Date" value={formatSafeDate(student.admissionDate)} />
               <InfoBadge icon={<CheckCircle size={20} color="#16a34a" />} bg="#dcfce7" label="Admission Type" value={student.admissionType} />
               <InfoBadge icon={<Clock size={20} color="#d946ef" />} bg="#fae8ff" label="Session" value={student.session} />
               <InfoBadge icon={<Bus size={20} color="#ea580c" />} bg="#ffedd5" label="Transport Route" value={student.transportRoute} />
@@ -693,7 +706,7 @@ const StudentProfile: React.FC = () => {
               <div style={{ background: '#fae8ff', padding: '8px', borderRadius: '10px' }}><User size={20} color="#c026d3" /></div> Personal Details
             </h3>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '24px' }}>
-              <InfoBadge icon={<Calendar size={20} color="#f59e0b" />} bg="#fef3c7" label="Date of Birth" value={student.dob ? new Date(student.dob).toLocaleDateString() + calculateAge(student.dob) : ''} />
+              <InfoBadge icon={<Calendar size={20} color="#f59e0b" />} bg="#fef3c7" label="Date of Birth" value={student.dob ? formatSafeDate(student.dob) + calculateAge(student.dob) : ''} />
               <InfoBadge icon={<Users size={20} color="#8b5cf6" />} bg="#ede9fe" label="Gender" value={student.gender} />
               <InfoBadge icon={<Shield size={20} color="#10b981" />} bg="#d1fae5" label="Religion" value={student.religion} />
               <InfoBadge icon={<Users size={20} color="#f43f5e" />} bg="#ffe4e6" label="Category/Caste" value={student.category ? `${student.category} / ${student.caste || ''}` : student.caste} />
@@ -895,7 +908,7 @@ const StudentProfile: React.FC = () => {
                     return (
                       <tr key={r.date} style={{ borderBottom: '1px solid var(--glass-border)' }}>
                         <td style={{ padding: '12px', color: 'var(--text-main)', fontWeight: 500 }}>
-                          {new Date(r.date).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}
+                          {formatSafeDate(r.date, 'en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}
                         </td>
                         <td style={{ padding: '12px' }}>
                           {status === 'Present' && <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', color: 'var(--success)', background: 'rgba(16,185,129,0.1)', padding: '4px 12px', borderRadius: '20px', fontSize: '0.85rem', fontWeight: 600 }}><CheckCircle size={14} /> Present</span>}
@@ -959,7 +972,7 @@ const StudentProfile: React.FC = () => {
 
                   <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '0.75rem' }}>
                     <div style={{ display: 'flex' }}><span style={{ width: '70px', fontWeight: 700, color: '#64748b' }}>F. Name:</span> <span style={{ fontWeight: 800, color: '#1e293b', flex: 1, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{student.parentName || 'N/A'}</span></div>
-                    <div style={{ display: 'flex' }}><span style={{ width: '70px', fontWeight: 700, color: '#64748b' }}>DOB:</span> <span style={{ fontWeight: 800, color: '#1e293b', flex: 1 }}>{student.dob ? new Date(student.dob).toLocaleDateString('en-GB') : 'N/A'}</span></div>
+                    <div style={{ display: 'flex' }}><span style={{ width: '70px', fontWeight: 700, color: '#64748b' }}>DOB:</span> <span style={{ fontWeight: 800, color: '#1e293b', flex: 1 }}>{student.dob ? formatSafeDate(student.dob, 'en-GB') : 'N/A'}</span></div>
                     <div style={{ display: 'flex' }}><span style={{ width: '70px', fontWeight: 700, color: '#64748b' }}>Blood Grp:</span> <span style={{ fontWeight: 900, color: '#ef4444', flex: 1 }}>{student.bloodGroup || 'N/A'}</span></div>
                     <div style={{ display: 'flex' }}><span style={{ width: '70px', fontWeight: 700, color: '#64748b' }}>Contact:</span> <span style={{ fontWeight: 800, color: '#1e293b', flex: 1 }}>{student.parentPhone || student.phone || 'N/A'}</span></div>
                     <div style={{ display: 'flex' }}><span style={{ width: '70px', fontWeight: 700, color: '#64748b' }}>Address:</span> <span style={{ fontWeight: 700, color: '#334155', flex: 1, lineHeight: '1.2', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{student.address || 'N/A'}</span></div>
@@ -970,7 +983,7 @@ const StudentProfile: React.FC = () => {
                 {/* Right Column (QR & Signature) */}
                 <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'space-between', width: '80px' }}>
                   <div style={{ padding: '4px', background: 'white', borderRadius: '4px', border: '1px solid #e2e8f0', display: 'flex' }}>
-                    <QRCodeSVG value={`Name: ${student.firstName} ${student.lastName}\nAdm No: ${student.admissionNo || (student as any).admissionNumber || 'N/A'}\nRoll No: ${student.rollNumber || 'N/A'}\nClass: ${studentClass?.className || 'N/A'}\nDOB: ${student.dob ? new Date(student.dob).toLocaleDateString('en-GB') : 'N/A'}\nPhone: ${student.parentPhone || student.phone || 'N/A'}`} size={64} />
+                    <QRCodeSVG value={`Name: ${student.firstName} ${student.lastName}\nAdm No: ${student.admissionNo || (student as any).admissionNumber || 'N/A'}\nRoll No: ${student.rollNumber || 'N/A'}\nClass: ${studentClass?.className || 'N/A'}\nDOB: ${student.dob ? formatSafeDate(student.dob, 'en-GB') : 'N/A'}\nPhone: ${student.parentPhone || student.phone || 'N/A'}`} size={64} />
                   </div>
 
                   <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', marginTop: 'auto' }}>
@@ -1098,7 +1111,7 @@ const StudentProfile: React.FC = () => {
                     <div><label>Section</label><input className="glass-input" value={editData.sectionId || ''} onChange={e => setEditData({ ...editData, sectionId: e.target.value })} /></div>
                     <div><label>Roll Number</label><input type="number" className="glass-input" value={editData.rollNumber || ''} onChange={e => setEditData({ ...editData, rollNumber: Number(e.target.value) })} /></div>
                     <div><label>Admission No</label><input className="glass-input" value={editData.admissionNo || ''} onChange={e => setEditData({ ...editData, admissionNo: e.target.value })} /></div>
-                    <div><label>Admission Date</label><input type="date" className="glass-input" value={editData.admissionDate || ''} onChange={e => setEditData({ ...editData, admissionDate: e.target.value })} /></div>
+                    <div><label>Admission Date</label><input type="date" className="glass-input" value={(editData.admissionDate || '').split('T')[0]} onChange={e => setEditData({ ...editData, admissionDate: e.target.value })} /></div>
                     <div><label>Session</label><input className="glass-input" value={editData.session || ''} onChange={e => setEditData({ ...editData, session: e.target.value })} /></div>
                     <div>
                       <label>Fee Group</label>
@@ -1123,7 +1136,7 @@ const StudentProfile: React.FC = () => {
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '16px' }}>
                     <div><label>First Name</label><input className="glass-input" value={editData.firstName || ''} onChange={e => setEditData({ ...editData, firstName: e.target.value })} /></div>
                     <div><label>Last Name</label><input className="glass-input" value={editData.lastName || ''} onChange={e => setEditData({ ...editData, lastName: e.target.value })} /></div>
-                    <div><label>Date of Birth</label><input type="date" className="glass-input" value={editData.dob || ''} onChange={e => setEditData({ ...editData, dob: e.target.value })} /></div>
+                    <div><label>Date of Birth</label><input type="date" className="glass-input" value={(editData.dob || '').split('T')[0]} onChange={e => setEditData({ ...editData, dob: e.target.value })} /></div>
                     <div>
                       <label>Gender</label>
                       <select className="glass-input" value={editData.gender || ''} onChange={e => setEditData({ ...editData, gender: e.target.value })}>

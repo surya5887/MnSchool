@@ -376,7 +376,12 @@ const Timetable: React.FC = () => {
         <div className="glass-panel no-print" style={{ padding: '24px', marginBottom: '24px', background: 'linear-gradient(135deg, #f59e0b 0%, #d97706 100%)', color: 'white', display: 'flex', justifyContent: 'space-between', alignItems: 'center', boxShadow: '0 4px 6px rgba(245,158,11,0.2)' }}>
           <div>
             <div style={{ fontSize: '0.85rem', textTransform: 'uppercase', letterSpacing: '1px', opacity: 0.9, marginBottom: '4px', fontWeight: 600 }}>Viewing Timetable For</div>
-            <div style={{ fontSize: '1.4rem', fontWeight: 800 }}>Class {(authUser.assignedClass && classes.some(c => c.className === authUser.assignedClass) ? authUser.assignedClass : (classes.find(c => c.classTeacher === authUser.name)?.className || authUser.assignedClass || 'Not Assigned'))}</div>
+            <div style={{ fontSize: '1.4rem', fontWeight: 800 }}>Class {(() => {
+              const matchedAssigned = authUser.assignedClass
+                ? classes.find(c => c.className === authUser.assignedClass || c.id === authUser.assignedClass)
+                : undefined;
+              return matchedAssigned?.className || classes.find(c => c.classTeacher === authUser.name)?.className || authUser.assignedClass || 'Not Assigned';
+            })()}</div>
           </div>
           <div style={{ textAlign: 'right' }}>
             <div style={{ fontSize: '0.85rem', textTransform: 'uppercase', letterSpacing: '1px', opacity: 0.9, marginBottom: '4px', fontWeight: 600 }}>Class Teacher</div>
@@ -497,7 +502,15 @@ const Timetable: React.FC = () => {
             <label style={{ display: 'block', marginBottom: '8px' }}>Subject</label>
             <select required className="glass-input" value={assignment.subject} onChange={e => setAssignment({ ...assignment, subject: e.target.value })}>
               <option value="">-- Select Subject --</option>
-              {classes.find(c => c.id === classFilter)?.subjects.map(s => <option key={s} value={s}>{s}</option>)}
+              {(() => {
+                const rawSubs = classes.find(c => c.id === classFilter)?.subjects as any;
+                const subsList: string[] = Array.isArray(rawSubs)
+                  ? rawSubs
+                  : typeof rawSubs === 'string'
+                    ? rawSubs.split(',').map((s: string) => s.trim()).filter(Boolean)
+                    : [];
+                return subsList.map(s => <option key={s} value={s}>{s}</option>);
+              })()}
             </select>
           </div>
           <div>

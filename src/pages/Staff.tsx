@@ -247,7 +247,7 @@ const Staff: React.FC = () => {
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, scale: 0.9 }}
               transition={{ duration: 0.2, delay: (idx % 10) * 0.05 }}
-              key={staff.id || Math.random().toString()}
+              key={staff.id || `staff-row-${staff.customId || staff.email || idx}`}
               whileHover={{ scale: 1.02, translateY: -4 }}
               whileTap={{ scale: 0.98 }}
               onClick={(e) => {

@@ -151,8 +151,14 @@ const Transport: React.FC = () => {
 
   const handleDelete = async (id: string) => {
     if (window.confirm("Are you sure you want to delete this vehicle/route?")) {
-      await deleteVehicle(id);
-      fetchData();
+      try {
+        await deleteVehicle(id);
+        toast.success('Vehicle deleted');
+        fetchData();
+      } catch (err) {
+        console.error('Error deleting vehicle:', err);
+        toast.error('Failed to delete vehicle');
+      }
     }
   };
 
@@ -540,7 +546,7 @@ const Transport: React.FC = () => {
             <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: '16px', marginBottom: '24px' }}>
               <div>
                 <label style={{ display: 'block', marginBottom: '8px', fontWeight: 600 }}>Amount (₹) *</label>
-                <input required type="number" className="glass-input" value={editTxnData.amount} onChange={e => setEditTxnData({...editTxnData, amount: Number(e.target.value)})} />
+                <input required type="number" min="1" className="glass-input" value={editTxnData.amount} onChange={e => setEditTxnData({...editTxnData, amount: Number(e.target.value)})} />
               </div>
               <div>
                 <label style={{ display: 'block', marginBottom: '8px', fontWeight: 600 }}>Date *</label>

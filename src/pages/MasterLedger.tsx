@@ -20,6 +20,25 @@ const getISTDateTimeLocalString = () => {
   return `${yyyy}-${mm}-${dd}T${hh}:${min}`;
 };
 
+const parseLocalDayBoundary = (dateStr: string, endOfDay: boolean): number => {
+  const parts = dateStr.split('-').map(Number);
+  if (parts.length === 3 && !parts.some(isNaN)) {
+    const [y, m, d] = parts;
+    return endOfDay
+      ? new Date(y, m - 1, d, 23, 59, 59, 999).getTime()
+      : new Date(y, m - 1, d, 0, 0, 0, 0).getTime();
+  }
+  const parsed = new Date(dateStr).getTime();
+  return isNaN(parsed) ? 0 : (endOfDay ? parsed + 86400000 - 1 : parsed);
+};
+
+const formatLedgerDate = (rawDate?: string): string => {
+  if (!rawDate) return 'N/A';
+  const d = new Date(rawDate);
+  if (isNaN(d.getTime())) return rawDate;
+  return d.toLocaleString([], { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+};
+
 const MasterLedger: React.FC = () => {
   const [session, setSession] = useState(localStorage.getItem('activeSession') || '');
   const [academicSessions, setAcademicSessions] = useState<string[]>(() => {
@@ -211,11 +230,11 @@ const MasterLedger: React.FC = () => {
     
     if (exportOption === 'custom') {
       if (exportStartDate && exportEndDate) {
-        const start = new Date(exportStartDate).getTime();
-        const end = new Date(exportEndDate).getTime() + 86400000;
+        const start = parseLocalDayBoundary(exportStartDate, false);
+        const end = parseLocalDayBoundary(exportEndDate, true);
         filtered = filtered.filter(t => {
           const dt = new Date(t.date).getTime();
-          return dt >= start && dt < end;
+          return !isNaN(dt) && dt >= start && dt <= end;
         });
       }
     } else {
@@ -235,8 +254,9 @@ const MasterLedger: React.FC = () => {
     const headers = ["Date", "Time", "Type", "Category", "Description", "Credit (In)", "Debit (Out)"];
     const rows = filtered.map(t => {
       const dateObj = new Date(t.date);
-      const dateStr = dateObj.toLocaleDateString('en-GB');
-      const timeStr = dateObj.toLocaleTimeString('en-US', {hour: '2-digit', minute:'2-digit'});
+      const validDate = !isNaN(dateObj.getTime());
+      const dateStr = validDate ? dateObj.toLocaleDateString('en-GB') : (t.date || 'N/A');
+      const timeStr = validDate ? dateObj.toLocaleTimeString('en-US', {hour: '2-digit', minute:'2-digit'}) : '-';
       const credit = t.type === 'Income' || t.type === 'Discount' ? t.amount : 0;
       const debit = t.type === 'Expense' || t.type === 'Charge' ? t.amount : 0;
       
@@ -277,11 +297,11 @@ const MasterLedger: React.FC = () => {
   let displayedRows = processedData.slice().reverse();
 
   if (startDate && endDate) {
-    const startT = new Date(startDate).getTime();
-    const endT = new Date(endDate).getTime() + 86400000; // include full end date
+    const startT = parseLocalDayBoundary(startDate, false);
+    const endT = parseLocalDayBoundary(endDate, true);
     displayedRows = displayedRows.filter(t => {
       const dt = new Date(t.date).getTime();
-      return dt >= startT && dt < endT;
+      return !isNaN(dt) && dt >= startT && dt <= endT;
     });
   } else if (filterMonth !== 'All') {
     displayedRows = displayedRows.filter(t => (t.date || '').startsWith(filterMonth));
@@ -468,7 +488,7 @@ const MasterLedger: React.FC = () => {
                     />
                   </td>
                   <td style={{ fontSize: '0.9rem', color: 'var(--text-muted)', whiteSpace: 'normal' }}>
-                    {new Date(row.date).toLocaleString([], { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                    {formatLedgerDate(row.date)}
                   </td>
                   <td style={{ fontWeight: 500 }}>
                     <div style={{ whiteSpace: 'normal', wordBreak: 'break-word' }}>{row.description}</div>
@@ -531,7 +551,7 @@ const MasterLedger: React.FC = () => {
                       }}
                     />
                     <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
-                      {new Date(row.date).toLocaleString([], { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                      {formatLedgerDate(row.date)}
                     </div>
                   </div>
                   <div style={{ display: 'flex', gap: '8px' }}>

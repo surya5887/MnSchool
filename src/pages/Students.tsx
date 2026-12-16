@@ -182,9 +182,9 @@ const Students: React.FC = () => {
       return matchesSearch && matchesClass && matchesSection;
     }).sort((a, b) => {
         if (selectedClass === 'All') {
-           const dateA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
-           const dateB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
-           return dateB - dateA;
+           const rawA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+           const rawB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+           return (isNaN(rawB) ? 0 : rawB) - (isNaN(rawA) ? 0 : rawA);
         } else {
            const nameA = (a.firstName || '').toLowerCase();
            const nameB = (b.firstName || '').toLowerCase();

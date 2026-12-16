@@ -309,7 +309,8 @@ const Dashboard: React.FC = () => {
     else if (t.type === 'Charge') actionLabel = 'Dues Generated';
     else if (t.type === 'Expense') actionLabel = 'Expense Logged';
     else if (t.type === 'Discount') actionLabel = 'Discount Given';
-    return { time: new Date(t.date).toLocaleDateString(), action: actionLabel, details: `${t.description} (₹${t.amount})` };
+    const d = new Date(t.date);
+    return { time: isNaN(d.getTime()) ? 'N/A' : d.toLocaleDateString(), action: actionLabel, details: `${t.description} (₹${t.amount})` };
   });
 
   // Teacher Logic

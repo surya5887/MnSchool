@@ -386,7 +386,9 @@ const Attendance: React.FC = () => {
       const tfC = classes.find(c => c.className === exportClass && (c.sections || []).includes(exportSection))
         || classes.find(c => c.className === exportClass);
       const isActive = s.status === 'Active' || !s.status;
-      return isActive && (s.classId === tfC?.id || s.classId === exportClass) && s.sectionId === exportSection;
+      const classMatch = s.classId === tfC?.id || (s.classId && s.classId.trim().toLowerCase() === exportClass.trim().toLowerCase());
+      const sectionMatch = (s.sectionId || '').trim().toLowerCase() === exportSection.trim().toLowerCase();
+      return isActive && classMatch && sectionMatch;
     });
     
     const dataToExport = exportStudents.map(s => {
