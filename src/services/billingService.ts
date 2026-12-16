@@ -57,7 +57,11 @@ export const runAutomatedBilling = async (): Promise<number> => {
         const billedMonths = student.billedMonths || [];
         if (billedMonths.includes(currentMonthKey)) continue;
         if (student.admissionDate) {
-          const adminDate = new Date(student.admissionDate);
+          const isoParts = student.admissionDate.split('-');
+          const adminDate =
+            isoParts.length === 3 && isoParts[0].length === 4
+              ? new Date(Number(isoParts[0]), Number(isoParts[1]) - 1, Number(isoParts[2]))
+              : new Date(student.admissionDate);
           if (
             !isNaN(adminDate.getTime()) &&
             (adminDate.getFullYear() > currentYear ||
@@ -73,7 +77,7 @@ export const runAutomatedBilling = async (): Promise<number> => {
         const disc = Math.min(100, Math.max(0, Number(student.discountPercent) || 0));
         if (baseFee > 0 && disc > 0) {
           const discount = (baseFee * disc) / 100;
-          baseFee = Math.max(0, baseFee - discount);
+          baseFee = Math.round(Math.max(0, baseFee - discount) * 100) / 100;
         }
 
         if (baseFee > 0 && isAutoFee) {
@@ -165,6 +169,7 @@ export const runAutomatedBilling = async (): Promise<number> => {
           });
           await batch.commit();
         }
+        const preBumpVersions = await getSyncVersions();
         const newStudentVer = await bumpSyncVersion('students');
         const updatedMap = new Map(studentUpdates.map((u) => [u.id, u.billedMonths]));
         await patchCachedArray<StudentData>(
@@ -176,7 +181,12 @@ export const runAutomatedBilling = async (): Promise<number> => {
               s.id && updatedMap.has(s.id)
                 ? { ...s, billedMonths: updatedMap.get(s.id), updatedAt }
                 : s
-            )
+            ),
+          undefined,
+          {
+            expectedVersion: preBumpVersions.students ?? 0,
+            expectedDeleteVersion: preBumpVersions.studentsDelete ?? 0,
+          }
         );
         await autoLog(
           `Auto-Billing generated ${txnsToCreate.length} fee charges for ${studentUpdates.length} students (${monthName} ${currentYear})`,

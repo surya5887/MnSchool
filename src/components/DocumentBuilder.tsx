@@ -202,19 +202,22 @@ const DocumentBuilder: React.FC = () => {
 
   const compressAndSaveBg = (dataUrl: string) => {
     const img = new window.Image();
+    img.onerror = () => toast.error("Invalid background template image.");
     img.src = dataUrl;
     img.onload = async () => {
       const canvas = document.createElement('canvas');
-      let w = img.width;
-      let h = img.height;
+      let w = img.width || 1;
+      let h = img.height || 1;
       if (w > 1000) {
-        h = (1000 / w) * h;
+        h = Math.max(1, Math.round((1000 / w) * h));
         w = 1000;
       }
       canvas.width = w;
       canvas.height = h;
       const ctx = canvas.getContext('2d');
       if (ctx) {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, w, h);
         ctx.drawImage(img, 0, 0, w, h);
         const compressed = canvas.toDataURL('image/jpeg', 0.65);
         setBgImage(compressed);
@@ -235,6 +238,7 @@ const DocumentBuilder: React.FC = () => {
     const file = e.target.files?.[0];
     if (file) {
       const reader = new FileReader();
+      reader.onerror = () => toast.error("Failed to read background image file.");
       reader.onload = (ev) => {
         if (ev.target?.result) compressAndSaveBg(ev.target.result as string);
       };

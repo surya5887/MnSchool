@@ -47,6 +47,18 @@ const Library: React.FC = () => {
   const [issueData, setIssueData] = useState<Partial<CirculationLogData>>({ memberType: 'Internal' });
   const [returnData, setReturnData] = useState<{ circId: string, bookId: string, fine: number } | null>(null);
   const [readingData, setReadingData] = useState<Partial<ReadingRoomLogData>>({ memberType: 'Internal' });
+  const [submitting, setSubmitting] = useState(false);
+
+  const isMemberValid = (m: ExternalMemberData): boolean => {
+    if (!m.isActive) return false;
+    if (!m.validTill) return true;
+    const parts = m.validTill.split('-');
+    const expiry =
+      parts.length === 3 && parts[0].length === 4
+        ? new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]), 23, 59, 59, 999)
+        : new Date(m.validTill);
+    return isNaN(expiry.getTime()) || expiry >= new Date();
+  };
 
   const fetchData = async () => {
     setLoading(true);
@@ -75,45 +87,58 @@ const Library: React.FC = () => {
   // Handlers
   const handleAddBook = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
+    setSubmitting(true);
     try {
-      await addBook({ ...newBook, availableCopies: newBook.totalCopies } as any);
+      const safeCopies = Math.max(1, Number(newBook.totalCopies) || 1);
+      await addBook({ ...newBook, totalCopies: safeCopies, availableCopies: safeCopies } as any);
       setIsBookModalOpen(false);
       setNewBook({ totalCopies: 1, availableCopies: 1, category: 'Textbooks (CBSE)' });
       fetchData();
     } catch (error) {
       alert("Failed to add book");
+    } finally {
+      setSubmitting(false);
     }
   };
 
   const handleAddMember = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
+    setSubmitting(true);
     try {
-      await addExternalMember({ ...newMember, isActive: true, joinDate: new Date().toISOString() } as any, memberFee);
+      const cleanFee = Math.max(0, Number(memberFee) || 0);
+      await addExternalMember({ ...newMember, isActive: true, joinDate: new Date().toISOString() } as any, cleanFee);
       setIsMemberModalOpen(false);
       setNewMember({});
+      setMemberFee(500);
       fetchData();
     } catch (error) {
       alert("Failed to add member");
+    } finally {
+      setSubmitting(false);
     }
   };
 
   const handleIssueBook = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
+    const book = books.find(b => b.id === issueData.bookId);
+    if (!book) return;
+    let mName = '';
+    if (issueData.memberType === 'Internal') {
+      const stu = students.find(s => s.id === issueData.memberId);
+      mName = stu ? `${stu.firstName || ''} ${stu.lastName || ''}`.trim() : '';
+    }
+    else if (issueData.memberType === 'Staff') mName = staffList.find(s => s.id === issueData.memberId)?.name || '';
+    else if (issueData.memberType === 'External') mName = members.find(s => s.id === issueData.memberId)?.name || '';
+
+    const issueDate = new Date().toISOString();
+    const dueDate = new Date();
+    dueDate.setDate(dueDate.getDate() + 14); // 14 days default
+
+    setSubmitting(true);
     try {
-      const book = books.find(b => b.id === issueData.bookId);
-      if(!book) return;
-      let mName = '';
-      if(issueData.memberType === 'Internal') {
-        const stu = students.find(s => s.id === issueData.memberId);
-        mName = stu ? `${stu.firstName || ''} ${stu.lastName || ''}`.trim() : '';
-      }
-      else if(issueData.memberType === 'Staff') mName = staffList.find(s => s.id === issueData.memberId)?.name || '';
-      else if(issueData.memberType === 'External') mName = members.find(s => s.id === issueData.memberId)?.name || '';
-      
-      const issueDate = new Date().toISOString();
-      const dueDate = new Date();
-      dueDate.setDate(dueDate.getDate() + 14); // 14 days default
-      
       await issueBook({
         bookId: book.id!,
         bookAccessionNo: book.bookId,
@@ -126,37 +151,46 @@ const Library: React.FC = () => {
         status: 'Issued'
       });
       setIsIssueModalOpen(false);
+      setIssueData({ memberType: 'Internal' });
       fetchData();
     } catch (error: any) {
       alert(error.message || "Failed to issue book");
+    } finally {
+      setSubmitting(false);
     }
   };
 
   const handleReturnBook = async (e: React.FormEvent) => {
     e.preventDefault();
-    if(!returnData) return;
+    if (!returnData || submitting) return;
+    setSubmitting(true);
     try {
-      await returnBook(returnData.circId, returnData.bookId, returnData.fine);
+      await returnBook(returnData.circId, returnData.bookId, Math.max(0, Number(returnData.fine) || 0));
       setIsReturnModalOpen(false);
+      setReturnData(null);
       fetchData();
     } catch(e) {
       alert("Failed to return book");
+    } finally {
+      setSubmitting(false);
     }
   };
 
   const handleCheckIn = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
+    let mName = '';
+    if (readingData.memberType === 'Internal') {
+      const stu = students.find(s => s.id === readingData.memberId);
+      mName = stu ? `${stu.firstName || ''} ${stu.lastName || ''}`.trim() : '';
+    }
+    else if (readingData.memberType === 'Staff') mName = staffList.find(s => s.id === readingData.memberId)?.name || '';
+    else if (readingData.memberType === 'External') mName = members.find(s => s.id === readingData.memberId)?.name || '';
+
+    const now = new Date();
+    const localToday = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    setSubmitting(true);
     try {
-      let mName = '';
-      if(readingData.memberType === 'Internal') {
-        const stu = students.find(s => s.id === readingData.memberId);
-        mName = stu ? `${stu.firstName || ''} ${stu.lastName || ''}`.trim() : '';
-      }
-      else if(readingData.memberType === 'Staff') mName = staffList.find(s => s.id === readingData.memberId)?.name || '';
-      else if(readingData.memberType === 'External') mName = members.find(s => s.id === readingData.memberId)?.name || '';
-      
-      const now = new Date();
-      const localToday = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
       await checkInReadingRoom({
         date: localToday,
         memberType: readingData.memberType as any,
@@ -166,9 +200,12 @@ const Library: React.FC = () => {
         inTime: now.toISOString()
       });
       setIsReadingModalOpen(false);
+      setReadingData({ memberType: 'Internal' });
       fetchData();
     } catch(e) {
       alert("Check in failed");
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -364,15 +401,18 @@ const Library: React.FC = () => {
                 </tr>
               </thead>
               <tbody>
-                {members.map(m => (
-                  <tr key={m.id}>
-                    <td style={{ fontWeight: 600 }}>{m.memberId}</td>
-                    <td><div style={{ fontWeight: 600 }}>{m.name}</div><div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>{m.phone}</div></td>
-                    <td>{new Date(m.joinDate).toLocaleDateString()}</td>
-                    <td>{new Date(m.validTill).toLocaleDateString()}</td>
-                    <td><span className={`badge ${m.isActive ? 'success' : 'danger'}`}>{m.isActive ? 'Active' : 'Expired'}</span></td>
-                  </tr>
-                ))}
+                {members.map(m => {
+                  const activeNow = isMemberValid(m);
+                  return (
+                    <tr key={m.id}>
+                      <td style={{ fontWeight: 600 }}>{m.memberId}</td>
+                      <td><div style={{ fontWeight: 600 }}>{m.name}</div><div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>{m.phone}</div></td>
+                      <td>{new Date(m.joinDate).toLocaleDateString()}</td>
+                      <td>{new Date(m.validTill).toLocaleDateString()}</td>
+                      <td><span className={`badge ${activeNow ? 'success' : 'danger'}`}>{activeNow ? 'Active' : 'Expired'}</span></td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -401,10 +441,10 @@ const Library: React.FC = () => {
             <div><label>Rack / Shelf No</label><input className="glass-input" value={newBook.rackNumber || ''} onChange={e => setNewBook({...newBook, rackNumber: e.target.value})} /></div>
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
-            <div><label>Total Copies</label><input type="number" required className="glass-input" min="1" value={newBook.totalCopies} onChange={e => setNewBook({...newBook, totalCopies: Number(e.target.value)})} /></div>
-            <div><label>Price (₹)</label><input type="number" className="glass-input" value={newBook.price || ''} onChange={e => setNewBook({...newBook, price: Number(e.target.value)})} /></div>
+            <div><label>Total Copies</label><input type="number" required className="glass-input" min="1" value={newBook.totalCopies} onChange={e => setNewBook({...newBook, totalCopies: Math.max(1, Number(e.target.value) || 1)})} /></div>
+            <div><label>Price (₹)</label><input type="number" min="0" className="glass-input" value={newBook.price || ''} onChange={e => setNewBook({...newBook, price: Math.max(0, Number(e.target.value) || 0)})} /></div>
           </div>
-          <button type="submit" className="btn-primary">Add Book</button>
+          <button type="submit" disabled={submitting} className="btn-primary">{submitting ? 'Adding...' : 'Add Book'}</button>
         </form>
       </Modal>
 
@@ -420,9 +460,9 @@ const Library: React.FC = () => {
           <div><label>Address</label><textarea className="glass-input" value={newMember.address || ''} onChange={e => setNewMember({...newMember, address: e.target.value})} /></div>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
             <div><label>Valid Till</label><input type="date" required className="glass-input" value={newMember.validTill || ''} onChange={e => setNewMember({...newMember, validTill: e.target.value})} /></div>
-            <div><label>Registration Fee (₹)</label><input type="number" required className="glass-input" value={memberFee} onChange={e => setMemberFee(Number(e.target.value))} /></div>
+            <div><label>Registration Fee (₹)</label><input type="number" min="0" required className="glass-input" value={memberFee} onChange={e => setMemberFee(Math.max(0, Number(e.target.value) || 0))} /></div>
           </div>
-          <button type="submit" className="btn-primary">Register Member</button>
+          <button type="submit" disabled={submitting} className="btn-primary">{submitting ? 'Registering...' : 'Register Member'}</button>
         </form>
       </Modal>
 
@@ -451,10 +491,10 @@ const Library: React.FC = () => {
               <option value="">-- Select --</option>
               {issueData.memberType === 'Internal' && students.map(s => <option key={s.id} value={s.id}>{`${s.firstName || ''} ${s.lastName || ''}`.trim()} ({getStudentClassLabel(s)} {s.sectionId})</option>)}
               {issueData.memberType === 'Staff' && staffList.map(s => <option key={s.id} value={s.id}>{s.name} ({s.role})</option>)}
-              {issueData.memberType === 'External' && members.filter(m => m.isActive).map(s => <option key={s.id} value={s.id}>{s.name} ({s.memberId})</option>)}
+              {issueData.memberType === 'External' && members.filter(isMemberValid).map(s => <option key={s.id} value={s.id}>{s.name} ({s.memberId})</option>)}
             </select>
           </div>
-          <button type="submit" className="btn-primary">Issue Book</button>
+          <button type="submit" disabled={submitting} className="btn-primary">{submitting ? 'Issuing...' : 'Issue Book'}</button>
         </form>
       </Modal>
 
@@ -469,7 +509,7 @@ const Library: React.FC = () => {
               <label>Adjust Fine Amount (if waived)</label>
               <input type="number" min={0} className="glass-input" value={returnData.fine} onChange={e => setReturnData({...returnData, fine: Math.max(0, Number(e.target.value) || 0)})} />
             </div>
-            <button type="submit" className="btn-primary">Confirm Return</button>
+            <button type="submit" disabled={submitting} className="btn-primary">{submitting ? 'Returning...' : 'Confirm Return'}</button>
           </form>
         )}
       </Modal>
@@ -496,10 +536,10 @@ const Library: React.FC = () => {
               <option value="">-- Select --</option>
               {readingData.memberType === 'Internal' && students.map(s => <option key={s.id} value={s.id}>{`${s.firstName || ''} ${s.lastName || ''}`.trim()} ({getStudentClassLabel(s)} {s.sectionId})</option>)}
               {readingData.memberType === 'Staff' && staffList.map(s => <option key={s.id} value={s.id}>{s.name} ({s.role})</option>)}
-              {readingData.memberType === 'External' && members.filter(m => m.isActive).map(s => <option key={s.id} value={s.id}>{s.name} ({s.memberId})</option>)}
+              {readingData.memberType === 'External' && members.filter(isMemberValid).map(s => <option key={s.id} value={s.id}>{s.name} ({s.memberId})</option>)}
             </select>
           </div>
-          <button type="submit" className="btn-primary">Check-In</button>
+          <button type="submit" disabled={submitting} className="btn-primary">{submitting ? 'Checking In...' : 'Check-In'}</button>
         </form>
       </Modal>
 

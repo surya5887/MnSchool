@@ -1,4 +1,4 @@
-import { collection, addDoc, getDocs, getDoc, deleteDoc, doc, updateDoc } from 'firebase/firestore';
+import { collection, addDoc, getDocs, getDoc, deleteDoc, doc, updateDoc, runTransaction } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { addTransaction } from './financeService';
 import { bumpSyncVersion, cachedFetch, invalidateCachePrefix } from '../lib/erpCache';
@@ -65,8 +65,8 @@ export interface ReadingRoomLogData {
 
 export const addBook = async (data: Omit<BookData, 'id'>) => {
   const activeSession = await resolveActiveSession();
-  if (activeSession && !data.session) data.session = activeSession;
-  const docRef = await addDoc(collection(db, 'library_books'), data);
+  const payload = activeSession && !data.session ? { ...data, session: activeSession } : { ...data };
+  const docRef = await addDoc(collection(db, 'library_books'), payload);
   await invalidateCachePrefix('library:');
   await bumpSyncVersion('library');
   return docRef.id;
@@ -101,8 +101,8 @@ export const deleteBook = async (id: string) => {
 
 export const addExternalMember = async (data: Omit<ExternalMemberData, 'id'>, registrationFee: number) => {
   const activeSession = await resolveActiveSession();
-  if (activeSession && !data.session) data.session = activeSession;
-  const docRef = await addDoc(collection(db, 'library_external_members'), data);
+  const payload = activeSession && !data.session ? { ...data, session: activeSession } : { ...data };
+  const docRef = await addDoc(collection(db, 'library_external_members'), payload);
   await invalidateCachePrefix('library:');
   await bumpSyncVersion('library');
 
@@ -112,7 +112,7 @@ export const addExternalMember = async (data: Omit<ExternalMemberData, 'id'>, re
       category: 'Library Membership',
       amount: registrationFee,
       date: new Date().toISOString(),
-      description: `Membership fee for ${data.name} (${data.memberId})`,
+      description: `Membership fee for ${payload.name} (${payload.memberId})`,
       paymentMethod: 'Cash',
       referenceId: docRef.id
     });
@@ -137,23 +137,28 @@ export const getExternalMembers = async (forceRefresh = false): Promise<External
 
 export const issueBook = async (data: Omit<CirculationLogData, 'id'>) => {
   const activeSession = await resolveActiveSession();
-  if (activeSession && !data.session) data.session = activeSession;
+  const payload = activeSession && !data.session ? { ...data, session: activeSession } : { ...data };
 
-  const bookRef = doc(db, 'library_books', data.bookId);
-  const bookSnap = await getDoc(bookRef);
-  if (bookSnap.exists()) {
+  const bookRef = doc(db, 'library_books', payload.bookId);
+  const circRef = doc(collection(db, 'library_circulation'));
+
+  await runTransaction(db, async (tx) => {
+    const bookSnap = await tx.get(bookRef);
+    if (!bookSnap.exists()) {
+      throw new Error("Selected book not found");
+    }
     const book = bookSnap.data() as BookData;
-    if (book.availableCopies > 0) {
-      await updateDoc(bookRef, { availableCopies: book.availableCopies - 1 });
-    } else {
+    const avail = Number(book.availableCopies) || 0;
+    if (avail <= 0) {
       throw new Error("No copies available");
     }
-  }
+    tx.update(bookRef, { availableCopies: avail - 1 });
+    tx.set(circRef, payload);
+  });
 
-  const docRef = await addDoc(collection(db, 'library_circulation'), data);
   await invalidateCachePrefix('library:');
   await bumpSyncVersion('library');
-  return docRef.id;
+  return circRef.id;
 };
 
 export const returnBook = async (circulationId: string, bookId: string, fineAmount: number) => {

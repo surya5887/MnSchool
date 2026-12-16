@@ -11,6 +11,7 @@ const Fees: React.FC = () => {
   const [isExpenseModalOpen, setExpenseModalOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [saved, setSaved] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   
   const [students, setStudents] = useState<StudentData[]>([]);
   const [classes, setClasses] = useState<ClassData[]>([]);
@@ -45,11 +46,18 @@ const Fees: React.FC = () => {
   const feeTransactions = transactions.filter(t => t.type === 'Income');
   const expenses = transactions.filter(t => t.type === 'Expense');
 
-  // Calculate dynamic stats
+  // Calculate dynamic stats using local YYYY-MM-DD so 00:00-05:30 AM IST collections count under Today
   const today = new Date().toLocaleDateString('en-CA');
-  const cashInHand = transactions.filter(t => t.paymentMethod === 'Cash' && t.type === 'Income' && t.date.startsWith(today)).reduce((sum, t) => sum + t.amount, 0);
-  const bankUpi = transactions.filter(t => (t.paymentMethod === 'Bank Transfer' || t.paymentMethod === 'UPI') && t.type === 'Income' && t.date.startsWith(today)).reduce((sum, t) => sum + t.amount, 0);
-  const todaysExpenses = transactions.filter(t => t.type === 'Expense' && t.date.startsWith(today)).reduce((sum, t) => sum + t.amount, 0);
+  const isSameLocalDate = (rawDate: string | undefined, targetYmd: string) => {
+    if (!rawDate) return false;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) return rawDate === targetYmd;
+    const d = new Date(rawDate);
+    if (isNaN(d.getTime())) return rawDate.startsWith(targetYmd);
+    return d.toLocaleDateString('en-CA') === targetYmd;
+  };
+  const cashInHand = Math.round(transactions.filter(t => t.paymentMethod === 'Cash' && t.type === 'Income' && isSameLocalDate(t.date, today)).reduce((sum, t) => sum + (Number(t.amount) || 0), 0) * 100) / 100;
+  const bankUpi = Math.round(transactions.filter(t => (t.paymentMethod === 'Bank Transfer' || t.paymentMethod === 'UPI') && t.type === 'Income' && isSameLocalDate(t.date, today)).reduce((sum, t) => sum + (Number(t.amount) || 0), 0) * 100) / 100;
+  const todaysExpenses = Math.round(transactions.filter(t => t.type === 'Expense' && isSameLocalDate(t.date, today)).reduce((sum, t) => sum + (Number(t.amount) || 0), 0) * 100) / 100;
   
   let totalPendingFees = 0;
   students.forEach(student => {
@@ -61,9 +69,10 @@ const Fees: React.FC = () => {
     const studentTxns = transactions.filter(t => t.studentId === student.id);
     const totalPaid = studentTxns.filter(t => (t.type === 'Income' && t.amount > 0) || t.type === 'Discount').reduce((sum, t) => sum + t.amount, 0);
     const customCharges = studentTxns.filter(t => t.type === 'Charge' || (t.type === 'Income' && t.amount < 0)).reduce((sum, t) => sum + Math.abs(t.amount), 0);
-    const pending = (baseFeeTotal + customCharges) - totalPaid;
+    const pending = Math.round(((baseFeeTotal + customCharges) - totalPaid) * 100) / 100;
     if (pending > 0) totalPendingFees += pending;
   });
+  totalPendingFees = Math.round(totalPendingFees * 100) / 100;
 
   const foundStudent = students.find(s => 
     `${s.firstName} ${s.lastName}`.toLowerCase().includes(searchQuery.toLowerCase()) && searchQuery.length > 2
@@ -79,43 +88,70 @@ const Fees: React.FC = () => {
     const studentTxns = transactions.filter(t => t.studentId === foundStudent.id);
     const totalPaid = studentTxns.filter(t => (t.type === 'Income' && t.amount > 0) || t.type === 'Discount').reduce((sum, t) => sum + t.amount, 0);
     const customCharges = studentTxns.filter(t => t.type === 'Charge' || (t.type === 'Income' && t.amount < 0)).reduce((sum, t) => sum + Math.abs(t.amount), 0);
-    foundStudentPendingDues = (baseFeeTotal + customCharges) - totalPaid;
+    foundStudentPendingDues = Math.round(((baseFeeTotal + customCharges) - totalPaid) * 100) / 100;
   }
 
   const handleCollectFee = async () => {
-    if (!foundStudent) return;
-    await addTransaction({
-      type: 'Income',
-      category: 'Fee Collection',
-      amount: feeAmount,
-      date: new Date().toISOString(),
-      description: `Fee collected from ${foundStudent.firstName} ${foundStudent.lastName}`,
-      paymentMethod: feeMethod,
-      studentId: foundStudent.id
-    });
-    setCollectModalOpen(false);
-    setSaved(true);
-    setSearchQuery('');
-    fetchData();
-    setTimeout(() => setSaved(false), 3000);
+    if (!foundStudent || submitting) return;
+    const cleanAmount = Number(feeAmount);
+    if (!Number.isFinite(cleanAmount) || cleanAmount <= 0) {
+      alert('Please enter a valid fee amount greater than 0.');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await addTransaction({
+        type: 'Income',
+        category: 'Fee Collection',
+        amount: cleanAmount,
+        date: new Date().toISOString(),
+        description: `Fee collected from ${foundStudent.firstName} ${foundStudent.lastName}`,
+        paymentMethod: feeMethod,
+        studentId: foundStudent.id
+      });
+      setCollectModalOpen(false);
+      setFeeAmount(0);
+      setSaved(true);
+      setSearchQuery('');
+      fetchData();
+      setTimeout(() => setSaved(false), 3000);
+    } catch (err) {
+      console.error('Failed to collect fee:', err);
+      alert('Failed to record fee collection. Please try again.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const handleLogExpense = async () => {
-    if (!expenseAmount) return;
-    await addTransaction({
-      type: 'Expense',
-      category: expenseCategory,
-      amount: expenseAmount,
-      date: new Date().toISOString(),
-      description: expenseDesc,
-      paymentMethod: 'Cash', // default for petty expenses
-    });
-    setExpenseModalOpen(false);
-    setSaved(true);
-    setExpenseAmount(0);
-    setExpenseDesc('');
-    fetchData();
-    setTimeout(() => setSaved(false), 3000);
+    if (submitting) return;
+    const cleanAmount = Number(expenseAmount);
+    if (!Number.isFinite(cleanAmount) || cleanAmount <= 0) {
+      alert('Please enter a valid expense amount greater than 0.');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await addTransaction({
+        type: 'Expense',
+        category: expenseCategory,
+        amount: cleanAmount,
+        date: new Date().toISOString(),
+        description: expenseDesc,
+        paymentMethod: 'Cash', // default for petty expenses
+      });
+      setExpenseModalOpen(false);
+      setSaved(true);
+      setExpenseAmount(0);
+      setExpenseDesc('');
+      fetchData();
+      setTimeout(() => setSaved(false), 3000);
+    } catch (err) {
+      console.error('Failed to log expense:', err);
+      alert('Failed to log expense. Please try again.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -257,11 +293,11 @@ const Fees: React.FC = () => {
 
             <div style={{ marginBottom: '24px' }}>
               <label style={{ display: 'block', marginBottom: '8px', fontWeight: 500 }}>Amount to Collect (₹)</label>
-              <input type="number" className="glass-input" value={feeAmount || ''} onChange={e => setFeeAmount(Number(e.target.value))} placeholder="e.g. 1500" />
+              <input type="number" min={1} className="glass-input" value={feeAmount || ''} onChange={e => setFeeAmount(Number(e.target.value))} placeholder="e.g. 1500" />
             </div>
 
-            <button className="btn-primary" style={{ width: '100%', justifyContent: 'center' }} onClick={handleCollectFee}>
-              Collect ₹{feeAmount} & Generate Receipt
+            <button className="btn-primary" style={{ width: '100%', justifyContent: 'center' }} disabled={submitting} onClick={handleCollectFee}>
+              {submitting ? 'Recording...' : `Collect ₹${feeAmount} & Generate Receipt`}
             </button>
           </motion.div>
         ) : searchQuery.length > 2 ? (
@@ -283,14 +319,14 @@ const Fees: React.FC = () => {
           </div>
           <div>
             <label style={{ display: 'block', marginBottom: '8px', fontWeight: 500 }}>Amount (₹)</label>
-            <input type="number" className="glass-input" placeholder="e.g. 500" value={expenseAmount || ''} onChange={e => setExpenseAmount(Number(e.target.value))} />
+            <input type="number" min={1} className="glass-input" placeholder="e.g. 500" value={expenseAmount || ''} onChange={e => setExpenseAmount(Number(e.target.value))} />
           </div>
           <div>
             <label style={{ display: 'block', marginBottom: '8px', fontWeight: 500 }}>Description</label>
             <input type="text" className="glass-input" placeholder="What was this for?" value={expenseDesc} onChange={e => setExpenseDesc(e.target.value)} />
           </div>
-          <button className="btn-primary" style={{ width: '100%', justifyContent: 'center', marginTop: '10px' }} onClick={handleLogExpense}>
-            Save Expense
+          <button className="btn-primary" style={{ width: '100%', justifyContent: 'center', marginTop: '10px' }} disabled={submitting} onClick={handleLogExpense}>
+            {submitting ? 'Saving...' : 'Save Expense'}
           </button>
         </div>
       </Modal>

@@ -447,10 +447,19 @@ export const patchCachedArray = async <T extends { id?: string }>(
   _domain: SyncDomain,
   newVersion: number,
   mutator: (current: T[]) => T[],
-  deleteVersion?: number
+  deleteVersion?: number,
+  options?: { expectedVersion?: number; expectedDeleteVersion?: number }
 ): Promise<void> => {
   const existing = await getCacheEntry<T[]>(cacheKey);
   if (!existing || !Array.isArray(existing.value)) return;
+  if (
+    (options?.expectedVersion !== undefined && existing.version !== options.expectedVersion) ||
+    (options?.expectedDeleteVersion !== undefined &&
+      (existing.deleteVersion ?? 0) !== options.expectedDeleteVersion)
+  ) {
+    await invalidateCacheKey(cacheKey);
+    return;
+  }
   const nextList = mutator([...existing.value]);
   await setCacheEntry(cacheKey, nextList, newVersion, {
     deleteVersion: deleteVersion ?? existing.deleteVersion,

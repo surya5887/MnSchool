@@ -31,9 +31,15 @@ export const generateNativePdfReceiptBase64 = async (
     img.crossOrigin = "Anonymous";
     img.src = logoUrl;
     await new Promise((resolve, reject) => {
-      img.onload = resolve;
-      img.onerror = reject;
-      setTimeout(reject, 2000);
+      const timeoutId = setTimeout(reject, 2000);
+      img.onload = () => {
+        clearTimeout(timeoutId);
+        resolve(true);
+      };
+      img.onerror = (err) => {
+        clearTimeout(timeoutId);
+        reject(err);
+      };
     });
     
     // Resize image to max 200x200 to keep PDF size small
@@ -105,7 +111,13 @@ export const generateNativePdfReceiptBase64 = async (
   doc.setFont("helvetica", "bold");
   doc.text("Date:", col1X, y);
   doc.setFont("helvetica", "normal");
-  const parsedTxnDate = new Date(transaction.date);
+  const parseTxnDate = (raw: any): Date => {
+    const s = String(raw || '').trim();
+    const ymd = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (ymd) return new Date(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3]));
+    return new Date(s);
+  };
+  const parsedTxnDate = parseTxnDate(transaction.date);
   doc.text(isNaN(parsedTxnDate.getTime()) ? 'N/A' : parsedTxnDate.toLocaleDateString('en-IN'), col1X + 25, y);
   
   doc.setFont("helvetica", "bold");
@@ -141,16 +153,17 @@ export const generateNativePdfReceiptBase64 = async (
   doc.setFont("helvetica", "normal");
   doc.text(pickStudentPhone(student) || 'N/A', col1X + 28, y);
 
-  if (transaction.runningBalance !== undefined && transaction.runningBalance > 0) {
+  const runningBalNum = Math.round((Number(transaction.runningBalance) || 0) * 100) / 100;
+  if (transaction.runningBalance !== undefined && runningBalNum > 0) {
     doc.setFont("helvetica", "bold");
     doc.text("Pending Dues:", col2X, y);
     doc.setFont("helvetica", "normal");
-    doc.text(`Rs. ${transaction.runningBalance.toLocaleString('en-IN')}`, col2X + 28, y);
-  } else if (transaction.runningBalance !== undefined && transaction.runningBalance < 0) {
+    doc.text(`Rs. ${runningBalNum.toLocaleString('en-IN')}`, col2X + 28, y);
+  } else if (transaction.runningBalance !== undefined && runningBalNum < 0) {
     doc.setFont("helvetica", "bold");
     doc.text("Advance Bal:", col2X, y);
     doc.setFont("helvetica", "normal");
-    doc.text(`Rs. ${Math.abs(transaction.runningBalance).toLocaleString('en-IN')}`, col2X + 28, y);
+    doc.text(`Rs. ${Math.abs(runningBalNum).toLocaleString('en-IN')}`, col2X + 28, y);
   }
   y += 12;
 
@@ -174,10 +187,11 @@ export const generateNativePdfReceiptBase64 = async (
   doc.rect(marginLeft, y, 180, row1Height); // row 1
   
   // Table Body
+  const txnAmountNum = Math.round((Number(transaction.amount) || 0) * 100) / 100;
   doc.setFont("helvetica", "normal");
   doc.text("1", marginLeft + 8, y + 5);
   doc.text(descLines, marginLeft + 25, y + 5);
-  doc.text((Number(transaction.amount) || 0).toLocaleString('en-IN') + ".00", marginLeft + 175, y + 5, { align: "right" });
+  doc.text(txnAmountNum.toLocaleString('en-IN') + (Number.isInteger(txnAmountNum) ? ".00" : ""), marginLeft + 175, y + 5, { align: "right" });
   
   y += row1Height;
   doc.rect(marginLeft, y, 180, 8); // row 2 total
@@ -185,13 +199,13 @@ export const generateNativePdfReceiptBase64 = async (
   
   doc.setFont("helvetica", "bold");
   doc.text("Total Received", marginLeft + 135, y + 5, { align: "right" });
-  doc.text((Number(transaction.amount) || 0).toLocaleString('en-IN') + ".00", marginLeft + 175, y + 5, { align: "right" });
+  doc.text(txnAmountNum.toLocaleString('en-IN') + (Number.isInteger(txnAmountNum) ? ".00" : ""), marginLeft + 175, y + 5, { align: "right" });
 
   y += 15;
   // Footer
   doc.text("Amount in words:", marginLeft, y);
   doc.setFont("helvetica", "normal");
-  doc.text(numToWords(transaction.amount), marginLeft + 35, y);
+  doc.text(numToWords(txnAmountNum), marginLeft + 35, y);
   
   y += 6;
   doc.setFont("helvetica", "italic");
@@ -211,48 +225,59 @@ const numToWords = (amount: number): string => {
   const single = ['Zero', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine'];
   const double = ['Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
   const tens = ['', 'Ten', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
-  
-  if (amount === 0) return 'Rupees Zero Only';
-  
+
+  const safeAmt = Math.abs(Number(amount) || 0);
+  if (safeAmt === 0) return 'Rupees Zero Only';
+
   const formatTens = (num: number): string => {
-    if (num < 10) return single[num];
-    if (num < 20) return double[num - 10];
-    const t = Math.floor(num / 10);
-    const u = num % 10;
-    return tens[t] + (u !== 0 ? ' ' + single[u] : '');
+    const n = Math.floor(num) % 100;
+    if (n < 10) return single[n] || '';
+    if (n < 20) return double[n - 10] || '';
+    const t = Math.floor(n / 10);
+    const u = n % 10;
+    return (tens[t] || '') + (u !== 0 ? ' ' + (single[u] || '') : '');
   };
 
   const formatHundreds = (num: number): string => {
-    if (num > 99) {
-      const h = Math.floor(num / 100);
-      const rem = num % 100;
-      return single[h] + ' Hundred' + (rem !== 0 ? ' ' + formatTens(rem) : '');
-    } else {
-      return formatTens(num);
+    const n = Math.floor(num) % 1000;
+    if (n > 99) {
+      const h = Math.floor(n / 100);
+      const rem = n % 100;
+      return (single[h] || '') + ' Hundred' + (rem !== 0 ? ' ' + formatTens(rem) : '');
     }
+    return formatTens(n);
   };
 
-  let word = '';
-  let val = Math.floor(amount);
-  
-  if (val > 9999999) {
-    const cr = Math.floor(val / 10000000);
-    word += formatHundreds(cr) + ' Crore ';
-    val %= 10000000;
-  }
-  if (val > 99999) {
-    const l = Math.floor(val / 100000);
-    word += formatTens(l) + ' Lakh ';
-    val %= 100000;
-  }
-  if (val > 999) {
-    const th = Math.floor(val / 1000);
-    word += formatTens(th) + ' Thousand ';
-    val %= 1000;
-  }
-  if (val > 0) {
-    word += formatHundreds(val);
-  }
+  const integerToWords = (n: number): string => {
+    let val = Math.floor(n);
+    if (val === 0) return '';
+    let out = '';
+    if (val > 9999999) {
+      const cr = Math.floor(val / 10000000);
+      out += (cr > 999 ? integerToWords(cr) : formatHundreds(cr)) + ' Crore ';
+      val %= 10000000;
+    }
+    if (val > 99999) {
+      const l = Math.floor(val / 100000);
+      out += formatTens(l) + ' Lakh ';
+      val %= 100000;
+    }
+    if (val > 999) {
+      const th = Math.floor(val / 1000);
+      out += formatTens(th) + ' Thousand ';
+      val %= 1000;
+    }
+    if (val > 0) {
+      out += formatHundreds(val);
+    }
+    return out.trim();
+  };
 
-  return 'Rupees ' + word.trim() + ' Only';
+  const rupees = Math.floor(safeAmt);
+  const paise = Math.round((safeAmt - rupees) * 100);
+  const rupeesWords = rupees > 0 ? integerToWords(rupees) : 'Zero';
+  if (paise > 0) {
+    return `Rupees ${rupeesWords} And ${formatTens(paise)} Paise Only`;
+  }
+  return `Rupees ${rupeesWords} Only`;
 };

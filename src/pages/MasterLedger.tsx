@@ -398,11 +398,15 @@ const MasterLedger: React.FC = () => {
                   }}
                 >
                   <option value="All">All Months</option>
-                  {availableMonths.map(m => (
-                    <option key={m} value={m}>
-                      {new Date(m + '-01').toLocaleDateString('default', { month: 'short', year: 'numeric' })}
-                    </option>
-                  ))}
+                  {availableMonths.map(m => {
+                    const [y, mo] = m.split('-').map(Number);
+                    const d = y && mo ? new Date(y, mo - 1, 1) : new Date(m + '-01');
+                    return (
+                      <option key={m} value={m}>
+                        {isNaN(d.getTime()) ? m : d.toLocaleDateString('default', { month: 'short', year: 'numeric' })}
+                      </option>
+                    );
+                  })}
                 </select>
               )}
            </div>

@@ -5,6 +5,7 @@ import {
   cachedFetch,
   getCacheEntry,
   getSyncVersions,
+  invalidateCachePrefix,
   patchCachedArray,
 } from '../lib/erpCache';
 import { resolveActiveSession } from './settingsService';
@@ -61,15 +62,22 @@ const sortClassesList = (classes: ClassData[]) => {
 
 export const addClass = async (data: Omit<ClassData, 'id'>) => {
   try {
+    const prevVersions = await getSyncVersions();
     const activeSession = await resolveActiveSession();
-    if (activeSession && !data.session) {
-      data.session = activeSession;
-    }
-    const docRef = await addDoc(collection(db, CLASSES_COLLECTION), data);
-    const created: ClassData = { ...data, id: docRef.id };
+    const payload = activeSession && !data.session ? { ...data, session: activeSession } : { ...data };
+    const docRef = await addDoc(collection(db, CLASSES_COLLECTION), payload);
+    const created: ClassData = { ...payload, id: docRef.id };
     const newVer = await bumpSyncVersion('classes');
-    await patchCachedArray<ClassData>(getClassesCacheKey(created.session || null), 'classes', newVer, (list) =>
-      sortClassesList([...list, created])
+    await patchCachedArray<ClassData>(
+      getClassesCacheKey(created.session || null),
+      'classes',
+      newVer,
+      (list) => sortClassesList([...list, created]),
+      undefined,
+      {
+        expectedVersion: prevVersions.classes ?? 0,
+        expectedDeleteVersion: prevVersions.classesDelete ?? 0,
+      }
     );
     return docRef.id;
   } catch (error) {
@@ -105,8 +113,8 @@ export const getClasses = async (sessionOverride?: string, forceRefresh = false)
 
 export const deleteClass = async (docId: string) => {
   try {
-    await deleteDoc(doc(db, CLASSES_COLLECTION, docId));
     const versions = await getSyncVersions();
+    await deleteDoc(doc(db, CLASSES_COLLECTION, docId));
     const newDelVer = await bumpSyncVersion('classesDelete');
     const activeSession = await resolveActiveSession();
     await patchCachedArray<ClassData>(
@@ -114,7 +122,11 @@ export const deleteClass = async (docId: string) => {
       'classes',
       versions.classes ?? 0,
       (list) => list.filter(c => c.id !== docId),
-      newDelVer
+      newDelVer,
+      {
+        expectedVersion: versions.classes ?? 0,
+        expectedDeleteVersion: versions.classesDelete ?? 0,
+      }
     );
   } catch (error) {
     console.error("Error deleting class: ", error);
@@ -124,13 +136,24 @@ export const deleteClass = async (docId: string) => {
 
 export const updateClass = async (id: string, data: Partial<ClassData>) => {
   try {
+    const prevVersions = await getSyncVersions();
     const docRef = doc(db, CLASSES_COLLECTION, id);
     await updateDoc(docRef, data);
     const newVer = await bumpSyncVersion('classes');
     const activeSession = await resolveActiveSession();
-    await patchCachedArray<ClassData>(getClassesCacheKey(activeSession), 'classes', newVer, (list) =>
-      sortClassesList(list.map(c => (c.id === id ? { ...c, ...data } : c)))
-    );
+    const cacheKey = getClassesCacheKey(activeSession);
+    const cached = await getCacheEntry<ClassData[]>(cacheKey);
+    const cacheSynced =
+      cached &&
+      cached.version === (prevVersions.classes ?? 0) &&
+      (cached.deleteVersion ?? 0) === (prevVersions.classesDelete ?? 0);
+    if (cacheSynced && cached.value.some((c) => c.id === id)) {
+      await patchCachedArray<ClassData>(cacheKey, 'classes', newVer, (list) =>
+        sortClassesList(list.map(c => (c.id === id ? { ...c, ...data } : c)))
+      );
+    } else {
+      await invalidateCachePrefix('classes:');
+    }
   } catch (error) {
     console.error("Error updating class: ", error);
     throw error;

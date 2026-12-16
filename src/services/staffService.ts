@@ -7,6 +7,7 @@ import {
   cachedFetch,
   getCacheEntry,
   getSyncVersions,
+  invalidateCacheKey,
   patchCachedArray,
 } from '../lib/erpCache';
 
@@ -43,29 +44,41 @@ export interface StaffData {
 
 export const addStaff = async (staffData: StaffData) => {
   try {
-    if (typeof staffData.email === 'string') {
-      staffData.email = staffData.email.trim().toLowerCase();
-    }
-    staffData.createdAt = new Date().toISOString();
-    staffData.updatedAt = Date.now();
-    staffData.salaryStatus = staffData.salaryStatus || 'Pending';
+    const prevVersions = await getSyncVersions();
+    const payload: StaffData = {
+      ...staffData,
+      ...(typeof staffData.email === 'string' ? { email: staffData.email.trim().toLowerCase() } : {}),
+      createdAt: new Date().toISOString(),
+      updatedAt: Date.now(),
+      salaryStatus: staffData.salaryStatus || 'Pending',
+    };
 
     // Auto-generate password: FirstName + Last 4 of Contact
-    if (!staffData.password) {
-      const firstName = staffData.name ? staffData.name.split(' ')[0].trim() : 'Staff';
-      const phoneStr = (staffData.phone || '').replace(/\D/g, '');
+    if (!payload.password) {
+      const firstName = payload.name ? payload.name.split(' ')[0].trim() : 'Staff';
+      const phoneStr = (payload.phone || '').replace(/\D/g, '');
       const last4 = phoneStr.length >= 4 ? phoneStr.slice(-4) : '0000';
-      staffData.password = `${firstName}${last4}`;
+      payload.password = `${firstName}${last4}`;
     }
 
     // Hash the password securely
-    staffData.password = bcrypt.hashSync(staffData.password, 10);
+    payload.password = bcrypt.hashSync(payload.password, 10);
 
-    const docRef = await addDoc(collection(db, STAFF_COLLECTION), staffData as any);
-    const created: StaffData = { ...staffData, id: docRef.id };
+    const docRef = await addDoc(collection(db, STAFF_COLLECTION), payload as any);
+    const created: StaffData = { ...payload, id: docRef.id };
     const newVer = await bumpSyncVersion('staff');
-    await patchCachedArray<StaffData>(STAFF_CACHE_KEY, 'staff', newVer, (list) => [...list, created]);
-    await autoLog(`Added new staff member: ${staffData.name}`);
+    await patchCachedArray<StaffData>(
+      STAFF_CACHE_KEY,
+      'staff',
+      newVer,
+      (list) => [...list, created],
+      undefined,
+      {
+        expectedVersion: prevVersions.staff ?? 0,
+        expectedDeleteVersion: prevVersions.staffDelete ?? 0,
+      }
+    );
+    await autoLog(`Added new staff member: ${payload.name}`);
     return docRef.id;
   } catch (error) {
     console.error("Error adding staff: ", error);
@@ -95,11 +108,20 @@ export const getStaff = async (forceRefresh = false): Promise<StaffData[]> => {
 
 export const updateStaffStatus = async (id: string, status: StaffData['status']) => {
   try {
+    const prevVersions = await getSyncVersions();
     const updatedAt = Date.now();
     await updateDoc(doc(db, STAFF_COLLECTION, id), { status, updatedAt });
     const newVer = await bumpSyncVersion('staff');
-    await patchCachedArray<StaffData>(STAFF_CACHE_KEY, 'staff', newVer, (list) =>
-      list.map((s) => (s.id === id ? { ...s, status, updatedAt } : s))
+    await patchCachedArray<StaffData>(
+      STAFF_CACHE_KEY,
+      'staff',
+      newVer,
+      (list) => list.map((s) => (s.id === id ? { ...s, status, updatedAt } : s)),
+      undefined,
+      {
+        expectedVersion: prevVersions.staff ?? 0,
+        expectedDeleteVersion: prevVersions.staffDelete ?? 0,
+      }
     );
   } catch (error) {
     console.error("Error updating staff status: ", error);
@@ -109,11 +131,20 @@ export const updateStaffStatus = async (id: string, status: StaffData['status'])
 
 export const updateStaffSalaryStatus = async (id: string, salaryStatus: 'Paid' | 'Pending') => {
   try {
+    const prevVersions = await getSyncVersions();
     const updatedAt = Date.now();
     await updateDoc(doc(db, STAFF_COLLECTION, id), { salaryStatus, updatedAt });
     const newVer = await bumpSyncVersion('staff');
-    await patchCachedArray<StaffData>(STAFF_CACHE_KEY, 'staff', newVer, (list) =>
-      list.map((s) => (s.id === id ? { ...s, salaryStatus, updatedAt } : s))
+    await patchCachedArray<StaffData>(
+      STAFF_CACHE_KEY,
+      'staff',
+      newVer,
+      (list) => list.map((s) => (s.id === id ? { ...s, salaryStatus, updatedAt } : s)),
+      undefined,
+      {
+        expectedVersion: prevVersions.staff ?? 0,
+        expectedDeleteVersion: prevVersions.staffDelete ?? 0,
+      }
     );
   } catch (error) {
     console.error("Error updating staff salary status: ", error);
@@ -123,6 +154,7 @@ export const updateStaffSalaryStatus = async (id: string, salaryStatus: 'Paid' |
 
 export const updateStaff = async (id: string, staffData: Partial<StaffData>) => {
   try {
+    const prevVersions = await getSyncVersions();
     const payload = {
       ...staffData,
       ...(typeof staffData.email === 'string' ? { email: staffData.email.trim().toLowerCase() } : {}),
@@ -133,8 +165,16 @@ export const updateStaff = async (id: string, staffData: Partial<StaffData>) => 
     }
     await updateDoc(doc(db, STAFF_COLLECTION, id), payload as any);
     const newVer = await bumpSyncVersion('staff');
-    await patchCachedArray<StaffData>(STAFF_CACHE_KEY, 'staff', newVer, (list) =>
-      list.map((s) => (s.id === id ? { ...s, ...payload } : s))
+    await patchCachedArray<StaffData>(
+      STAFF_CACHE_KEY,
+      'staff',
+      newVer,
+      (list) => list.map((s) => (s.id === id ? { ...s, ...payload } : s)),
+      undefined,
+      {
+        expectedVersion: prevVersions.staff ?? 0,
+        expectedDeleteVersion: prevVersions.staffDelete ?? 0,
+      }
     );
   } catch (error) {
     console.error("Error updating staff: ", error);
@@ -169,15 +209,19 @@ export const getStaffById = async (id: string): Promise<StaffData | null> => {
 
 export const deleteStaff = async (id: string) => {
   try {
-    await deleteDoc(doc(db, STAFF_COLLECTION, id));
     const versions = await getSyncVersions();
+    await deleteDoc(doc(db, STAFF_COLLECTION, id));
     const newDelVer = await bumpSyncVersion('staffDelete');
     await patchCachedArray<StaffData>(
       STAFF_CACHE_KEY,
       'staff',
       versions.staff ?? 0,
       (list) => list.filter((s) => s.id !== id),
-      newDelVer
+      newDelVer,
+      {
+        expectedVersion: versions.staff ?? 0,
+        expectedDeleteVersion: versions.staffDelete ?? 0,
+      }
     );
   } catch (error) {
     console.error("Error deleting staff: ", error);
@@ -188,13 +232,13 @@ export const deleteStaff = async (id: string) => {
 export const deleteStaffBatch = async (ids: string[]) => {
   if (ids.length === 0) return;
   try {
+    const versions = await getSyncVersions();
     const CHUNK = 400;
     for (let i = 0; i < ids.length; i += CHUNK) {
       const batch = writeBatch(db);
       ids.slice(i, i + CHUNK).forEach((id) => batch.delete(doc(db, STAFF_COLLECTION, id)));
       await batch.commit();
     }
-    const versions = await getSyncVersions();
     const newDelVer = await bumpSyncVersion('staffDelete');
     const idSet = new Set(ids);
     await patchCachedArray<StaffData>(
@@ -202,7 +246,11 @@ export const deleteStaffBatch = async (ids: string[]) => {
       'staff',
       versions.staff ?? 0,
       (list) => list.filter((s) => !s.id || !idSet.has(s.id)),
-      newDelVer
+      newDelVer,
+      {
+        expectedVersion: versions.staff ?? 0,
+        expectedDeleteVersion: versions.staffDelete ?? 0,
+      }
     );
   } catch (error) {
     console.error("Error batch deleting staff: ", error);
@@ -211,6 +259,7 @@ export const deleteStaffBatch = async (ids: string[]) => {
 };
 
 export const updateStaffPassword = async (id: string, password: string) => {
+  const prevVersions = await getSyncVersions();
   const hashed =
     password && !password.startsWith('$2a$') && !password.startsWith('$2b$')
       ? bcrypt.hashSync(password, 10)
@@ -218,8 +267,17 @@ export const updateStaffPassword = async (id: string, password: string) => {
   const updatedAt = Date.now();
   await updateDoc(doc(db, STAFF_COLLECTION, id), { password: hashed, updatedAt });
   const newVer = await bumpSyncVersion('staff');
-  await patchCachedArray<StaffData>(STAFF_CACHE_KEY, 'staff', newVer, (list) =>
-    list.map((s) => (s.id === id ? { ...s, password: hashed, updatedAt } : s))
-  );
+  const cached = await getCacheEntry<StaffData[]>(STAFF_CACHE_KEY);
+  const cacheSynced =
+    cached &&
+    cached.version === (prevVersions.staff ?? 0) &&
+    (cached.deleteVersion ?? 0) === (prevVersions.staffDelete ?? 0);
+  if (cacheSynced) {
+    await patchCachedArray<StaffData>(STAFF_CACHE_KEY, 'staff', newVer, (list) =>
+      list.map((s) => (s.id === id ? { ...s, password: hashed, updatedAt } : s))
+    );
+  } else {
+    await invalidateCacheKey(STAFF_CACHE_KEY);
+  }
 };
 

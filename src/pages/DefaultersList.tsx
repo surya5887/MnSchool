@@ -69,16 +69,18 @@ const DefaultersList: React.FC = () => {
           // Currently they are tracked via manual 'Charge' transactions added during admission/migration.
           
           sTxns.forEach(t => {
-            if (t.type === 'Charge') balance += t.amount;
-            else if (t.type === 'Income' || t.type === 'Discount') balance -= t.amount;
+            const amt = Number(t.amount) || 0;
+            if (t.type === 'Charge') balance += amt;
+            else if (t.type === 'Income' || t.type === 'Discount') balance -= amt;
           });
 
-          if (balance > 0) {
-            totalDueSchool += balance;
+          const roundedBalance = Math.round(balance * 100) / 100;
+          if (roundedBalance > 0) {
+            totalDueSchool += roundedBalance;
             defaultersList.push({
               student,
               className: classMap.get(student.classId) || 'Unknown',
-              totalDue: balance
+              totalDue: roundedBalance
             });
           }
         }
@@ -87,7 +89,7 @@ const DefaultersList: React.FC = () => {
         defaultersList.sort((a, b) => b.totalDue - a.totalDue);
 
         setDefaulters(defaultersList);
-        setTotalOutstanding(totalDueSchool);
+        setTotalOutstanding(Math.round(totalDueSchool * 100) / 100);
       } catch (error) {
         console.error("Error fetching defaulters:", error);
       } finally {
@@ -276,13 +278,14 @@ const DefaultersList: React.FC = () => {
                         {pickStudentPhone(d.student) || 'N/A'}
                       </div>
                       <button 
+                        disabled={sendingWa === d.student.id}
                         onClick={() => openWhatsApp(d.student.id || '', pickStudentPhone(d.student), `${d.student.firstName} ${d.student.lastName}`, d.totalDue)}
                         style={{ 
                           background: sendingWa === d.student.id ? '#e2e8f0' : 'linear-gradient(135deg, #25D366 0%, #128C7E 100%)', 
                           color: sendingWa === d.student.id ? '#64748b' : 'white', 
                           border: 'none', padding: '10px 20px', 
                           borderRadius: '12px', display: 'inline-flex', alignItems: 'center', gap: '8px', 
-                          cursor: 'pointer', fontWeight: 600, fontSize: '0.95rem',
+                          cursor: sendingWa === d.student.id ? 'not-allowed' : 'pointer', fontWeight: 600, fontSize: '0.95rem',
                           boxShadow: sendingWa === d.student.id ? 'none' : '0 6px 16px rgba(37, 211, 102, 0.4)',
                           transition: 'all 0.2s ease'
                         }}

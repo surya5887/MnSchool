@@ -101,6 +101,7 @@ const getNextReceiptNumber = async (session: string): Promise<number> => {
 
 export const addTransaction = async (data: TransactionData, isAuto: boolean = false) => {
   try {
+    const prevVersions = await getSyncVersions();
     const payload: TransactionData = {
       ...data,
       createdAt: data.createdAt || new Date().toISOString(),
@@ -126,7 +127,12 @@ export const addTransaction = async (data: TransactionData, isAuto: boolean = fa
       getTxnSessionKey(created.session || null),
       'transactions',
       newVer,
-      (list) => [created, ...list]
+      (list) => [created, ...list],
+      undefined,
+      {
+        expectedVersion: prevVersions.transactions ?? 0,
+        expectedDeleteVersion: prevVersions.transactionsDelete ?? 0,
+      }
     );
     await invalidateCachePrefix('transactions:ALL');
     await invalidateCachePrefix('txn_entity:');
@@ -146,6 +152,7 @@ export const addTransaction = async (data: TransactionData, isAuto: boolean = fa
 
 export const batchAddTransactions = async (items: TransactionData[]): Promise<string[]> => {
   if (items.length === 0) return [];
+  const prevVersions = await getSyncVersions();
   const activeSession = await resolveActiveSession();
   const nowIso = new Date().toISOString();
   const nowMs = Date.now();
@@ -173,18 +180,31 @@ export const batchAddTransactions = async (items: TransactionData[]): Promise<st
   }
 
   const newVer = await bumpSyncVersion('transactions');
-  const sessionKey = getTxnSessionKey(createdList[0]?.session || activeSession || null);
-  await patchCachedArray<TransactionData>(sessionKey, 'transactions', newVer, (list) => [
-    ...createdList,
-    ...list,
-  ]);
-  await invalidateCachePrefix('transactions:ALL');
+  const uniqueSessions = new Set(createdList.map((c) => c.session || ''));
+  if (uniqueSessions.size === 1) {
+    const sessionKey = getTxnSessionKey(createdList[0]?.session || activeSession || null);
+    await patchCachedArray<TransactionData>(
+      sessionKey,
+      'transactions',
+      newVer,
+      (list) => [...createdList, ...list],
+      undefined,
+      {
+        expectedVersion: prevVersions.transactions ?? 0,
+        expectedDeleteVersion: prevVersions.transactionsDelete ?? 0,
+      }
+    );
+    await invalidateCachePrefix('transactions:ALL');
+  } else {
+    await invalidateCachePrefix('transactions:');
+  }
   await invalidateCachePrefix('txn_entity:');
   return createdList.map((c) => c.id!).filter(Boolean);
 };
 
 export const updateTransaction = async (id: string, updateData: Partial<TransactionData>) => {
   try {
+    const prevVersions = await getSyncVersions();
     const docRef = doc(db, TRANSACTIONS_COLLECTION, id);
     const payload = {
       ...updateData,
@@ -199,7 +219,11 @@ export const updateTransaction = async (id: string, updateData: Partial<Transact
     const activeSession = await resolveActiveSession();
     const sessionKey = getTxnSessionKey(activeSession);
     const cached = await getCacheEntry<TransactionData[]>(sessionKey);
-    if (cached && cached.value.some((t) => t.id === id)) {
+    const cacheSynced =
+      cached &&
+      cached.version === (prevVersions.transactions ?? 0) &&
+      (cached.deleteVersion ?? 0) === (prevVersions.transactionsDelete ?? 0);
+    if (cacheSynced && cached.value.some((t) => t.id === id)) {
       await patchCachedArray<TransactionData>(
         sessionKey,
         'transactions',
@@ -219,13 +243,17 @@ export const updateTransaction = async (id: string, updateData: Partial<Transact
 
 export const deleteTransaction = async (id: string) => {
   try {
-    await deleteDoc(doc(db, TRANSACTIONS_COLLECTION, id));
     const versions = await getSyncVersions();
+    await deleteDoc(doc(db, TRANSACTIONS_COLLECTION, id));
     const newDelVer = await bumpSyncVersion('transactionsDelete');
     const activeSession = await resolveActiveSession();
     const sessionKey = getTxnSessionKey(activeSession);
     const cached = await getCacheEntry<TransactionData[]>(sessionKey);
-    if (cached && cached.value.some((t) => t.id === id)) {
+    const cacheSynced =
+      cached &&
+      cached.version === (versions.transactions ?? 0) &&
+      (cached.deleteVersion ?? 0) === (versions.transactionsDelete ?? 0);
+    if (cacheSynced && cached.value.some((t) => t.id === id)) {
       await patchCachedArray<TransactionData>(
         sessionKey,
         'transactions',
@@ -247,20 +275,24 @@ export const deleteTransaction = async (id: string) => {
 export const deleteTransactionsBatch = async (ids: string[]) => {
   if (ids.length === 0) return;
   try {
+    const versions = await getSyncVersions();
     const CHUNK = 400;
     for (let i = 0; i < ids.length; i += CHUNK) {
       const batch = writeBatch(db);
       ids.slice(i, i + CHUNK).forEach((id) => batch.delete(doc(db, TRANSACTIONS_COLLECTION, id)));
       await batch.commit();
     }
-    const versions = await getSyncVersions();
     const newDelVer = await bumpSyncVersion('transactionsDelete');
     const idSet = new Set(ids);
     const activeSession = await resolveActiveSession();
     const sessionKey = getTxnSessionKey(activeSession);
     const cached = await getCacheEntry<TransactionData[]>(sessionKey);
     const cachedIds = new Set((cached?.value || []).map((t) => t.id).filter(Boolean));
-    if (cached && ids.every((id) => cachedIds.has(id))) {
+    const cacheSynced =
+      cached &&
+      cached.version === (versions.transactions ?? 0) &&
+      (cached.deleteVersion ?? 0) === (versions.transactionsDelete ?? 0);
+    if (cacheSynced && ids.every((id) => cachedIds.has(id))) {
       await patchCachedArray<TransactionData>(
         sessionKey,
         'transactions',

@@ -796,9 +796,15 @@ const StudentProfile: React.FC = () => {
             <div style={{ fontWeight: 600, color: '#334155' }}>Transaction History</div>
             <select className="glass-input" style={{ width: '250px', background: '#f8fafc' }} value={filterMonth} onChange={(e) => setFilterMonth(e.target.value)}>
               <option value="All">All Months</option>
-              {availableMonths.map(m => (
-                <option key={m} value={m}>{new Date(m + '-01').toLocaleDateString('default', { month: 'long', year: 'numeric' })}</option>
-              ))}
+              {availableMonths.map(m => {
+                const [y, mo] = m.split('-').map(Number);
+                const d = y && mo ? new Date(y, mo - 1, 1) : new Date(m + '-01');
+                return (
+                  <option key={m} value={m}>
+                    {isNaN(d.getTime()) ? m : d.toLocaleDateString('default', { month: 'long', year: 'numeric' })}
+                  </option>
+                );
+              })}
             </select>
           </div>
 

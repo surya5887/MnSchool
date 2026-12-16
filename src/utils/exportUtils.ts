@@ -13,13 +13,18 @@ export const exportToCSV = (data: any[], filename: string) => {
   // Data rows
   for (const row of data) {
     const values = headers.map(header => {
-      const val = row[header] === null || row[header] === undefined ? '' : String(row[header]);
-      return `"${val.replace(/"/g, '""')}"`;
+      const raw = row[header] === null || row[header] === undefined ? '' : String(row[header]);
+      // Neutralize spreadsheet formula triggers while keeping genuine negative numbers untouched
+      const safeVal = /^[=@\t\r]/.test(raw) || (/^[+-]/.test(raw) && !/^[+-]\d+(\.\d+)?$/.test(raw.trim()))
+        ? `'${raw}`
+        : raw;
+      return `"${safeVal.replace(/"/g, '""')}"`;
     });
     csvRows.push(values.join(','));
   }
   
-  const csvString = csvRows.join('\n');
+  // Prepend UTF-8 BOM so Microsoft Excel renders ₹ and Hindi text cleanly
+  const csvString = '\uFEFF' + csvRows.join('\n');
   const blob = new Blob([csvString], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   
