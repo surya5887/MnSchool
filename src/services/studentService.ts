@@ -125,18 +125,29 @@ export const addStudent = async (studentData: StudentData) => {
       payload.session = activeSession;
     }
 
+    const prevVersions = await getSyncVersions();
     const docRef = await addDoc(collection(db, STUDENTS_COLLECTION), {
       ...payload,
       serverUpdatedAt: serverTimestamp(),
     } as any);
     const created: StudentData = { ...payload, id: docRef.id };
     const newVer = await bumpSyncVersion('students');
-    await patchCachedArray<StudentData>(
-      getStudentsCacheKey(created.session || null),
-      'students',
-      newVer,
-      (list) => [created, ...list]
-    );
+    const sessionKey = getStudentsCacheKey(created.session || null);
+    const cached = await getCacheEntry<StudentData[]>(sessionKey);
+    if (
+      cached &&
+      cached.version === (prevVersions.students ?? 0) &&
+      (cached.deleteVersion ?? 0) === (prevVersions.studentsDelete ?? 0)
+    ) {
+      await patchCachedArray<StudentData>(
+        sessionKey,
+        'students',
+        newVer,
+        (list) => [created, ...list]
+      );
+    } else {
+      await invalidateCachePrefix('students:');
+    }
     await invalidateCachePrefix('students:alumni');
     await autoLog(`Admitted new student: ${payload.firstName} ${payload.lastName}`);
     return docRef.id;
@@ -256,6 +267,7 @@ export const updateStudent = async (id: string, updateData: Partial<StudentData>
     if (payload.password && !payload.password.startsWith('$2a$') && !payload.password.startsWith('$2b$')) {
       payload.password = bcrypt.hashSync(payload.password, 10);
     }
+    const prevVersions = await getSyncVersions();
     const docRef = doc(db, STUDENTS_COLLECTION, id);
     await updateDoc(docRef, { ...payload, serverUpdatedAt: serverTimestamp() } as any);
     const newVer = await bumpSyncVersion('students');
@@ -263,7 +275,11 @@ export const updateStudent = async (id: string, updateData: Partial<StudentData>
     const sessionKey = getStudentsCacheKey(activeSession);
     const cached = await getCacheEntry<StudentData[]>(sessionKey);
     const movedSession = Boolean(payload.session && activeSession && payload.session !== activeSession);
-    if (!movedSession && cached && cached.value.some((s) => s.id === id)) {
+    const cacheUpToDate =
+      cached &&
+      cached.version === (prevVersions.students ?? 0) &&
+      (cached.deleteVersion ?? 0) === (prevVersions.studentsDelete ?? 0);
+    if (!movedSession && cacheUpToDate && cached.value.some((s) => s.id === id)) {
       await patchCachedArray<StudentData>(
         sessionKey,
         'students',
@@ -282,13 +298,17 @@ export const updateStudent = async (id: string, updateData: Partial<StudentData>
 
 export const deleteStudent = async (id: string) => {
   try {
-    await deleteDoc(doc(db, STUDENTS_COLLECTION, id));
     const versions = await getSyncVersions();
+    await deleteDoc(doc(db, STUDENTS_COLLECTION, id));
     const newDelVer = await bumpSyncVersion('studentsDelete');
     const activeSession = await resolveActiveSession();
     const sessionKey = getStudentsCacheKey(activeSession);
     const cached = await getCacheEntry<StudentData[]>(sessionKey);
-    if (cached && cached.value.some((s) => s.id === id)) {
+    const cacheUpToDate =
+      cached &&
+      cached.version === (versions.students ?? 0) &&
+      (cached.deleteVersion ?? 0) === (versions.studentsDelete ?? 0);
+    if (cacheUpToDate && cached.value.some((s) => s.id === id)) {
       await patchCachedArray<StudentData>(
         sessionKey,
         'students',
@@ -309,20 +329,24 @@ export const deleteStudent = async (id: string) => {
 export const deleteStudentsBatch = async (ids: string[]) => {
   if (ids.length === 0) return;
   try {
+    const versions = await getSyncVersions();
     const CHUNK = 400;
     for (let i = 0; i < ids.length; i += CHUNK) {
       const batch = writeBatch(db);
       ids.slice(i, i + CHUNK).forEach((id) => batch.delete(doc(db, STUDENTS_COLLECTION, id)));
       await batch.commit();
     }
-    const versions = await getSyncVersions();
     const newDelVer = await bumpSyncVersion('studentsDelete');
     const idSet = new Set(ids);
     const activeSession = await resolveActiveSession();
     const sessionKey = getStudentsCacheKey(activeSession);
     const cached = await getCacheEntry<StudentData[]>(sessionKey);
     const cachedIds = new Set((cached?.value || []).map((s) => s.id).filter(Boolean));
-    if (cached && ids.every((id) => cachedIds.has(id))) {
+    const cacheUpToDate =
+      cached &&
+      cached.version === (versions.students ?? 0) &&
+      (cached.deleteVersion ?? 0) === (versions.studentsDelete ?? 0);
+    if (cacheUpToDate && ids.every((id) => cachedIds.has(id))) {
       await patchCachedArray<StudentData>(
         sessionKey,
         'students',
@@ -341,6 +365,7 @@ export const deleteStudentsBatch = async (ids: string[]) => {
 };
 
 export const updateStudentPassword = async (id: string, password: string) => {
+  const prevVersions = await getSyncVersions();
   const hashed =
     password && !password.startsWith('$2a$') && !password.startsWith('$2b$')
       ? bcrypt.hashSync(password, 10)
@@ -355,7 +380,11 @@ export const updateStudentPassword = async (id: string, password: string) => {
   const activeSession = await resolveActiveSession();
   const sessionKey = getStudentsCacheKey(activeSession);
   const cached = await getCacheEntry<StudentData[]>(sessionKey);
-  if (cached && cached.value.some((s) => s.id === id)) {
+  const cacheUpToDate =
+    cached &&
+    cached.version === (prevVersions.students ?? 0) &&
+    (cached.deleteVersion ?? 0) === (prevVersions.studentsDelete ?? 0);
+  if (cacheUpToDate && cached.value.some((s) => s.id === id)) {
     await patchCachedArray<StudentData>(
       sessionKey,
       'students',

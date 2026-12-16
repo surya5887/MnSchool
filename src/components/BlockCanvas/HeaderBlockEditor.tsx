@@ -13,7 +13,8 @@ const HeaderBlockEditor: React.FC<Props> = ({ block, onChange }) => {
 
   const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>, side: 'left' | 'right') => {
     const file = e.target.files?.[0];
-    if (!file) return;
+    e.target.value = '';
+    if (!file || !file.type.startsWith('image/')) return;
 
     const reader = new FileReader();
     reader.onload = (ev) => {
@@ -25,17 +26,21 @@ const HeaderBlockEditor: React.FC<Props> = ({ block, onChange }) => {
         let height = img.height;
 
         if (width > MAX_WIDTH) {
-          height = Math.round((height * MAX_WIDTH) / width);
+          height = Math.max(1, Math.round((height * MAX_WIDTH) / width));
           width = MAX_WIDTH;
         }
 
         canvas.width = width;
         canvas.height = height;
         const ctx = canvas.getContext('2d');
-        ctx?.drawImage(img, 0, 0, width, height);
+        if (ctx) {
+          // Fill white background so transparent PNG logos never turn solid black in JPEG
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, width, height);
+          ctx.drawImage(img, 0, 0, width, height);
+        }
 
         const compressedUrl = canvas.toDataURL('image/jpeg', 0.8);
-        
         if (side === 'left') onChange({ ...block, leftLogo: compressedUrl });
         else onChange({ ...block, rightLogo: compressedUrl });
       };

@@ -10,7 +10,9 @@ interface Props {
 const TableBlockEditor: React.FC<Props> = ({ block, onChange }) => {
   const [selectedCell, setSelectedCell] = useState<{r: number, c: number} | null>(null);
 
-  const updateDims = (rows: number, cols: number) => {
+  const updateDims = (rawRows: number, rawCols: number) => {
+    const rows = Math.max(1, Math.min(20, Math.round(rawRows) || 1));
+    const cols = Math.max(1, Math.min(20, Math.round(rawCols) || 1));
     const newCells = [...block.cells];
     for (let r = 0; r < rows; r++) {
       for (let c = 0; c < cols; c++) {
@@ -157,23 +159,19 @@ const TableBlockEditor: React.FC<Props> = ({ block, onChange }) => {
           
           <div style={{ display: 'flex', gap: '8px', marginTop: '16px', borderTop: '1px solid #e2e8f0', paddingTop: '12px' }}>
             <button className="btn-secondary" style={{ padding: '4px 8px', fontSize: '10px', flex: 1 }} onClick={() => {
-              const newCells = [...block.cells];
-              newCells.forEach(c => {
-                if (c.rowIndex === activeCell.rowIndex) {
-                  c.bgColor = activeCell.bgColor;
-                  c.textColor = activeCell.textColor;
-                }
-              });
+              const newCells = block.cells.map(c =>
+                c.rowIndex === activeCell.rowIndex
+                  ? { ...c, bgColor: activeCell.bgColor, textColor: activeCell.textColor }
+                  : c
+              );
               onChange({ ...block, cells: newCells });
             }}>Apply Color to Entire Row</button>
             <button className="btn-secondary" style={{ padding: '4px 8px', fontSize: '10px', flex: 1 }} onClick={() => {
-              const newCells = [...block.cells];
-              newCells.forEach(c => {
-                if (c.colIndex === activeCell.colIndex) {
-                  c.bgColor = activeCell.bgColor;
-                  c.textColor = activeCell.textColor;
-                }
-              });
+              const newCells = block.cells.map(c =>
+                c.colIndex === activeCell.colIndex
+                  ? { ...c, bgColor: activeCell.bgColor, textColor: activeCell.textColor }
+                  : c
+              );
               onChange({ ...block, cells: newCells });
             }}>Apply Color to Entire Column</button>
           </div>

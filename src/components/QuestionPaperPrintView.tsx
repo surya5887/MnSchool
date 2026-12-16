@@ -168,7 +168,7 @@ const QuestionPaperPrintView: React.FC<QuestionPaperProps> = ({ paperData, onClo
               {schoolSettings?.schoolName || 'MN PUBLIC SCHOOL'}
             </h1>
             <h2 style={{ margin: '0 0 10px 0', fontSize: '18px' }}>
-              {paperData.examTerm ? `${paperData.examTerm} (${schoolSettings?.activeSession || '2026-27'})` : ''}
+              {paperData.examTerm ? `${paperData.examTerm} (${paperData.session || schoolSettings?.activeSession || '2026-27'})` : ''}
             </h2>
           </div>
         )}

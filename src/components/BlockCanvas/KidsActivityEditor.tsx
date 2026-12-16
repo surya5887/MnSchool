@@ -239,9 +239,11 @@ export const KidsActivityEditor: React.FC<KidsActivityEditorProps> = ({ block, o
     itemIndex: number,
     field: 'left' | 'right' | 'end',
     file?: File,
-    subIndex?: number
+    subIndex?: number,
+    inputEl?: HTMLInputElement | null
   ) => {
-    if (!file) return;
+    if (inputEl) inputEl.value = '';
+    if (!file || !file.type.startsWith('image/')) return;
     setIsCompressing(true);
     try {
       const compressed = await imageCompression(file, {
@@ -250,6 +252,10 @@ export const KidsActivityEditor: React.FC<KidsActivityEditorProps> = ({ block, o
         useWebWorker: true,
       });
       const reader = new FileReader();
+      reader.onerror = () => {
+        alert('Failed to read compressed image.');
+        setIsCompressing(false);
+      };
       reader.onloadend = () => {
         const base64 = reader.result as string;
         if (subIndex !== undefined) {
@@ -386,7 +392,7 @@ export const KidsActivityEditor: React.FC<KidsActivityEditorProps> = ({ block, o
           type="file"
           accept="image/*"
           style={{ display: 'none' }}
-          onChange={(e) => handleUploadImage(itemIndex, field, e.target.files?.[0], subIndex)}
+          onChange={(e) => handleUploadImage(itemIndex, field, e.target.files?.[0], subIndex, e.target)}
         />
       </label>
     </div>
@@ -568,7 +574,7 @@ export const KidsActivityEditor: React.FC<KidsActivityEditorProps> = ({ block, o
                     type="file"
                     accept="image/*"
                     style={{ display: 'none' }}
-                    onChange={(e) => handleUploadImage(0, 'left', e.target.files?.[0])}
+                    onChange={(e) => handleUploadImage(0, 'left', e.target.files?.[0], undefined, e.target)}
                   />
                 </label>
                 {first.imageUrl && (
@@ -613,7 +619,7 @@ export const KidsActivityEditor: React.FC<KidsActivityEditorProps> = ({ block, o
                   type="file"
                   accept="image/*"
                   style={{ display: 'none' }}
-                  onChange={(e) => handleUploadImage(0, 'left', e.target.files?.[0])}
+                  onChange={(e) => handleUploadImage(0, 'left', e.target.files?.[0], undefined, e.target)}
                 />
               </label>
               {customImg && (
@@ -663,7 +669,7 @@ export const KidsActivityEditor: React.FC<KidsActivityEditorProps> = ({ block, o
                   type="file"
                   accept="image/*"
                   style={{ display: 'none' }}
-                  onChange={(e) => handleUploadImage(0, 'left', e.target.files?.[0])}
+                  onChange={(e) => handleUploadImage(0, 'left', e.target.files?.[0], undefined, e.target)}
                 />
               </label>
               {customImg && (
@@ -711,7 +717,7 @@ export const KidsActivityEditor: React.FC<KidsActivityEditorProps> = ({ block, o
                   type="file"
                   accept="image/*"
                   style={{ display: 'none' }}
-                  onChange={(e) => handleUploadImage(0, 'left', e.target.files?.[0])}
+                  onChange={(e) => handleUploadImage(0, 'left', e.target.files?.[0], undefined, e.target)}
                 />
               </label>
               <label style={{ ...addBtnStyle, width: 'auto', padding: '6px 12px', fontSize: '12px' }}>
@@ -720,7 +726,7 @@ export const KidsActivityEditor: React.FC<KidsActivityEditorProps> = ({ block, o
                   type="file"
                   accept="image/*"
                   style={{ display: 'none' }}
-                  onChange={(e) => handleUploadImage(0, 'right', e.target.files?.[0])}
+                  onChange={(e) => handleUploadImage(0, 'right', e.target.files?.[0], undefined, e.target)}
                 />
               </label>
               {(first?.imageUrl || first?.rightImageUrl) && (
@@ -1575,7 +1581,7 @@ export const KidsActivityEditor: React.FC<KidsActivityEditorProps> = ({ block, o
                       type="file"
                       accept="image/*"
                       style={{ display: 'none' }}
-                      onChange={(e) => handleUploadImage(idx, 'left', e.target.files?.[0])}
+                      onChange={(e) => handleUploadImage(idx, 'left', e.target.files?.[0], undefined, e.target)}
                     />
                   </label>
                 </div>

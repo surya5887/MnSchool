@@ -14,11 +14,18 @@ const MCQBlockEditor: React.FC<Props> = ({ block, onChange }) => {
 
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file || activeOptIndex === null) return;
+    e.target.value = '';
+    const targetIdx = activeOptIndex;
+    if (!file || targetIdx === null || !file.type.startsWith('image/')) {
+      setActiveOptIndex(null);
+      return;
+    }
 
     const reader = new FileReader();
+    reader.onerror = () => setActiveOptIndex(null);
     reader.onload = (ev) => {
       const img = new Image();
+      img.onerror = () => setActiveOptIndex(null);
       img.onload = () => {
         const canvas = document.createElement('canvas');
         const MAX_WIDTH = 200;
@@ -26,24 +33,29 @@ const MCQBlockEditor: React.FC<Props> = ({ block, onChange }) => {
         let height = img.height;
 
         if (width > MAX_WIDTH) {
-          height = Math.round((height * MAX_WIDTH) / width);
+          height = Math.max(1, Math.round((height * MAX_WIDTH) / width));
           width = MAX_WIDTH;
         }
 
         canvas.width = width;
         canvas.height = height;
         const ctx = canvas.getContext('2d');
-        ctx?.drawImage(img, 0, 0, width, height);
+        if (ctx) {
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, width, height);
+          ctx.drawImage(img, 0, 0, width, height);
+        }
 
         const newOpts = [...block.options];
-        newOpts[activeOptIndex].imageUrl = canvas.toDataURL('image/jpeg', 0.8);
-        onChange({ ...block, options: newOpts });
+        if (newOpts[targetIdx]) {
+          newOpts[targetIdx] = { ...newOpts[targetIdx], imageUrl: canvas.toDataURL('image/jpeg', 0.8) };
+          onChange({ ...block, options: newOpts });
+        }
         setActiveOptIndex(null);
       };
       img.src = ev.target?.result as string;
     };
     reader.readAsDataURL(file);
-    if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
   return (

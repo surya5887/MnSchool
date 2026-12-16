@@ -1,6 +1,6 @@
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { db } from '../lib/firebase';
-import { bumpSyncVersion, cachedFetch, getSyncVersions, setCacheEntry } from '../lib/erpCache';
+import { bumpSyncVersion, cachedFetch, getCacheEntry, getSyncVersions, invalidateCacheKey, setCacheEntry } from '../lib/erpCache';
 
 const SETTINGS_COLLECTION = 'schoolSettings';
 const SETTINGS_DOC_ID = 'general';
@@ -54,16 +54,17 @@ export const getSchoolSettings = async (forceRefresh = false): Promise<SchoolSet
 
 export const saveSchoolSettings = async (settings: Partial<SchoolSettingsData> & Record<string, any>) => {
   try {
+    const existing = await getCacheEntry<SchoolSettingsData | null>(SETTINGS_CACHE_KEY)
+      .then((entry) => entry?.value ?? null)
+      .catch(() => null);
     const docRef = doc(db, SETTINGS_COLLECTION, SETTINGS_DOC_ID);
     await setDoc(docRef, settings, { merge: true });
     const newVer = await bumpSyncVersion('settings');
-    const existing = await cachedFetch<SchoolSettingsData | null>(
-      SETTINGS_CACHE_KEY,
-      'settings',
-      async () => settings as SchoolSettingsData
-    ).catch(() => null);
-    const merged = existing ? { ...existing, ...settings } : (settings as SchoolSettingsData);
-    await setCacheEntry(SETTINGS_CACHE_KEY, merged, newVer);
+    if (existing) {
+      await setCacheEntry(SETTINGS_CACHE_KEY, { ...existing, ...settings }, newVer);
+    } else {
+      await invalidateCacheKey(SETTINGS_CACHE_KEY);
+    }
   } catch (error) {
     console.error("Error saving school settings: ", error);
     throw error;

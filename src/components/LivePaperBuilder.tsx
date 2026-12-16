@@ -353,6 +353,7 @@ const LivePaperBuilder: React.FC<Props> = ({ paperData, setPaperData }) => {
                                 <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
                                   <input type="file" accept="image/*" style={{ fontSize: '11px', width: '180px' }} onChange={async e => {
                                     const file = e.target.files?.[0];
+                                    e.target.value = '';
                                     if (file) {
                                       try {
                                         const compressed = await compressImageToDataUrl(file, {
@@ -579,6 +580,7 @@ const LivePaperBuilder: React.FC<Props> = ({ paperData, setPaperData }) => {
                               <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
                                 <input type="file" accept="image/*" style={{ fontSize: '11px', width: '100%' }} onChange={async e => {
                                   const file = e.target.files?.[0];
+                                  e.target.value = '';
                                   if (file) {
                                     try {
                                       const compressed = await compressImageToDataUrl(file, {
@@ -801,7 +803,12 @@ const LivePaperBuilder: React.FC<Props> = ({ paperData, setPaperData }) => {
             }
             let qIdx = newSecs[sIdx].questions.length;
 
-            if (selectedItem?.type === 'question' && selectedItem.sIdx !== undefined && selectedItem.qIdx !== undefined) {
+            if (
+              selectedItem?.type === 'question' &&
+              selectedItem.sIdx !== undefined &&
+              selectedItem.qIdx !== undefined &&
+              newSecs[selectedItem.sIdx]?.questions[selectedItem.qIdx]
+            ) {
               sIdx = selectedItem.sIdx;
               qIdx = selectedItem.qIdx;
               if (!newSecs[sIdx].questions[qIdx].blocks) newSecs[sIdx].questions[qIdx].blocks = [];

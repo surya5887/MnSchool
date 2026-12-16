@@ -39,7 +39,8 @@ const DateSheetPrintView: React.FC<DateSheetProps> = ({ scheduleData, onClose })
     return `${title} (${session || '2026-27'})`;
   };
 
-  const sessionStartYear = (settings?.activeSession || '2026-27').split('-')[0];
+  const resolvedSession = scheduleData.session || settings?.activeSession || '2026-27';
+  const sessionStartYear = resolvedSession.split('-')[0];
   const resolvedFeeDueText =
     scheduleData.feeDueText !== undefined
       ? scheduleData.feeDueText.trim()
@@ -265,7 +266,7 @@ const DateSheetPrintView: React.FC<DateSheetProps> = ({ scheduleData, onClose })
               <div className="ds-header-left">
                 <h1>{settings?.schoolName || 'M.N. PUBLIC SCHOOL'}</h1>
                 <h2 contentEditable suppressContentEditableWarning>
-                  {scheduleData.customHeading?.trim() || formatTermHeading(scheduleData.examTerm, settings?.activeSession)}
+                  {scheduleData.customHeading?.trim() || formatTermHeading(scheduleData.examTerm, resolvedSession)}
                 </h2>
               </div>
               
@@ -339,7 +340,7 @@ const DateSheetPrintView: React.FC<DateSheetProps> = ({ scheduleData, onClose })
               <h1>{settings?.schoolName || 'M.N. PUBLIC SCHOOL'}</h1>
               <p style={{margin: '0 0 10px 0', fontSize: '14px', fontWeight: 'bold'}}>{settings?.recognitionText}</p>
               <h2 style={{ fontSize: '20px', textTransform: 'uppercase', margin: '0', color: '#1e3a8a', textDecoration: 'underline' }} contentEditable suppressContentEditableWarning>
-                {scheduleData.customHeading?.trim() || formatTermHeading(scheduleData.examTerm, settings?.activeSession)}
+                {scheduleData.customHeading?.trim() || formatTermHeading(scheduleData.examTerm, resolvedSession)}
               </h2>
               <h3 style={{ fontSize: '18px', margin: '10px 0 0 0', color: '#333' }}>Class: {scheduleData.classId}</h3>
             </div>

@@ -243,9 +243,9 @@ export const useFirebaseAuthState = async (sessionId: string) => {
         updatedAt: Date.now(),
       });
 
-      const baseRoot = bundleDocId.replace(/__ov[0-9a-zA-Z_]+$/, '');
+      const baseRoot = bundleDocId.replace(/__ov_?\d+.*$/, '');
       for (let i = 1; i < overflowChunks.length; i++) {
-        const partId = `${baseRoot}__ov${Date.now().toString(36)}_${i}`;
+        const partId = `${baseRoot}__ov_${i}`;
         const chunkObj = overflowChunks[i];
         const chunkIds = new Set(Object.keys(chunkObj));
         bundleMeta.set(partId, { category, ids: chunkIds });

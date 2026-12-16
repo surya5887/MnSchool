@@ -587,11 +587,11 @@ const ReportCardPrintView: React.FC<ReportCardProps> = ({ students, classes, cla
                       return (
                         <tr key={subj}>
                           <td className="subj">{subj}</td>
-                          <td><input type="number" min={0} max={20} className="editable-cell" value={m.halfYearlyPeriodic || ''} onChange={e => setLocalMarks({...localMarks, [key]: {...m, halfYearlyPeriodic: Number(e.target.value)}})} /></td>
-                          <td><input type="number" min={0} max={80} className="editable-cell" value={m.halfYearlyTerm || ''} onChange={e => setLocalMarks({...localMarks, [key]: {...m, halfYearlyTerm: Number(e.target.value)}})} /></td>
+                          <td><input type="number" min={0} max={20} className="editable-cell" value={m.halfYearlyPeriodic || ''} onChange={e => setLocalMarks({...localMarks, [key]: {...m, halfYearlyPeriodic: e.target.value === '' ? 0 : Math.max(0, Math.min(20, Number(e.target.value) || 0))}})} /></td>
+                          <td><input type="number" min={0} max={80} className="editable-cell" value={m.halfYearlyTerm || ''} onChange={e => setLocalMarks({...localMarks, [key]: {...m, halfYearlyTerm: e.target.value === '' ? 0 : Math.max(0, Math.min(80, Number(e.target.value) || 0))}})} /></td>
                           <td style={{ fontWeight: 'bold' }}>{hyTotal || ''}</td>
-                          <td><input type="number" min={0} max={20} className="editable-cell" value={m.annualPeriodic || ''} onChange={e => setLocalMarks({...localMarks, [key]: {...m, annualPeriodic: Number(e.target.value)}})} /></td>
-                          <td><input type="number" min={0} max={80} className="editable-cell" value={m.annualTerm || ''} onChange={e => setLocalMarks({...localMarks, [key]: {...m, annualTerm: Number(e.target.value)}})} /></td>
+                          <td><input type="number" min={0} max={20} className="editable-cell" value={m.annualPeriodic || ''} onChange={e => setLocalMarks({...localMarks, [key]: {...m, annualPeriodic: e.target.value === '' ? 0 : Math.max(0, Math.min(20, Number(e.target.value) || 0))}})} /></td>
+                          <td><input type="number" min={0} max={80} className="editable-cell" value={m.annualTerm || ''} onChange={e => setLocalMarks({...localMarks, [key]: {...m, annualTerm: e.target.value === '' ? 0 : Math.max(0, Math.min(80, Number(e.target.value) || 0))}})} /></td>
                           <td style={{ fontWeight: 'bold' }}>{anTotal || ''}</td>
                           <td style={{ fontWeight: 'bold', fontSize: '15px' }}>{rowTotal || ''}</td>
                           <td style={{ fontWeight: 'bold', fontSize: '15px' }}>{calculateGrade(rowTotal, 200)}</td>
@@ -616,7 +616,7 @@ const ReportCardPrintView: React.FC<ReportCardProps> = ({ students, classes, cla
                 <table className="rc-table" style={{ marginBottom: '40px' }}>
                   <thead>
                     <tr>
-                      <th style={{ textAlign: 'left', width: '85%' }}>Co-Scholastic Areas: [on a five point (A-E) grading scale]</th>
+                      <th style={{ textAlign: 'left', width: '75%' }}>Co-Scholastic Areas: [on a five point (A-E) grading scale]</th>
                       <th style={{ width: '25%' }}>Grade</th>
                     </tr>
                   </thead>

@@ -12,7 +12,8 @@ const ImageGroupBlockEditor: React.FC<Props> = ({ block, onChange }) => {
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
+    e.target.value = '';
+    if (!file || !file.type.startsWith('image/')) return;
 
     const reader = new FileReader();
     reader.onload = (ev) => {
@@ -24,14 +25,18 @@ const ImageGroupBlockEditor: React.FC<Props> = ({ block, onChange }) => {
         let height = img.height;
 
         if (width > MAX_WIDTH) {
-          height = Math.round((height * MAX_WIDTH) / width);
+          height = Math.max(1, Math.round((height * MAX_WIDTH) / width));
           width = MAX_WIDTH;
         }
 
         canvas.width = width;
         canvas.height = height;
         const ctx = canvas.getContext('2d');
-        ctx?.drawImage(img, 0, 0, width, height);
+        if (ctx) {
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, width, height);
+          ctx.drawImage(img, 0, 0, width, height);
+        }
 
         const compressedUrl = canvas.toDataURL('image/jpeg', 0.8);
         onChange({ 
@@ -42,7 +47,6 @@ const ImageGroupBlockEditor: React.FC<Props> = ({ block, onChange }) => {
       img.src = ev.target?.result as string;
     };
     reader.readAsDataURL(file);
-    if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
   const updateImage = (idx: number, updates: any) => {
@@ -97,7 +101,7 @@ const ImageGroupBlockEditor: React.FC<Props> = ({ block, onChange }) => {
                   min="5" max="100" 
                   className="glass-input" 
                   value={img.width} 
-                  onChange={(e) => updateImage(idx, { width: Number(e.target.value) })} 
+                  onChange={(e) => updateImage(idx, { width: Math.max(5, Math.min(100, Number(e.target.value) || 30)) })} 
                   style={{ width: '60px', padding: '4px', textAlign: 'center' }}
                 />
               </div>
