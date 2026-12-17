@@ -103,7 +103,11 @@ export const saveAttendance = async (data: AttendanceRecord): Promise<void> => {
   try {
     const docId = generateDocId(data.session, data.classId, data.sectionId, data.date);
     const docRef = doc(db, COLLECTION_NAME, docId);
-    await setDoc(docRef, data, { merge: true });
+    const cleanData: Record<string, any> = {};
+    Object.entries(data).forEach(([k, v]) => {
+      if (k !== 'id' && v !== undefined) cleanData[k] = v;
+    });
+    await setDoc(docRef, cleanData, { merge: true });
     await invalidateCachePrefix('attendance_');
     await bumpSyncVersion('attendance');
   } catch (error) {

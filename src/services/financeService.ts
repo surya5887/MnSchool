@@ -29,6 +29,24 @@ import { resolveActiveSession } from './settingsService';
 const TRANSACTIONS_COLLECTION = 'transactions';
 const getTxnSessionKey = (session: string | null) => `transactions:${session || 'ALL'}`;
 
+const cleanTxnPayload = <T extends Record<string, any>>(obj: T): Record<string, any> => {
+  const out: Record<string, any> = {};
+  Object.keys(obj).forEach((k) => {
+    if (k !== 'id' && obj[k] !== undefined) out[k] = obj[k];
+  });
+  return out;
+};
+
+const parseTxnMs = (raw?: string): number => {
+  if (!raw) return 0;
+  const s = String(raw).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    const [y, m, d] = s.split('-').map(Number);
+    return new Date(y, m - 1, d).getTime();
+  }
+  return new Date(s).getTime() || 0;
+};
+
 export interface TransactionData {
   id?: string;
   type: 'Income' | 'Expense' | 'Charge' | 'Discount';
@@ -117,8 +135,9 @@ export const addTransaction = async (data: TransactionData, isAuto: boolean = fa
       payload.receiptNo = await getNextReceiptNumber(payload.session);
     }
 
+    const cleanWrite = cleanTxnPayload(payload);
     const docRef = await addDoc(collection(db, TRANSACTIONS_COLLECTION), {
-      ...payload,
+      ...cleanWrite,
       serverUpdatedAt: serverTimestamp(),
     } as any);
     const created: TransactionData = { ...payload, id: docRef.id };
@@ -164,17 +183,19 @@ export const batchAddTransactions = async (items: TransactionData[]): Promise<st
     const batch = writeBatch(db);
     for (const item of slice) {
       const ref = doc(collection(db, TRANSACTIONS_COLLECTION));
+      const resolvedSess = item.session || activeSession || '';
       const payload: TransactionData = {
         ...item,
         createdAt: item.createdAt || nowIso,
         updatedAt: nowMs,
-        session: item.session || activeSession || undefined,
+        ...(resolvedSess ? { session: resolvedSess } : {}),
       };
+      const cleanWrite = cleanTxnPayload(payload);
       batch.set(ref, {
-        ...payload,
+        ...cleanWrite,
         serverUpdatedAt: serverTimestamp(),
       } as any);
-      createdList.push({ ...payload, id: ref.id });
+      createdList.push({ ...cleanWrite, id: ref.id } as TransactionData);
     }
     await batch.commit();
   }
@@ -206,11 +227,11 @@ export const updateTransaction = async (id: string, updateData: Partial<Transact
   try {
     const prevVersions = await getSyncVersions();
     const docRef = doc(db, TRANSACTIONS_COLLECTION, id);
-    const payload = {
+    const payload = cleanTxnPayload({
       ...updateData,
       editedAt: new Date().toISOString(),
       updatedAt: Date.now(),
-    };
+    });
     await updateDoc(docRef, {
       ...payload,
       serverUpdatedAt: serverTimestamp(),
@@ -323,7 +344,7 @@ const filterAndSortTxns = (
   if (filters?.session && filters.session !== 'ALL') {
     result = result.filter((t) => t.session === filters.session);
   }
-  return [...result].sort((a, b) => (new Date(b.date).getTime() || 0) - (new Date(a.date).getTime() || 0));
+  return [...result].sort((a, b) => parseTxnMs(b.date) - parseTxnMs(a.date));
 };
 
 export const getTransactions = async (

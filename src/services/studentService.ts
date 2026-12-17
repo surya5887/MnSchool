@@ -29,6 +29,14 @@ import { resolveActiveSession } from './settingsService';
 const STUDENTS_COLLECTION = 'students';
 const getStudentsCacheKey = (session: string | null) => `students:${session || 'ALL'}`;
 
+const cleanStudentWrite = <T extends Record<string, any>>(obj: T): Record<string, any> => {
+  const out: Record<string, any> = {};
+  Object.keys(obj).forEach((k) => {
+    if (k !== 'id' && obj[k] !== undefined) out[k] = obj[k];
+  });
+  return out;
+};
+
 export interface SessionHistoryEntry {
   session: string;
   classId: string;
@@ -109,9 +117,14 @@ export const addStudent = async (studentData: StudentData) => {
       const firstName = payload.firstName ? payload.firstName.trim().toUpperCase() : 'STUDENT';
       let year = '0000';
       if (payload.dob) {
-        const d = new Date(payload.dob);
-        if (!isNaN(d.getFullYear())) {
-          year = d.getFullYear().toString();
+        const yMatch = String(payload.dob).trim().match(/^(\d{4})/);
+        if (yMatch) {
+          year = yMatch[1];
+        } else {
+          const d = new Date(payload.dob);
+          if (!isNaN(d.getFullYear())) {
+            year = d.getFullYear().toString();
+          }
         }
       }
       payload.password = `${firstName}${year}`;
@@ -126,8 +139,9 @@ export const addStudent = async (studentData: StudentData) => {
     }
 
     const prevVersions = await getSyncVersions();
+    const sanitizedPayload = cleanStudentWrite(payload);
     const docRef = await addDoc(collection(db, STUDENTS_COLLECTION), {
-      ...payload,
+      ...sanitizedPayload,
       serverUpdatedAt: serverTimestamp(),
     } as any);
     const created: StudentData = { ...payload, id: docRef.id };
@@ -269,7 +283,8 @@ export const updateStudent = async (id: string, updateData: Partial<StudentData>
     }
     const prevVersions = await getSyncVersions();
     const docRef = doc(db, STUDENTS_COLLECTION, id);
-    await updateDoc(docRef, { ...payload, serverUpdatedAt: serverTimestamp() } as any);
+    const sanitizedUpdate = cleanStudentWrite(payload);
+    await updateDoc(docRef, { ...sanitizedUpdate, serverUpdatedAt: serverTimestamp() } as any);
     const newVer = await bumpSyncVersion('students');
     const activeSession = await resolveActiveSession();
     const sessionKey = getStudentsCacheKey(activeSession);

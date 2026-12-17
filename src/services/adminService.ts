@@ -5,6 +5,13 @@ import { getSchoolSettings, saveSchoolSettings } from './settingsService';
 import { bumpSyncVersion, invalidateCacheKey } from '../lib/erpCache';
 import { deleteStaff, getStaff } from './staffService';
 
+const safeStorageGet = (key: string): string | null => {
+  try { return localStorage.getItem(key); } catch { return null; }
+};
+const safeStorageSet = (key: string, val: string) => {
+  try { localStorage.setItem(key, val); } catch { /* ignore */ }
+};
+
 export const getAdminByEmail = async (email: string) => {
   const q = query(collection(db, 'staff'), where('email', '==', email));
   const snap = await getDocs(q);
@@ -18,11 +25,11 @@ export const getAdminByEmail = async (email: string) => {
 export const createDefaultAdminIfNeeded = async () => {
   try {
     // Gate bootstrap seeding permanently so 1,000 families opening Login don't burn 5 reads/visit
-    if (localStorage.getItem('default_admins_seeded_v1') === 'true') return;
+    if (safeStorageGet('default_admins_seeded_v1') === 'true') return;
 
     const existingSettings = await getSchoolSettings().catch(() => null);
     if (existingSettings?.adminsSeeded) {
-      localStorage.setItem('default_admins_seeded_v1', 'true');
+      safeStorageSet('default_admins_seeded_v1', 'true');
       return;
     }
 
@@ -85,7 +92,7 @@ export const createDefaultAdminIfNeeded = async () => {
       });
     }
 
-    localStorage.setItem('default_admins_seeded_v1', 'true');
+    safeStorageSet('default_admins_seeded_v1', 'true');
     await saveSchoolSettings({ adminsSeeded: true }).catch(() => {});
   } catch (error) {
     console.error('Error creating default admins', error);
@@ -133,10 +140,10 @@ export const updateAdminCredentials = async (id: string, email: string, name: st
 };
 
 export const setupInitialProfiles = async () => {
-  if (localStorage.getItem('profiles_setup') || localStorage.getItem('default_admins_seeded_v1') === 'true') return;
+  if (safeStorageGet('profiles_setup') || safeStorageGet('default_admins_seeded_v1') === 'true') return;
   const existingSettings = await getSchoolSettings().catch(() => null);
   if (existingSettings?.adminsSeeded) {
-    localStorage.setItem('profiles_setup', 'true');
+    safeStorageSet('profiles_setup', 'true');
     return;
   }
   const snap = await getDocs(collection(db, 'staff'));
@@ -148,5 +155,5 @@ export const setupInitialProfiles = async () => {
       await updateDoc(doc(db, 'staff', d.id), { name: 'Mufti Shariq' });
     }
   }
-  localStorage.setItem('profiles_setup', 'true');
+  safeStorageSet('profiles_setup', 'true');
 };

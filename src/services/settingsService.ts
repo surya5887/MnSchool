@@ -57,11 +57,15 @@ export const saveSchoolSettings = async (settings: Partial<SchoolSettingsData> &
     const existing = await getCacheEntry<SchoolSettingsData | null>(SETTINGS_CACHE_KEY)
       .then((entry) => entry?.value ?? null)
       .catch(() => null);
+    const cleanSettings: Record<string, any> = {};
+    Object.entries(settings).forEach(([k, v]) => {
+      if (v !== undefined) cleanSettings[k] = v;
+    });
     const docRef = doc(db, SETTINGS_COLLECTION, SETTINGS_DOC_ID);
-    await setDoc(docRef, settings, { merge: true });
+    await setDoc(docRef, cleanSettings, { merge: true });
     const newVer = await bumpSyncVersion('settings');
     if (existing) {
-      await setCacheEntry(SETTINGS_CACHE_KEY, { ...existing, ...settings }, newVer);
+      await setCacheEntry(SETTINGS_CACHE_KEY, { ...existing, ...cleanSettings }, newVer);
     } else {
       await invalidateCacheKey(SETTINGS_CACHE_KEY);
     }

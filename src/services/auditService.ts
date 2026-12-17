@@ -164,8 +164,10 @@ export const clearSpamLogs = async () => {
 export const cleanupExpiredAuditLogsOncePerDay = async () => {
   try {
     const todayKey = new Date().toLocaleDateString('en-CA');
-    if (localStorage.getItem('audit_cleanup_day') === todayKey) return;
-    localStorage.setItem('audit_cleanup_day', todayKey);
+    let lastCleanupDay: string | null = null;
+    try { lastCleanupDay = localStorage.getItem('audit_cleanup_day'); } catch { /* ignore */ }
+    if (lastCleanupDay === todayKey) return;
+    try { localStorage.setItem('audit_cleanup_day', todayKey); } catch { /* ignore */ }
 
     const thirtyDaysAgoIso = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
     const expiredQ = query(

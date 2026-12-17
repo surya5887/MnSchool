@@ -40,7 +40,11 @@ export const getFeeTypes = async (forceRefresh = false) => {
 
 export const addFeeType = async (data: FeeType) => {
   try {
-    const docRef = await addDoc(collection(db, FEE_TYPES_COLLECTION), data);
+    const cleanData: Record<string, any> = {};
+    Object.entries(data).forEach(([k, v]) => {
+      if (k !== 'id' && v !== undefined) cleanData[k] = v;
+    });
+    const docRef = await addDoc(collection(db, FEE_TYPES_COLLECTION), cleanData);
     await invalidateCachePrefix('fee_meta:');
     await bumpSyncVersion('settings');
     return docRef.id;
@@ -70,7 +74,11 @@ export const getFeeGroups = async (forceRefresh = false) => {
 
 export const addFeeGroup = async (data: FeeGroup) => {
   try {
-    const docRef = await addDoc(collection(db, FEES_COLLECTION), data);
+    const cleanData: Record<string, any> = {};
+    Object.entries(data).forEach(([k, v]) => {
+      if (k !== 'id' && v !== undefined) cleanData[k] = v;
+    });
+    const docRef = await addDoc(collection(db, FEES_COLLECTION), cleanData);
     await invalidateCachePrefix('fee_meta:');
     await bumpSyncVersion('settings');
     return docRef.id;

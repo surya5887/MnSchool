@@ -117,7 +117,7 @@ export const assignPeriod = async (data: Omit<TimetableEntry, 'id'>) => {
     const payload: Record<string, any> = {
       subject: data.subject,
       teacher: data.teacher,
-      ...(data.teacherId ? { teacherId: data.teacherId } : {}),
+      teacherId: data.teacherId || '',
     };
 
     if (existingDoc) {
@@ -254,14 +254,18 @@ export const getAllTimetableStructures = async (forceRefresh = false): Promise<R
 
 export const saveTimetableStructure = async (classId: string, structure: TimetableStructure) => {
   try {
+    const cleanStructure: Record<string, any> = {
+      days: structure.days,
+      periods: structure.periods,
+    };
     const q = query(collection(db, STRUCTURE_COLLECTION), where("classId", "==", classId));
     const querySnapshot = await getDocs(q as any);
 
     if (!querySnapshot.empty) {
       const docRef = doc(db, STRUCTURE_COLLECTION, querySnapshot.docs[0].id);
-      await updateDoc(docRef, structure as any);
+      await updateDoc(docRef, cleanStructure);
     } else {
-      await addDoc(collection(db, STRUCTURE_COLLECTION), { classId, ...structure });
+      await addDoc(collection(db, STRUCTURE_COLLECTION), { classId, ...cleanStructure });
     }
     await invalidateCachePrefix('tt_structures:');
     await bumpSyncVersion('timetableStructures');
