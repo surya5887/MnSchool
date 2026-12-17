@@ -92,7 +92,12 @@ const ReportCardPrintView: React.FC<ReportCardProps> = ({ students, classes, cla
           classes.find(c => c.id === student.classId) ||
           classes.find(c => className && c.className === className) ||
           classes.find(c => c.className === student.classId);
-        let subjects = studentClass?.subjects || [];
+        const rawSubs = studentClass?.subjects as any;
+        let subjects: string[] = Array.isArray(rawSubs)
+          ? rawSubs
+          : typeof rawSubs === 'string'
+            ? rawSubs.split(',').map((s: string) => s.trim()).filter(Boolean)
+            : [];
         if (subjects.length === 0) {
           subjects = ['English', 'Hindi', 'Mathematics', 'Science', 'Social Science', 'Computer'];
         }
@@ -169,7 +174,12 @@ const ReportCardPrintView: React.FC<ReportCardProps> = ({ students, classes, cla
           classes.find(c => c.id === student.classId) ||
           classes.find(c => className && c.className === className) ||
           classes.find(c => c.className === student.classId);
-        let subjects = studentClass?.subjects || [];
+        const rawSubs = studentClass?.subjects as any;
+        let subjects: string[] = Array.isArray(rawSubs)
+          ? rawSubs
+          : typeof rawSubs === 'string'
+            ? rawSubs.split(',').map((s: string) => s.trim()).filter(Boolean)
+            : [];
         if (subjects.length === 0) {
           subjects = ['English', 'Hindi', 'Mathematics', 'Science', 'Social Science', 'Computer'];
         }

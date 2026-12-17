@@ -45,7 +45,9 @@ const SystemSettings: React.FC = () => {
   };
 
   const openRolloverModal = async () => {
-    const currentSess = settings?.activeSession || localStorage.getItem('activeSession') || '2026-2027';
+    let cachedSession = '';
+    try { cachedSession = localStorage.getItem('activeSession') || ''; } catch { /* ignore */ }
+    const currentSess = settings?.activeSession || cachedSession || '2026-2027';
     setRolloverSource(currentSess);
     setRolloverTarget(computeNextSessionLabel(currentSess));
     try {
@@ -94,7 +96,7 @@ const SystemSettings: React.FC = () => {
       };
       await saveSchoolSettings(updatedSettings);
       setSettings(updatedSettings);
-      localStorage.setItem('activeSession', tgt);
+      try { localStorage.setItem('activeSession', tgt); } catch { /* ignore */ }
       window.dispatchEvent(new Event('settingsUpdated'));
 
       toast.success(
@@ -181,18 +183,24 @@ const SystemSettings: React.FC = () => {
   
   useEffect(() => {
     if (authUser.role === 'Super Admin') {
-      getAllAdmins().then(data => setAdmins(data));
+      getAllAdmins()
+        .then(data => setAdmins(data))
+        .catch(err => console.error('Error loading admins:', err));
     }
   }, []);
 
   const [isSaving, setIsSaving] = useState(false);
 
   const fetchData = async () => {
-    const s = await getStaff();
-    setStaff(s);
-    const set = await getSchoolSettings();
-    if (set) {
-      setSettings(set);
+    try {
+      const [s, set] = await Promise.all([getStaff(), getSchoolSettings()]);
+      setStaff(s);
+      if (set) {
+        setSettings(set);
+      }
+    } catch (err) {
+      console.error('Error loading settings:', err);
+      toast.error('Failed to load settings data.');
     }
   };
 
@@ -471,18 +479,30 @@ const SystemSettings: React.FC = () => {
                               />
                             </div>
                             <div style={{ display: 'flex', gap: '8px', alignSelf: 'flex-end', paddingBottom: '2px' }}>
-                              <button className="btn-primary" style={{ padding: '10px 20px', borderRadius: '12px' }} onClick={async () => {
-                                await updateAdminCredentials(admin.id, editAdminData.email, editAdminData.name, editAdminData.password);
-                                setAdmins(await getAllAdmins());
-                                if (admin.id === authUser.id) {
-                                  const updatedUser = { ...authUser, name: editAdminData.name.trim() || authUser.name };
-                                  const hasLocal = !!localStorage.getItem('authUser');
-                                  const hasSession = !!sessionStorage.getItem('authUser');
-                                  if (hasLocal) localStorage.setItem('authUser', JSON.stringify(updatedUser));
-                                  if (hasSession || !hasLocal) sessionStorage.setItem('authUser', JSON.stringify(updatedUser));
-                                  window.dispatchEvent(new Event('storage'));
+                              <button className="btn-primary" disabled={isSaving} style={{ padding: '10px 20px', borderRadius: '12px' }} onClick={async () => {
+                                if (isSaving) return;
+                                setIsSaving(true);
+                                try {
+                                  await updateAdminCredentials(admin.id, editAdminData.email, editAdminData.name, editAdminData.password);
+                                  setAdmins(await getAllAdmins());
+                                  if (admin.id === authUser.id) {
+                                    const updatedUser = { ...authUser, name: editAdminData.name.trim() || authUser.name };
+                                    try {
+                                      const hasLocal = !!localStorage.getItem('authUser');
+                                      const hasSession = !!sessionStorage.getItem('authUser');
+                                      if (hasLocal) localStorage.setItem('authUser', JSON.stringify(updatedUser));
+                                      if (hasSession || !hasLocal) sessionStorage.setItem('authUser', JSON.stringify(updatedUser));
+                                    } catch { /* ignore */ }
+                                    window.dispatchEvent(new Event('storage'));
+                                  }
+                                  toast.success('Credentials updated successfully!');
+                                  setEditingAdmin(null);
+                                } catch (err) {
+                                  console.error('Failed to update admin credentials:', err);
+                                  toast.error('Failed to update credentials.');
+                                } finally {
+                                  setIsSaving(false);
                                 }
-                                setEditingAdmin(null);
                                 handleSave('Credentials');
                               }}>
                                 <Save size={16} /> Save

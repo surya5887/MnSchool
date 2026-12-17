@@ -3,14 +3,21 @@ import { db } from '../lib/firebase';
 import { bumpSyncVersion } from '../lib/erpCache';
 import { getSchoolSettings, resolveActiveSession, saveSchoolSettings } from './settingsService';
 
+const safeStorageGet = (key: string): string | null => {
+  try { return localStorage.getItem(key); } catch { return null; }
+};
+const safeStorageSet = (key: string, val: string) => {
+  try { localStorage.setItem(key, val); } catch { /* ignore */ }
+};
+
 export const migrateMissingSessions = async (): Promise<number> => {
   try {
-    if (localStorage.getItem('session_migration_v1_done') === 'true') return 0;
+    if (safeStorageGet('session_migration_v1_done') === 'true') return 0;
 
     // Protect fresh browsers/phones from scanning entire lifetime history once server migration completed
     const existingSettings = await getSchoolSettings().catch(() => null);
     if (existingSettings?.sessionMigrationDone) {
-      localStorage.setItem('session_migration_v1_done', 'true');
+      safeStorageSet('session_migration_v1_done', 'true');
       return 0;
     }
 
@@ -34,7 +41,7 @@ export const migrateMissingSessions = async (): Promise<number> => {
       }
     }
 
-    localStorage.setItem('session_migration_v1_done', 'true');
+    safeStorageSet('session_migration_v1_done', 'true');
     await saveSchoolSettings({ sessionMigrationDone: true }).catch(() => {});
 
     if (updatedCount > 0) {

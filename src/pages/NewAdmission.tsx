@@ -25,6 +25,8 @@ const getCroppedImg = (imageSrc: string, pixelCrop: any): Promise<File> => {
       const ctx = canvas.getContext('2d');
       if (!ctx) return reject('No 2d context');
 
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, TARGET_SIZE, TARGET_SIZE);
       ctx.drawImage(
         image,
         pixelCrop.x,
@@ -177,12 +179,14 @@ const NewAdmission: React.FC = () => {
           return true;
         });
       if (hasData) {
-        const drafts = readAdmissionDrafts();
-        drafts[draftId] = {
-          timestamp: Date.now(),
-          data: formData
-        };
-        localStorage.setItem('admission_drafts', JSON.stringify(drafts));
+        try {
+          const drafts = readAdmissionDrafts();
+          drafts[draftId] = {
+            timestamp: Date.now(),
+            data: formData
+          };
+          localStorage.setItem('admission_drafts', JSON.stringify(drafts));
+        } catch { /* ignore storage quota or privacy restrictions */ }
       }
     }, 1000);
     return () => clearTimeout(timer);
@@ -211,10 +215,12 @@ const NewAdmission: React.FC = () => {
   };
 
   const deleteDraft = (id: string) => {
-    if (!localStorage.getItem('admission_drafts')) return;
-    const draftsObj = readAdmissionDrafts();
-    delete draftsObj[id];
-    localStorage.setItem('admission_drafts', JSON.stringify(draftsObj));
+    try {
+      if (!localStorage.getItem('admission_drafts')) return;
+      const draftsObj = readAdmissionDrafts();
+      delete draftsObj[id];
+      localStorage.setItem('admission_drafts', JSON.stringify(draftsObj));
+    } catch { /* ignore storage access restrictions */ }
     loadDrafts();
   };
 
@@ -436,17 +442,17 @@ const NewAdmission: React.FC = () => {
         admissionDate: admissionType === 'Old' && formData.originalAdmissionDate ? formData.originalAdmissionDate : new Date().toISOString(),
         admissionType: admissionType,
         originalAdmissionDate: admissionType === 'Old' ? formData.originalAdmissionDate : new Date().toLocaleDateString('en-CA'),
-        previousDues: admissionType === 'Old' ? (formData.previousDues || 0) : 0,
-        previousPaidAmount: admissionType === 'Old' ? (formData.previousPaidAmount || 0) : 0,
+        previousDues: admissionType === 'Old' ? Math.max(0, Number(formData.previousDues) || 0) : 0,
+        previousPaidAmount: admissionType === 'Old' ? Math.max(0, Number(formData.previousPaidAmount) || 0) : 0,
         previousSession: admissionType === 'Old' ? (formData.previousSession || '') : '',
       };
 
       const newStudentId = await addStudent(newStudent);
 
       if (admissionType === 'Old') {
-        const prevDue = Number(formData.previousDues) || 0;
-        const prevAdv = Number(formData.previousPaidAmount) || 0;
-        const netPrevious = Math.round(prevDue - prevAdv);
+        const prevDue = Math.max(0, Number(formData.previousDues) || 0);
+        const prevAdv = Math.max(0, Number(formData.previousPaidAmount) || 0);
+        const netPrevious = Math.round((prevDue - prevAdv) * 100) / 100;
         const txnSession = newStudent.session || (await resolveActiveSession()) || undefined;
         const prevLabel = formData.previousSession || 'Previous Session';
         if (netPrevious > 0) {

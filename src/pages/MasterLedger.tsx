@@ -32,17 +32,39 @@ const parseLocalDayBoundary = (dateStr: string, endOfDay: boolean): number => {
   return isNaN(parsed) ? 0 : (endOfDay ? parsed + 86400000 - 1 : parsed);
 };
 
+const parseLedgerTime = (rawDate?: string): number => {
+  if (!rawDate) return NaN;
+  const s = String(rawDate).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    const [y, m, d] = s.split('-').map(Number);
+    return new Date(y, m - 1, d).getTime();
+  }
+  return new Date(s).getTime();
+};
+
 const formatLedgerDate = (rawDate?: string): string => {
   if (!rawDate) return 'N/A';
-  const d = new Date(rawDate);
-  if (isNaN(d.getTime())) return rawDate;
-  return d.toLocaleString([], { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  const s = String(rawDate).trim();
+  const ts = parseLedgerTime(s);
+  if (isNaN(ts)) return rawDate;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    return new Date(ts).toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' });
+  }
+  return new Date(ts).toLocaleString([], { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+};
+
+const readActiveSessionSafe = (): string => {
+  try {
+    return localStorage.getItem('activeSession') || '';
+  } catch {
+    return '';
+  }
 };
 
 const MasterLedger: React.FC = () => {
-  const [session, setSession] = useState(localStorage.getItem('activeSession') || '');
+  const [session, setSession] = useState(() => readActiveSessionSafe());
   const [academicSessions, setAcademicSessions] = useState<string[]>(() => {
-    const cached = localStorage.getItem('activeSession');
+    const cached = readActiveSessionSafe();
     return cached ? [cached] : [];
   });
   const [transactions, setTransactions] = useState<TransactionData[]>([]);
@@ -83,6 +105,7 @@ const MasterLedger: React.FC = () => {
   const [exportOption, setExportOption] = useState('30');
   const [exportStartDate, setExportStartDate] = useState('');
   const [exportEndDate, setExportEndDate] = useState('');
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   const fetchData = async () => {
     try {
@@ -105,8 +128,8 @@ const MasterLedger: React.FC = () => {
         getStudents({ session: targetSession }),
         getClasses(targetSession)
       ]);
-      data.sort((a, b) => (new Date(a.date).getTime() || 0) - (new Date(b.date).getTime() || 0));
-      setTransactions(data);
+      const sorted = [...data].sort((a, b) => (parseLedgerTime(a.date) || 0) - (parseLedgerTime(b.date) || 0));
+      setTransactions(sorted);
       setStudents(stData);
       setClasses(clData);
       setLoading(false);
@@ -137,13 +160,18 @@ const MasterLedger: React.FC = () => {
 
   const handleAddEntry = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newEntry.amount || !newEntry.description) return;
-    
+    if (isSubmitting || !newEntry.description.trim()) return;
+    const amt = Number(newEntry.amount);
+    if (!(amt > 0)) {
+      alert('Please enter a valid amount greater than 0.');
+      return;
+    }
+    setIsSubmitting(true);
     try {
       await addTransaction({
         type: newEntry.type as 'Income' | 'Expense',
-        amount: Number(newEntry.amount),
-        description: newEntry.description,
+        amount: Math.round(amt * 100) / 100,
+        description: newEntry.description.trim(),
         category: newEntry.category,
         date: newEntry.date,
         session: session
@@ -153,19 +181,23 @@ const MasterLedger: React.FC = () => {
       fetchData();
     } catch (err) {
       console.error('Error adding entry', err);
+      alert('Failed to add entry. Please try again.');
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
   
   const handleBulkDelete = async (e: React.FormEvent) => {
     e.preventDefault();
-    const isValid = await verifyAdminPassword(deletePassword);
-    if (!isValid) {
-      setDeleteError('Incorrect admin password.');
-      return;
-    }
-    
+    if (isSubmitting || selectedIds.length === 0) return;
+    setIsSubmitting(true);
     try {
+      const isValid = await verifyAdminPassword(deletePassword);
+      if (!isValid) {
+        setDeleteError('Incorrect admin password.');
+        return;
+      }
       await deleteTransactionsBatch(selectedIds);
       setIsBulkDeleteModalOpen(false);
       setSelectedIds([]);
@@ -174,19 +206,22 @@ const MasterLedger: React.FC = () => {
       fetchData();
     } catch (err) {
       console.error('Error bulk deleting transactions', err);
+      setDeleteError('Failed to delete selected transactions.');
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
   const handleDelete = async (e: React.FormEvent) => {
     e.preventDefault();
-    const isValid = await verifyAdminPassword(deletePassword);
-      if (!isValid) {
-      setDeleteError('Incorrect admin password.');
-      return;
-    }
-    if (!deleteTxnId) return;
-    
+    if (isSubmitting || !deleteTxnId) return;
+    setIsSubmitting(true);
     try {
+      const isValid = await verifyAdminPassword(deletePassword);
+      if (!isValid) {
+        setDeleteError('Incorrect admin password.');
+        return;
+      }
       await deleteTransaction(deleteTxnId);
       setIsDeleteModalOpen(false);
       setDeleteTxnId(null);
@@ -195,22 +230,30 @@ const MasterLedger: React.FC = () => {
       fetchData();
     } catch (err) {
       console.error('Error deleting transaction', err);
+      setDeleteError('Failed to delete transaction.');
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
   
   const handleEdit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const isValid = await verifyAdminPassword(editPassword);
-    if (!isValid) {
-      setEditError('Incorrect admin password.');
+    if (isSubmitting || !editTxnData || !editTxnData.id) return;
+    const amt = Number(editTxnData.amount);
+    if (!(amt > 0)) {
+      setEditError('Amount must be greater than 0.');
       return;
     }
-    if (!editTxnData || !editTxnData.id) return;
-    
+    setIsSubmitting(true);
     try {
+      const isValid = await verifyAdminPassword(editPassword);
+      if (!isValid) {
+        setEditError('Incorrect admin password.');
+        return;
+      }
       await updateTransaction(editTxnData.id, {
-        amount: Number(editTxnData.amount),
+        amount: Math.round(amt * 100) / 100,
         description: editTxnData.description,
         date: editTxnData.date,
         type: editTxnData.type,
@@ -222,7 +265,15 @@ const MasterLedger: React.FC = () => {
       fetchData();
     } catch (err) {
       console.error('Error updating transaction', err);
+      setEditError('Failed to update transaction.');
+    } finally {
+      setIsSubmitting(false);
     }
+  };
+
+  const safeCsvCell = (raw: string): string => {
+    const val = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+    return `"${val.replace(/"/g, '""')}"`;
   };
 
   const handleExportData = () => {
@@ -233,7 +284,7 @@ const MasterLedger: React.FC = () => {
         const start = parseLocalDayBoundary(exportStartDate, false);
         const end = parseLocalDayBoundary(exportEndDate, true);
         filtered = filtered.filter(t => {
-          const dt = new Date(t.date).getTime();
+          const dt = parseLedgerTime(t.date);
           return !isNaN(dt) && dt >= start && dt <= end;
         });
       }
@@ -241,8 +292,12 @@ const MasterLedger: React.FC = () => {
       const days = parseInt(exportOption, 10);
       const threshold = new Date();
       threshold.setDate(threshold.getDate() - days);
+      threshold.setHours(0, 0, 0, 0);
       const thresholdTime = threshold.getTime();
-      filtered = filtered.filter(t => new Date(t.date).getTime() >= thresholdTime);
+      filtered = filtered.filter(t => {
+        const dt = parseLedgerTime(t.date);
+        return !isNaN(dt) && dt >= thresholdTime;
+      });
     }
 
     if (filtered.length === 0) {
@@ -253,21 +308,24 @@ const MasterLedger: React.FC = () => {
     // Generate CSV
     const headers = ["Date", "Time", "Type", "Category", "Description", "Credit (In)", "Debit (Out)"];
     const rows = filtered.map(t => {
-      const dateObj = new Date(t.date);
-      const validDate = !isNaN(dateObj.getTime());
-      const dateStr = validDate ? dateObj.toLocaleDateString('en-GB') : (t.date || 'N/A');
-      const timeStr = validDate ? dateObj.toLocaleTimeString('en-US', {hour: '2-digit', minute:'2-digit'}) : '-';
-      const credit = t.type === 'Income' || t.type === 'Discount' ? t.amount : 0;
-      const debit = t.type === 'Expense' || t.type === 'Charge' ? t.amount : 0;
+      const isDateOnly = /^\d{4}-\d{2}-\d{2}$/.test(String(t.date || '').trim());
+      const ts = parseLedgerTime(t.date);
+      const validDate = !isNaN(ts);
+      const dateObj = validDate ? new Date(ts) : null;
+      const dateStr = dateObj ? dateObj.toLocaleDateString('en-GB') : (t.date || 'N/A');
+      const timeStr = dateObj && !isDateOnly ? dateObj.toLocaleTimeString('en-US', {hour: '2-digit', minute:'2-digit'}) : '-';
+      const amtNum = Number(t.amount) || 0;
+      const credit = t.type === 'Income' || t.type === 'Discount' ? amtNum : 0;
+      const debit = t.type === 'Expense' || t.type === 'Charge' ? amtNum : 0;
       
       const extDesc = getExtendedDescription(t);
-      const desc = extDesc ? `"${extDesc.replace(/"/g, '""')}"` : "";
-      const cat = t.category ? `"${t.category.replace(/"/g, '""')}"` : "";
+      const desc = extDesc ? safeCsvCell(extDesc) : "";
+      const cat = t.category ? safeCsvCell(t.category) : "";
       
       return [dateStr, timeStr, t.type, cat, desc, credit, debit].join(",");
     });
     
-    const csvContent = [headers.join(","), ...rows].join("\n");
+    const csvContent = "\uFEFF" + [headers.join(","), ...rows].join("\n");
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     
@@ -282,8 +340,10 @@ const MasterLedger: React.FC = () => {
   };
 
   // Process data for rendering
+  const round2 = (n: number) => Math.round(n * 100) / 100;
   const processedData = transactions.map(t => {
-    const amt = t.type === 'Income' || t.type === 'Discount' ? t.amount : -t.amount;
+    const rawAmt = Number(t.amount) || 0;
+    const amt = round2(t.type === 'Income' || t.type === 'Discount' ? rawAmt : -rawAmt);
     return {
       ...t,
       amtValue: amt,
@@ -300,7 +360,7 @@ const MasterLedger: React.FC = () => {
     const startT = parseLocalDayBoundary(startDate, false);
     const endT = parseLocalDayBoundary(endDate, true);
     displayedRows = displayedRows.filter(t => {
-      const dt = new Date(t.date).getTime();
+      const dt = parseLedgerTime(t.date);
       return !isNaN(dt) && dt >= startT && dt <= endT;
     });
   } else if (filterMonth !== 'All') {
@@ -311,12 +371,16 @@ const MasterLedger: React.FC = () => {
   const periodDays = parseInt(statsPeriod, 10);
   const thresholdDate = new Date();
   thresholdDate.setDate(thresholdDate.getDate() - periodDays);
+  thresholdDate.setHours(0, 0, 0, 0);
   const thresholdTime = thresholdDate.getTime();
 
-  const recentTransactions = transactions.filter(t => new Date(t.date).getTime() >= thresholdTime);
-  const totalCredit = recentTransactions.filter(t => t.type === 'Income').reduce((sum, t) => sum + t.amount, 0);
-  const totalDebit = recentTransactions.filter(t => t.type === 'Expense' || t.type === 'Charge').reduce((sum, t) => sum + t.amount, 0);
-  const netBalance = totalCredit - totalDebit;
+  const recentTransactions = transactions.filter(t => {
+    const dt = parseLedgerTime(t.date);
+    return !isNaN(dt) && dt >= thresholdTime;
+  });
+  const totalCredit = round2(recentTransactions.filter(t => t.type === 'Income').reduce((sum, t) => sum + (Number(t.amount) || 0), 0));
+  const totalDebit = round2(recentTransactions.filter(t => t.type === 'Expense' || t.type === 'Charge').reduce((sum, t) => sum + (Number(t.amount) || 0), 0));
+  const netBalance = round2(totalCredit - totalDebit);
 
   const periodLabel = statsPeriod === '30' ? 'Last 30 Days' : 
                       statsPeriod === '60' ? 'Last 2 Months' :
@@ -624,7 +688,7 @@ const MasterLedger: React.FC = () => {
             </div>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px', marginTop: '8px' }}>
               <button type="button" className="glass-button" onClick={() => { setIsBulkDeleteModalOpen(false); setDeletePassword(''); setDeleteError(''); }}>Cancel</button>
-              <button type="submit" className="glass-button" style={{ background: 'var(--danger)', color: 'white', border: 'none' }}>Confirm Delete</button>
+              <button type="submit" disabled={isSubmitting} className="glass-button" style={{ background: 'var(--danger)', color: 'white', border: 'none' }}>{isSubmitting ? 'Deleting...' : 'Confirm Delete'}</button>
             </div>
           </form>
         </Modal>
@@ -690,7 +754,7 @@ const MasterLedger: React.FC = () => {
           </div>
           <div style={{ display: 'flex', gap: '12px', marginTop: '16px' }}>
             <button type="button" className="btn-secondary" onClick={() => setIsAddEntryOpen(false)}>Cancel</button>
-            <button type="submit" className="btn-primary">Add Entry</button>
+            <button type="submit" disabled={isSubmitting} className="btn-primary">{isSubmitting ? 'Saving...' : 'Add Entry'}</button>
           </div>
         </form>
       </Modal>
@@ -708,7 +772,7 @@ const MasterLedger: React.FC = () => {
           </div>
           <div style={{ display: 'flex', gap: '12px', marginTop: '16px' }}>
             <button type="button" className="btn-secondary" onClick={() => { setIsDeleteModalOpen(false); setDeleteTxnId(null); setDeletePassword(''); setDeleteError(''); }}>Cancel</button>
-            <button type="submit" className="btn-primary" style={{ background: 'var(--danger)' }}>Confirm Delete</button>
+            <button type="submit" disabled={isSubmitting} className="btn-primary" style={{ background: 'var(--danger)' }}>{isSubmitting ? 'Deleting...' : 'Confirm Delete'}</button>
           </div>
         </form>
       </Modal>
@@ -748,7 +812,7 @@ const MasterLedger: React.FC = () => {
             </div>
             <div style={{ display: 'flex', gap: '12px', marginTop: '16px', justifyContent: 'flex-end' }}>
               <button type="button" className="btn-secondary" onClick={() => { setIsEditModalOpen(false); setEditTxnData(null); setEditPassword(''); setEditError(''); }}>Cancel</button>
-              <button type="submit" className="btn-primary" style={{ background: '#d97706' }}>Save Changes</button>
+              <button type="submit" disabled={isSubmitting} className="btn-primary" style={{ background: '#d97706' }}>{isSubmitting ? 'Saving...' : 'Save Changes'}</button>
             </div>
           </form>
         )}

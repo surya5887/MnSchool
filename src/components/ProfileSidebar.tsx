@@ -65,7 +65,7 @@ const ProfileSidebar: React.FC<ProfileSidebarProps> = ({ isOpen, onClose, authUs
       }
     };
     fetchProfile();
-  }, [isOpen, authUser, isStudentRole]);
+  }, [isOpen, authUser?.id, isStudentRole]);
 
   const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -80,6 +80,8 @@ const ProfileSidebar: React.FC<ProfileSidebarProps> = ({ isOpen, onClose, authUs
       setProfileData((prev) => ({ ...prev, photoUrl: compressed }));
     } catch {
       toast.error('Failed to process profile image.');
+    } finally {
+      e.target.value = '';
     }
   };
 
@@ -120,10 +122,12 @@ const ProfileSidebar: React.FC<ProfileSidebarProps> = ({ isOpen, onClose, authUs
       const updatedUser = { ...authUser, name: trimmedName, phone: trimmedPhone };
       if (profileData.photoUrl) updatedUser.photoUrl = profileData.photoUrl;
 
-      const hasLocal = !!localStorage.getItem('authUser');
-      const hasSession = !!sessionStorage.getItem('authUser');
-      if (hasLocal) localStorage.setItem('authUser', JSON.stringify(updatedUser));
-      if (hasSession || !hasLocal) sessionStorage.setItem('authUser', JSON.stringify(updatedUser));
+      try {
+        const hasLocal = !!localStorage.getItem('authUser');
+        const hasSession = !!sessionStorage.getItem('authUser');
+        if (hasLocal) localStorage.setItem('authUser', JSON.stringify(updatedUser));
+        if (hasSession || !hasLocal) sessionStorage.setItem('authUser', JSON.stringify(updatedUser));
+      } catch { /* ignore storage restrictions */ }
       window.dispatchEvent(new Event('storage'));
 
       toast.success("Profile updated successfully!");
