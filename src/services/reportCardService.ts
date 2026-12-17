@@ -85,15 +85,19 @@ export const batchSaveReportCardMeta = async (
     for (const item of metaList.slice(i, i + CHUNK)) {
       const key = `${item.studentId}__${item.session || ''}`;
       const existingId = existingByKey.get(key);
-      const { id: _ignored, ...payload } = item;
+      const { id: _ignored, ...restItem } = item;
+      const payload: Record<string, any> = {};
+      Object.entries(restItem).forEach(([k, v]) => {
+        if (v !== undefined) payload[k] = v;
+      });
       if (existingId) {
-        batch.update(doc(db, REPORT_CARD_META_COLLECTION, existingId), payload as any);
-        savedById.set(existingId, { ...payload, id: existingId });
+        batch.update(doc(db, REPORT_CARD_META_COLLECTION, existingId), payload);
+        savedById.set(existingId, { ...item, ...payload, id: existingId });
       } else {
         const ref = doc(collection(db, REPORT_CARD_META_COLLECTION));
-        batch.set(ref, payload as any);
+        batch.set(ref, payload);
         existingByKey.set(key, ref.id);
-        savedById.set(ref.id, { ...payload, id: ref.id });
+        savedById.set(ref.id, { ...item, ...payload, id: ref.id });
       }
     }
     await batch.commit();

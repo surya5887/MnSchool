@@ -14,6 +14,14 @@ import {
 const STAFF_COLLECTION = 'staff';
 const STAFF_CACHE_KEY = 'staff:all';
 
+const cleanStaffWrite = <T extends Record<string, any>>(obj: T): Record<string, any> => {
+  const out: Record<string, any> = {};
+  Object.keys(obj).forEach((k) => {
+    if (k !== 'id' && obj[k] !== undefined) out[k] = obj[k];
+  });
+  return out;
+};
+
 export interface StaffData {
   id?: string;
   customId?: string;
@@ -55,7 +63,7 @@ export const addStaff = async (staffData: StaffData) => {
 
     // Auto-generate password: FirstName + Last 4 of Contact
     if (!payload.password) {
-      const firstName = payload.name ? payload.name.split(' ')[0].trim() : 'Staff';
+      const firstName = (payload.name || '').trim().split(/\s+/)[0] || 'Staff';
       const phoneStr = (payload.phone || '').replace(/\D/g, '');
       const last4 = phoneStr.length >= 4 ? phoneStr.slice(-4) : '0000';
       payload.password = `${firstName}${last4}`;
@@ -64,7 +72,7 @@ export const addStaff = async (staffData: StaffData) => {
     // Hash the password securely
     payload.password = bcrypt.hashSync(payload.password, 10);
 
-    const docRef = await addDoc(collection(db, STAFF_COLLECTION), payload as any);
+    const docRef = await addDoc(collection(db, STAFF_COLLECTION), cleanStaffWrite(payload) as any);
     const created: StaffData = { ...payload, id: docRef.id };
     const newVer = await bumpSyncVersion('staff');
     await patchCachedArray<StaffData>(
@@ -163,7 +171,7 @@ export const updateStaff = async (id: string, staffData: Partial<StaffData>) => 
     if (payload.password && !payload.password.startsWith('$2a$') && !payload.password.startsWith('$2b$')) {
       payload.password = bcrypt.hashSync(payload.password, 10);
     }
-    await updateDoc(doc(db, STAFF_COLLECTION, id), payload as any);
+    await updateDoc(doc(db, STAFF_COLLECTION, id), cleanStaffWrite(payload) as any);
     const newVer = await bumpSyncVersion('staff');
     await patchCachedArray<StaffData>(
       STAFF_CACHE_KEY,

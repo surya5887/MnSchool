@@ -21,9 +21,17 @@ export interface VehicleData {
   occupancy?: string;
 }
 
+const cleanVehicleWrite = <T extends Record<string, any>>(obj: T): Record<string, any> => {
+  const out: Record<string, any> = {};
+  Object.keys(obj).forEach((k) => {
+    if (k !== 'id' && obj[k] !== undefined) out[k] = obj[k];
+  });
+  return out;
+};
+
 export const addVehicle = async (data: Omit<VehicleData, 'id'>) => {
   try {
-    const docRef = await addDoc(collection(db, TRANSPORT_COLLECTION), data);
+    const docRef = await addDoc(collection(db, TRANSPORT_COLLECTION), cleanVehicleWrite(data));
     await invalidateCacheKey(VEHICLES_CACHE_KEY);
     await bumpSyncVersion('transport');
     return docRef.id;
@@ -36,7 +44,7 @@ export const addVehicle = async (data: Omit<VehicleData, 'id'>) => {
 export const updateVehicle = async (id: string, data: Partial<VehicleData>) => {
   try {
     const docRef = doc(db, TRANSPORT_COLLECTION, id);
-    await updateDoc(docRef, data as any);
+    await updateDoc(docRef, cleanVehicleWrite(data) as any);
     await invalidateCacheKey(VEHICLES_CACHE_KEY);
     await bumpSyncVersion('transport');
   } catch (error) {
@@ -100,7 +108,7 @@ export const logTransportExpense = async (
     const transaction: TransactionData = {
       type: 'Expense',
       category: category,
-      amount: amount,
+      amount: Math.max(0, Math.round((Number(amount) || 0) * 100) / 100),
       date: date,
       description: `[${vehicleNo}] ${description}`,
       // Optionally link using referenceId if we need to filter by vehicle later

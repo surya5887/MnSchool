@@ -53,20 +53,28 @@ const sortClassesList = (classes: ClassData[]) => {
   classes.sort((a, b) => {
     const diff = getSequenceIndex(a.className) - getSequenceIndex(b.className);
     if (diff !== 0) return diff;
-    const secA = (a.sections && a.sections.length > 0) ? a.sections[0] : '';
-    const secB = (b.sections && b.sections.length > 0) ? b.sections[0] : '';
+    const secA = (Array.isArray(a.sections) && a.sections.length > 0) ? String(a.sections[0]) : '';
+    const secB = (Array.isArray(b.sections) && b.sections.length > 0) ? String(b.sections[0]) : '';
     return secA.localeCompare(secB);
   });
   return classes;
+};
+
+const cleanClassWrite = <T extends Record<string, any>>(obj: T): Record<string, any> => {
+  const out: Record<string, any> = {};
+  Object.keys(obj).forEach((k) => {
+    if (k !== 'id' && obj[k] !== undefined) out[k] = obj[k];
+  });
+  return out;
 };
 
 export const addClass = async (data: Omit<ClassData, 'id'>) => {
   try {
     const prevVersions = await getSyncVersions();
     const activeSession = await resolveActiveSession();
-    const payload = activeSession && !data.session ? { ...data, session: activeSession } : { ...data };
+    const payload = cleanClassWrite(activeSession && !data.session ? { ...data, session: activeSession } : { ...data });
     const docRef = await addDoc(collection(db, CLASSES_COLLECTION), payload);
-    const created: ClassData = { ...payload, id: docRef.id };
+    const created: ClassData = { ...(payload as Omit<ClassData, 'id'>), id: docRef.id };
     const newVer = await bumpSyncVersion('classes');
     await patchCachedArray<ClassData>(
       getClassesCacheKey(created.session || null),
@@ -138,7 +146,8 @@ export const updateClass = async (id: string, data: Partial<ClassData>) => {
   try {
     const prevVersions = await getSyncVersions();
     const docRef = doc(db, CLASSES_COLLECTION, id);
-    await updateDoc(docRef, data);
+    const cleanUpdate = cleanClassWrite(data);
+    await updateDoc(docRef, cleanUpdate);
     const newVer = await bumpSyncVersion('classes');
     const activeSession = await resolveActiveSession();
     const cacheKey = getClassesCacheKey(activeSession);

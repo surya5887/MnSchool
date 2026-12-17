@@ -16,7 +16,9 @@ export const runAutomatedBilling = async (): Promise<number> => {
 
     if (!isAutoFee && !isAutoTransport) return 0;
 
-    const activeSession = settings?.activeSession || localStorage.getItem('activeSession') || '';
+    let cachedSession = '';
+    try { cachedSession = localStorage.getItem('activeSession') || ''; } catch { /* ignore */ }
+    const activeSession = settings?.activeSession || cachedSession || '';
     const today = new Date();
     const currentYear = today.getFullYear();
     const currentMonth = today.getMonth() + 1;
@@ -30,14 +32,18 @@ export const runAutomatedBilling = async (): Promise<number> => {
 
     const classMap = new Map<string, number>();
     classes.forEach((c) => {
-      if (c.id) classMap.set(c.id, c.monthlyBaseFee || 0);
-      if (c.className) classMap.set(c.className, c.monthlyBaseFee || 0);
+      const base = Math.max(0, Number(c.monthlyBaseFee) || 0);
+      if (c.id) classMap.set(c.id, base);
+      if (c.className) classMap.set(c.className, base);
     });
 
     const transportMap = new Map<string, number>();
     vehicles.forEach((v) => {
-      const fee = parseInt(String(v.monthlyFee).replace(/\D/g, ''), 10) || 0;
-      transportMap.set(v.route, fee);
+      const numericFee = Number(v.monthlyFee);
+      const rawFee = Number.isFinite(numericFee)
+        ? numericFee
+        : parseFloat(String(v.monthlyFee || '').replace(/[^\d.]/g, '')) || 0;
+      transportMap.set(v.route, Math.max(0, Math.round(rawFee * 100) / 100));
     });
 
     const monthNames = [
