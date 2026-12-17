@@ -51,6 +51,7 @@ const Timetable: React.FC = () => {
     teacherId: ''
   });
   const [editingEntryExists, setEditingEntryExists] = useState(false);
+  const [isSavingTimetable, setIsSavingTimetable] = useState(false);
 
   const [days, setDays] = useState<{ name: string, isHoliday: boolean }[]>(DEFAULT_TIMETABLE_DAYS);
   const [periods, setPeriods] = useState<{ name: string, isBreak: boolean }[]>(DEFAULT_LECTURE_SLOTS);
@@ -140,6 +141,8 @@ const Timetable: React.FC = () => {
 
   const handleAssign = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSavingTimetable) return;
+    setIsSavingTimetable(true);
     try {
       await assignPeriod({
         classId: classFilter,
@@ -150,24 +153,35 @@ const Timetable: React.FC = () => {
       fetchTimetableAndStructure(classFilter);
     } catch (error) {
       console.error("Error assigning period", error);
+      alert('Failed to assign lecture. Please try again.');
+    } finally {
+      setIsSavingTimetable(false);
     }
   };
 
   const handleClearPeriod = async () => {
+    if (isSavingTimetable) return;
+    setIsSavingTimetable(true);
     try {
       await removePeriod(classFilter, assignment.day, assignment.periodIndex);
       setIsModalOpen(false);
       fetchTimetableAndStructure(classFilter);
     } catch (error) {
       console.error("Error clearing period", error);
+      alert('Failed to clear lecture. Please try again.');
+    } finally {
+      setIsSavingTimetable(false);
     }
   };
 
-  const saveStructure = async (newDays: { name: string, isHoliday: boolean }[], newPeriods: { name: string, isBreak: boolean }[]) => {
+  const saveStructure = async (newDays: { name: string, isHoliday: boolean }[], newPeriods: { name: string, isBreak: boolean }[]): Promise<boolean> => {
     try {
       await saveTimetableStructure(classFilter, { days: newDays, periods: newPeriods });
+      return true;
     } catch (error) {
       console.error("Error saving structure", error);
+      alert('Failed to save timetable structure. Please try again.');
+      return false;
     }
   };
 
@@ -186,28 +200,43 @@ const Timetable: React.FC = () => {
     setEditPeriodModalOpen(true);
   };
 
-  const handleSavePeriod = (e: React.FormEvent) => {
+  const handleSavePeriod = async (e: React.FormEvent) => {
     if (role === 'Student') return;
     e.preventDefault();
+    if (isSavingTimetable) return;
     const newPeriods = [...periods];
     if (editingPeriodIndex !== null) {
       newPeriods[editingPeriodIndex] = periodFormData;
     } else {
       newPeriods.push(periodFormData);
     }
-    setPeriods(newPeriods);
-    setEditPeriodModalOpen(false);
-    saveStructure(days, newPeriods);
+    setIsSavingTimetable(true);
+    try {
+      const ok = await saveStructure(days, newPeriods);
+      if (ok) {
+        setPeriods(newPeriods);
+        setEditPeriodModalOpen(false);
+      }
+    } finally {
+      setIsSavingTimetable(false);
+    }
   };
 
-  const handleDeletePeriod = () => {
+  const handleDeletePeriod = async () => {
     if (role === 'Student') return;
-    if (editingPeriodIndex === null) return;
+    if (editingPeriodIndex === null || isSavingTimetable) return;
     if (window.confirm("Delete this lecture? Assigned teachers in this column will be orphaned.")) {
       const newPeriods = periods.filter((_, i) => i !== editingPeriodIndex);
-      setPeriods(newPeriods);
-      setEditPeriodModalOpen(false);
-      saveStructure(days, newPeriods);
+      setIsSavingTimetable(true);
+      try {
+        const ok = await saveStructure(days, newPeriods);
+        if (ok) {
+          setPeriods(newPeriods);
+          setEditPeriodModalOpen(false);
+        }
+      } finally {
+        setIsSavingTimetable(false);
+      }
     }
   };
 
@@ -226,28 +255,43 @@ const Timetable: React.FC = () => {
     setEditDayModalOpen(true);
   };
 
-  const handleSaveDay = (e: React.FormEvent) => {
+  const handleSaveDay = async (e: React.FormEvent) => {
     if (role === 'Student') return;
     e.preventDefault();
+    if (isSavingTimetable) return;
     const newDays = [...days];
     if (editingDayIndex !== null) {
       newDays[editingDayIndex] = dayFormData;
     } else {
       newDays.push(dayFormData);
     }
-    setDays(newDays);
-    setEditDayModalOpen(false);
-    saveStructure(newDays, periods);
+    setIsSavingTimetable(true);
+    try {
+      const ok = await saveStructure(newDays, periods);
+      if (ok) {
+        setDays(newDays);
+        setEditDayModalOpen(false);
+      }
+    } finally {
+      setIsSavingTimetable(false);
+    }
   };
 
-  const handleDeleteDay = () => {
+  const handleDeleteDay = async () => {
     if (role === 'Student') return;
-    if (editingDayIndex === null) return;
+    if (editingDayIndex === null || isSavingTimetable) return;
     if (window.confirm("Delete this day? Assignments for this day will be orphaned.")) {
       const newDays = days.filter((_, i) => i !== editingDayIndex);
-      setDays(newDays);
-      setEditDayModalOpen(false);
-      saveStructure(newDays, periods);
+      setIsSavingTimetable(true);
+      try {
+        const ok = await saveStructure(newDays, periods);
+        if (ok) {
+          setDays(newDays);
+          setEditDayModalOpen(false);
+        }
+      } finally {
+        setIsSavingTimetable(false);
+      }
     }
   };
 
@@ -551,11 +595,11 @@ const Timetable: React.FC = () => {
           </div>
           <div style={{ display: 'flex', gap: '12px', marginTop: '16px', justifyContent: 'space-between' }}>
             {editingEntryExists ? (
-              <button type="button" className="btn-secondary" style={{ color: 'var(--danger)', borderColor: 'var(--danger)' }} onClick={handleClearPeriod}>Clear Lecture</button>
+              <button type="button" disabled={isSavingTimetable} className="btn-secondary" style={{ color: 'var(--danger)', borderColor: 'var(--danger)' }} onClick={handleClearPeriod}>Clear Lecture</button>
             ) : <div></div>}
             <div style={{ display: 'flex', gap: '12px' }}>
               <button type="button" className="btn-secondary" onClick={() => setIsModalOpen(false)}>Cancel</button>
-              <button type="submit" className="btn-primary">Save Lecture</button>
+              <button type="submit" disabled={isSavingTimetable} className="btn-primary">{isSavingTimetable ? 'Saving...' : 'Save Lecture'}</button>
             </div>
           </div>
         </form>
@@ -574,11 +618,11 @@ const Timetable: React.FC = () => {
           </div>
           <div style={{ display: 'flex', gap: '12px', marginTop: '16px', justifyContent: 'space-between' }}>
             {editingPeriodIndex !== null ? (
-              <button type="button" className="btn-secondary" style={{ color: 'var(--danger)', borderColor: 'var(--danger)' }} onClick={handleDeletePeriod}>Delete Lecture</button>
+              <button type="button" disabled={isSavingTimetable} className="btn-secondary" style={{ color: 'var(--danger)', borderColor: 'var(--danger)' }} onClick={handleDeletePeriod}>Delete Lecture</button>
             ) : <div></div>}
             <div style={{ display: 'flex', gap: '12px' }}>
               <button type="button" className="btn-secondary" onClick={() => setEditPeriodModalOpen(false)}>Cancel</button>
-              <button type="submit" className="btn-primary">Save</button>
+              <button type="submit" disabled={isSavingTimetable} className="btn-primary">{isSavingTimetable ? 'Saving...' : 'Save'}</button>
             </div>
           </div>
         </form>
@@ -597,11 +641,11 @@ const Timetable: React.FC = () => {
           </div>
           <div style={{ display: 'flex', gap: '12px', marginTop: '16px', justifyContent: 'space-between' }}>
             {editingDayIndex !== null ? (
-              <button type="button" className="btn-secondary" style={{ color: 'var(--danger)', borderColor: 'var(--danger)' }} onClick={handleDeleteDay}>Delete Day</button>
+              <button type="button" disabled={isSavingTimetable} className="btn-secondary" style={{ color: 'var(--danger)', borderColor: 'var(--danger)' }} onClick={handleDeleteDay}>Delete Day</button>
             ) : <div></div>}
             <div style={{ display: 'flex', gap: '12px' }}>
               <button type="button" className="btn-secondary" onClick={() => setEditDayModalOpen(false)}>Cancel</button>
-              <button type="submit" className="btn-primary">Save</button>
+              <button type="submit" disabled={isSavingTimetable} className="btn-primary">{isSavingTimetable ? 'Saving...' : 'Save'}</button>
             </div>
           </div>
         </form>

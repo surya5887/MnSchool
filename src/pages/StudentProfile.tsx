@@ -41,6 +41,8 @@ const getCroppedImg = (imageSrc: string, pixelCrop: any): Promise<File> => {
       const ctx = canvas.getContext('2d');
       if (!ctx) return reject('No 2d context');
 
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, TARGET_SIZE, TARGET_SIZE);
       ctx.drawImage(
         image,
         pixelCrop.x,
@@ -226,6 +228,7 @@ const StudentProfile: React.FC = () => {
 
 
   const [sendingTxnId, setSendingTxnId] = useState<string | null>(null);
+  const [isSubmittingTxn, setIsSubmittingTxn] = useState(false);
 
   const generatePdfBase64 = async (txn: any): Promise<string> => {
     return new Promise(async (resolve, reject) => {
@@ -254,15 +257,16 @@ const StudentProfile: React.FC = () => {
       const schoolLabel = settings?.schoolName || (settings as any)?.name || 'our school';
       let template = settings?.feeReceiptTemplate || `Dear Parent,\nWe have received a fee payment of Rs. {{amount}} for your ward {{name}}.\nPlease find the attached receipt.\nThank you.\n${schoolLabel}`;
 
+      const amtNum = Number(txn.amount) || 0;
       let message = template
-        .replace(/{{amount}}/g, txn.amount.toString())
+        .replace(/{{amount}}/g, amtNum.toString())
         .replace(/{{name}}/g, `${student.firstName} ${student.lastName}`);
 
-      const parsedDate = new Date(txn.date);
+      const formattedTxnDate = formatSafeDate(txn.date) || 'N/A';
       message += `\n\n*Receipt Details:*`;
-      message += `\nDate: ${isNaN(parsedDate.getTime()) ? 'N/A' : parsedDate.toLocaleDateString()}`;
+      message += `\nDate: ${formattedTxnDate}`;
       message += `\nDescription: ${txn.description}`;
-      message += `\nPaid: ₹${txn.amount}`;
+      message += `\nPaid: ₹${amtNum}`;
       if (txn.runningBalance !== undefined && txn.runningBalance > 0) {
         message += `\nPending Dues: ₹${txn.runningBalance}`;
       } else if (txn.runningBalance !== undefined && txn.runningBalance < 0) {
@@ -352,12 +356,18 @@ const StudentProfile: React.FC = () => {
 
   const handleRecordPayment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!id || !newPayment.amount) return;
+    if (isSubmittingTxn || !id) return;
+    const amt = Number(newPayment.amount);
+    if (!(amt > 0)) {
+      toast.error('Please enter a valid payment amount greater than 0');
+      return;
+    }
+    setIsSubmittingTxn(true);
     try {
       await addTransaction({
         type: 'Income',
         category: 'Fee Collection',
-        amount: Math.abs(Number(newPayment.amount)),
+        amount: Math.round(amt * 100) / 100,
         date: newPayment.date,
         description: newPayment.description || 'Fee Payment',
         paymentMethod: newPayment.paymentMethod,
@@ -368,8 +378,12 @@ const StudentProfile: React.FC = () => {
       setNewPayment({ amount: '', description: '', paymentMethod: 'Cash', date: getISTDateTimeLocalString() });
       const txns = await getTransactions({ studentId: id, session: student?.session || undefined });
       setTransactions(txns);
+      toast.success('Payment recorded!');
     } catch (error) {
       console.error("Error recording payment", error);
+      toast.error('Failed to record payment');
+    } finally {
+      setIsSubmittingTxn(false);
     }
   };
 
@@ -391,13 +405,18 @@ const StudentProfile: React.FC = () => {
 
   const handleAddCharge = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!id || !newFine.amount) return;
-
+    if (isSubmittingTxn || !id) return;
+    const amt = Number(newFine.amount);
+    if (!(amt > 0)) {
+      toast.error('Please enter a valid amount greater than 0');
+      return;
+    }
+    setIsSubmittingTxn(true);
     try {
       await addTransaction({
         type: newFine.type === 'Discount' ? 'Discount' : 'Charge',
         category: newFine.type === 'Discount' ? 'Discount' : 'Custom Fine / Charge',
-        amount: Math.abs(Number(newFine.amount)),
+        amount: Math.round(amt * 100) / 100,
         date: newFine.date,
         description: `[${newFine.type}] ${newFine.description}`,
         studentId: id,
@@ -407,8 +426,12 @@ const StudentProfile: React.FC = () => {
       setNewFine({ amount: '', description: '', type: 'Late Fine', date: getISTDateTimeLocalString() });
       const txns = await getTransactions({ studentId: id, session: student?.session || undefined });
       setTransactions(txns);
+      toast.success(newFine.type === 'Discount' ? 'Discount applied!' : 'Charge recorded!');
     } catch (error) {
       console.error("Error adding charge", error);
+      toast.error('Failed to add charge or discount');
+    } finally {
+      setIsSubmittingTxn(false);
     }
   };
 
@@ -416,16 +439,21 @@ const StudentProfile: React.FC = () => {
 
   const handleEditTransaction = async (e: React.FormEvent) => {
     e.preventDefault();
-    const isValid = await verifyAdminPassword(editTxnPassword);
-    if (!isValid) {
-      setEditTxnError('Incorrect admin password.');
+    if (isSubmittingTxn || !editTxnData || !editTxnData.id) return;
+    const amt = Number(editTxnData.amount);
+    if (!(amt > 0)) {
+      setEditTxnError('Amount must be greater than 0.');
       return;
     }
-    if (!editTxnData || !editTxnData.id) return;
-
+    setIsSubmittingTxn(true);
     try {
+      const isValid = await verifyAdminPassword(editTxnPassword);
+      if (!isValid) {
+        setEditTxnError('Incorrect admin password.');
+        return;
+      }
       await updateTransaction(editTxnData.id, {
-        amount: Number(editTxnData.amount),
+        amount: Math.round(amt * 100) / 100,
         description: editTxnData.description,
         date: editTxnData.date
       });
@@ -435,29 +463,38 @@ const StudentProfile: React.FC = () => {
       setEditTxnError('');
       const txns = await getTransactions({ studentId: id!, session: student?.session || undefined });
       setTransactions(txns);
+      toast.success('Transaction updated!');
     } catch (error) {
       console.error(error);
       setEditTxnError('Failed to update transaction.');
+    } finally {
+      setIsSubmittingTxn(false);
     }
   };
 
   const handleDeleteTransaction = async (e: React.FormEvent) => {
     e.preventDefault();
-    const isValid = await verifyAdminPassword(deleteTxnPassword);
-    if (!isValid) {
-      setDeleteTxnError('Incorrect admin password.');
-      return;
-    }
-    if (!deleteTxnId) return;
+    if (isSubmittingTxn || !deleteTxnId) return;
+    setIsSubmittingTxn(true);
     try {
+      const isValid = await verifyAdminPassword(deleteTxnPassword);
+      if (!isValid) {
+        setDeleteTxnError('Incorrect admin password.');
+        return;
+      }
       await deleteTransaction(deleteTxnId);
       setIsDeleteTxnModalOpen(false);
       setDeleteTxnId(null);
       setDeleteTxnPassword('');
+      setDeleteTxnError('');
       const txns = await getTransactions({ studentId: id!, session: student?.session || undefined });
       setTransactions(txns);
+      toast.success('Transaction deleted!');
     } catch (error) {
       console.error("Error deleting transaction", error);
+      setDeleteTxnError('Failed to delete transaction.');
+    } finally {
+      setIsSubmittingTxn(false);
     }
   };
 
@@ -572,17 +609,28 @@ const StudentProfile: React.FC = () => {
 
   const studentSpecificRecords = attendanceRecords.filter(r => r.records[id!] === 'Present' || r.records[id!] === 'Absent');
 
-  const sortedTransactions = [...transactions].sort((a, b) => (new Date(a.date).getTime() || 0) - (new Date(b.date).getTime() || 0));
+  const parseTxnTime = (raw?: string) => {
+    if (!raw) return 0;
+    const s = String(raw).trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+      const [y, m, d] = s.split('-').map(Number);
+      return new Date(y, m - 1, d).getTime();
+    }
+    return new Date(s).getTime() || 0;
+  };
+  const sortedTransactions = [...transactions].sort((a, b) => parseTxnTime(a.date) - parseTxnTime(b.date));
 
   let currentBal = 0;
   const ledgerRows = sortedTransactions.map(t => {
-    if (t.type === 'Charge') currentBal += t.amount;
-    else if (t.type === 'Income' || t.type === 'Discount') currentBal -= t.amount;
+    const amt = Number(t.amount) || 0;
+    if (t.type === 'Charge') currentBal += amt;
+    else if (t.type === 'Income' || t.type === 'Discount') currentBal -= amt;
+    currentBal = Math.round(currentBal * 100) / 100;
     return { ...t, runningBalance: currentBal };
   });
 
-  const currentDue = currentBal > 0 ? currentBal : 0;
-  const currentAdvance = currentBal < 0 ? Math.abs(currentBal) : 0;
+  const currentDue = currentBal > 0 ? Math.round(currentBal * 100) / 100 : 0;
+  const currentAdvance = currentBal < 0 ? Math.round(Math.abs(currentBal) * 100) / 100 : 0;
 
   const availableMonths = Array.from(new Set(ledgerRows.map(t => (t.date || '').substring(0, 7)).filter(m => /^\d{4}-\d{2}$/.test(m)))).sort().reverse();
 
@@ -830,10 +878,14 @@ const StudentProfile: React.FC = () => {
                 ) : (
                   displayedRows.map(row => (
                     <tr key={row.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
-                      <td style={{ whiteSpace: 'nowrap', padding: '16px' }}>{new Date(row.date).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</td>
+                      <td style={{ whiteSpace: 'nowrap', padding: '16px' }}>
+                        {/^\d{4}-\d{2}-\d{2}$/.test(String(row.date || '').trim())
+                          ? formatSafeDate(row.date, undefined, { dateStyle: 'medium' })
+                          : new Date(row.date).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}
+                      </td>
                       <td style={{ padding: '16px', fontWeight: 500 }}>{row.description || row.category}</td>
-                      <td style={{ color: '#ef4444', fontWeight: row.type === 'Charge' ? 700 : 400, padding: '16px' }}>{row.type === 'Charge' ? `₹${row.amount}` : '-'}</td>
-                      <td style={{ color: '#10b981', fontWeight: row.type !== 'Charge' ? 700 : 400, padding: '16px' }}>{row.type !== 'Charge' ? `₹${row.amount}` : '-'}</td>
+                      <td style={{ color: '#ef4444', fontWeight: row.type === 'Charge' ? 700 : 400, padding: '16px' }}>{row.type === 'Charge' ? `₹${(Number(row.amount) || 0).toLocaleString()}` : '-'}</td>
+                      <td style={{ color: '#10b981', fontWeight: row.type !== 'Charge' ? 700 : 400, padding: '16px' }}>{row.type !== 'Charge' ? `₹${(Number(row.amount) || 0).toLocaleString()}` : '-'}</td>
                       <td style={{ padding: '16px' }}>
                         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                           {row.type !== 'Charge' && (
@@ -1292,7 +1344,7 @@ const StudentProfile: React.FC = () => {
           </div>
           <div style={{ display: 'flex', gap: '12px', marginTop: '16px' }}>
             <button type="button" className="btn-secondary" onClick={() => setIsPaymentModalOpen(false)}>Cancel</button>
-            <button type="submit" className="btn-primary" style={{ background: 'var(--success)' }}>Receive Payment</button>
+            <button type="submit" disabled={isSubmittingTxn} className="btn-primary" style={{ background: 'var(--success)' }}>{isSubmittingTxn ? 'Saving...' : 'Receive Payment'}</button>
           </div>
         </form>
       </Modal>
@@ -1345,7 +1397,7 @@ const StudentProfile: React.FC = () => {
           </div>
           <div style={{ display: 'flex', gap: '12px', marginTop: '16px' }}>
             <button type="button" className="btn-secondary" onClick={() => setIsFineModalOpen(false)}>Cancel</button>
-            <button type="submit" className="btn-primary" style={{ background: 'var(--danger)' }}>Record Entry</button>
+            <button type="submit" disabled={isSubmittingTxn} className="btn-primary" style={{ background: 'var(--danger)' }}>{isSubmittingTxn ? 'Saving...' : 'Record Entry'}</button>
           </div>
         </form>
       </Modal>
@@ -1364,7 +1416,7 @@ const StudentProfile: React.FC = () => {
           </div>
           <div style={{ display: 'flex', gap: '12px', marginTop: '16px' }}>
             <button type="button" className="btn-secondary" onClick={() => setIsDeleteTxnModalOpen(false)}>Cancel</button>
-            <button type="submit" className="btn-primary" style={{ background: 'var(--danger)' }}>Delete Transaction</button>
+            <button type="submit" disabled={isSubmittingTxn} className="btn-primary" style={{ background: 'var(--danger)' }}>{isSubmittingTxn ? 'Deleting...' : 'Delete Transaction'}</button>
           </div>
         </form>
       </Modal>
@@ -1392,7 +1444,7 @@ const StudentProfile: React.FC = () => {
             </div>
             <div style={{ display: 'flex', gap: '12px', marginTop: '16px' }}>
               <button type="button" className="btn-secondary" onClick={() => setIsEditTxnModalOpen(false)}>Cancel</button>
-              <button type="submit" className="btn-primary" style={{ background: '#d97706' }}>Save Changes</button>
+              <button type="submit" disabled={isSubmittingTxn} className="btn-primary" style={{ background: '#d97706' }}>{isSubmittingTxn ? 'Saving...' : 'Save Changes'}</button>
             </div>
           </form>
         )}

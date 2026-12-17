@@ -184,34 +184,38 @@ const Dashboard: React.FC = () => {
     if (timeRange === '6m') cutoff = new Date(now.getTime() - 180 * 24 * 60 * 60 * 1000);
     if (timeRange === '1y') cutoff = new Date(now.getTime() - 365 * 24 * 60 * 60 * 1000);
 
-    const filteredTxns = transactions.filter(t => new Date(t.date) >= cutoff);
-    const filteredStudents = students.filter(s => s.createdAt ? new Date(s.createdAt) >= cutoff : true);
+    const round2 = (n: number) => Math.round(n * 100) / 100;
+    const filteredTxns = transactions.filter(t => parseLocalDateSafe(t.date) >= cutoff);
+    const filteredStudents = students.filter(s => s.createdAt ? parseLocalDateSafe(s.createdAt) >= cutoff : true);
     
     // Financial Metrics
     let totalIncome = 0;
     let totalExpense = 0;
-    const revenueMap = new Map();
+    const revenueMap = new Map<string, number>();
 
-    const dateMap = new Map();
+    const dateMap = new Map<string, { name: string; Income: number; Expense: number }>();
     filteredTxns.forEach(t => {
+      const amt = Number(t.amount) || 0;
       if (t.type === 'Income') {
-         totalIncome += t.amount;
+         totalIncome += amt;
          const method = t.paymentMethod || 'Cash';
-         revenueMap.set(method, (revenueMap.get(method) || 0) + t.amount);
+         revenueMap.set(method, round2((revenueMap.get(method) || 0) + amt));
       }
-      if (t.type === 'Expense') totalExpense += t.amount;
+      if (t.type === 'Expense') totalExpense += amt;
 
-      const dateObj = new Date(t.date);
+      const dateObj = parseLocalDateSafe(t.date);
       if (isNaN(dateObj.getTime())) return;
       const key = (timeRange === '6m' || timeRange === '1y' || timeRange === 'all') 
         ? `${dateObj.getFullYear()}-${String(dateObj.getMonth() + 1).padStart(2, '0')}`
         : toLocalDateStr(dateObj);
 
       if (!dateMap.has(key)) dateMap.set(key, { name: key, Income: 0, Expense: 0 });
-      const entry = dateMap.get(key);
-      if (t.type === 'Income') entry.Income += t.amount;
-      if (t.type === 'Expense') entry.Expense += t.amount;
+      const entry = dateMap.get(key)!;
+      if (t.type === 'Income') entry.Income = round2(entry.Income + amt);
+      if (t.type === 'Expense') entry.Expense = round2(entry.Expense + amt);
     });
+    totalIncome = round2(totalIncome);
+    totalExpense = round2(totalExpense);
 
     const chartData = Array.from(dateMap.values()).sort((a, b) => a.name.localeCompare(b.name));
     const revenueData = Array.from(revenueMap.entries()).map(([k, v]) => ({ name: k, value: v })).filter(d => d.value > 0);
@@ -279,28 +283,41 @@ const Dashboard: React.FC = () => {
     };
   }, [transactions, students, classes, staff, todayAttendance, timeRange, isTeacher]);
 
+  function parseLocalDateSafe(raw?: string): Date {
+    if (!raw) return new Date(NaN);
+    const trimmed = String(raw).trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+      const [y, m, d] = trimmed.split('-').map(Number);
+      return new Date(y, m - 1, d);
+    }
+    return new Date(trimmed);
+  }
+
   // General Metrics
   const today = toLocalDateStr();
-  const todaysCollection = transactions
-    .filter(t => t.type === 'Income' && (t.date || '').startsWith(today))
-    .reduce((sum, t) => sum + t.amount, 0);
+  const todaysCollection = Math.round(
+    transactions
+      .filter(t => t.type === 'Income' && (t.date || '').startsWith(today))
+      .reduce((sum, t) => sum + (Number(t.amount) || 0), 0) * 100
+  ) / 100;
 
   const totalPendingDues = useMemo(() => {
     if (isTeacher) return 0;
     const balMap = new Map<string, number>();
     transactions.forEach(t => {
       if (!t.studentId) return;
+      const amt = Number(t.amount) || 0;
       const prev = balMap.get(t.studentId) || 0;
-      if (t.type === 'Charge') balMap.set(t.studentId, prev + t.amount);
-      else if (t.type === 'Income' || t.type === 'Discount') balMap.set(t.studentId, prev - t.amount);
+      if (t.type === 'Charge') balMap.set(t.studentId, prev + amt);
+      else if (t.type === 'Income' || t.type === 'Discount') balMap.set(t.studentId, prev - amt);
     });
     let total = 0;
     students.forEach(student => {
       if (student.status === 'Inactive' || !student.id) return;
-      const bal = balMap.get(student.id) || 0;
+      const bal = Math.round((balMap.get(student.id) || 0) * 100) / 100;
       if (bal > 0) total += bal;
     });
-    return total;
+    return Math.round(total * 100) / 100;
   }, [isTeacher, students, transactions]);
 
   const recentActivities = transactions.slice(0, 5).map(t => {
@@ -309,8 +326,8 @@ const Dashboard: React.FC = () => {
     else if (t.type === 'Charge') actionLabel = 'Dues Generated';
     else if (t.type === 'Expense') actionLabel = 'Expense Logged';
     else if (t.type === 'Discount') actionLabel = 'Discount Given';
-    const d = new Date(t.date);
-    return { time: isNaN(d.getTime()) ? 'N/A' : d.toLocaleDateString(), action: actionLabel, details: `${t.description} (₹${t.amount})` };
+    const d = parseLocalDateSafe(t.date);
+    return { time: isNaN(d.getTime()) ? 'N/A' : d.toLocaleDateString(), action: actionLabel, details: `${t.description} (₹${(Number(t.amount) || 0).toLocaleString()})` };
   });
 
   // Teacher Logic
@@ -542,7 +559,7 @@ const Dashboard: React.FC = () => {
                 </div>
                 <div style={{ background: 'white', padding: '24px', borderRadius: '20px', border: '1px solid var(--glass-border)', boxShadow: '0 4px 15px rgba(0,0,0,0.03)' }}>
                   <div style={{ fontSize: '0.85rem', color: '#4338ca', textTransform: 'uppercase', fontWeight: 700, marginBottom: '8px', display: 'flex', alignItems: 'center', gap: '8px' }}><Activity size={16}/> Net Profit</div>
-                  <div style={{ fontSize: '2.4rem', fontWeight: 800, color: '#4338ca' }}>₹{(analyticsData.totalIncome - analyticsData.totalExpense).toLocaleString()}</div>
+                  <div style={{ fontSize: '2.4rem', fontWeight: 800, color: '#4338ca' }}>₹{(Math.round((analyticsData.totalIncome - analyticsData.totalExpense) * 100) / 100).toLocaleString()}</div>
                 </div>
                 <div style={{ background: 'white', padding: '24px', borderRadius: '20px', border: '1px solid var(--glass-border)', boxShadow: '0 4px 15px rgba(0,0,0,0.03)' }}>
                   <div style={{ fontSize: '0.85rem', color: '#b45309', textTransform: 'uppercase', fontWeight: 700, marginBottom: '8px', display: 'flex', alignItems: 'center', gap: '8px' }}><Users size={16}/> New Admissions</div>

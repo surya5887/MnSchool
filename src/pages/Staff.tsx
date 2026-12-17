@@ -45,6 +45,7 @@ const Staff: React.FC = () => {
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
   const [deletePassword, setDeletePassword] = useState('');
   const [deleteError, setDeleteError] = useState('');
+  const [isDeleting, setIsDeleting] = useState(false);
 
   const fetchStaff = async () => {
     try {
@@ -102,13 +103,15 @@ const Staff: React.FC = () => {
 
   const handleDelete = async (e: React.FormEvent) => {
     e.preventDefault();
-    const isValid = await verifyAdminPassword(deletePassword);
-      if (!isValid) {
-      setDeleteError('Invalid admin password');
-      return;
-    }
-    setDeleteError('');
+    if (isDeleting) return;
+    setIsDeleting(true);
     try {
+      const isValid = await verifyAdminPassword(deletePassword);
+      if (!isValid) {
+        setDeleteError('Invalid admin password');
+        return;
+      }
+      setDeleteError('');
       await deleteStaffBatch(staffToDelete);
       setStaffToDelete([]);
       setIsDeleteModalOpen(false);
@@ -116,6 +119,8 @@ const Staff: React.FC = () => {
       fetchStaff();
     } catch (error) {
       setDeleteError('Failed to delete staff');
+    } finally {
+      setIsDeleting(false);
     }
   };
 
@@ -482,7 +487,7 @@ const Staff: React.FC = () => {
           </div>
           <div style={{ display: 'flex', gap: '12px', marginTop: '16px' }}>
             <button type="button" className="btn-secondary" onClick={() => setIsDeleteModalOpen(false)}>Cancel</button>
-            <button type="submit" className="btn-primary" style={{ background: 'var(--danger)' }}>Confirm Delete</button>
+            <button type="submit" disabled={isDeleting} className="btn-primary" style={{ background: 'var(--danger)' }}>{isDeleting ? 'Deleting...' : 'Confirm Delete'}</button>
           </div>
         </form>
       </Modal>

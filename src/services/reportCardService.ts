@@ -25,13 +25,19 @@ export const saveReportCardMeta = async (data: ReportCardMetaData) => {
     const querySnapshot = await getDocs(q);
     const existingDoc = querySnapshot.docs.find((d) => d.data().session === data.session);
 
+    const { id: _ignoredId, ...rest } = data;
+    const cleanPayload: Record<string, any> = {};
+    Object.entries(rest).forEach(([k, v]) => {
+      if (v !== undefined) cleanPayload[k] = v;
+    });
+
     let savedId: string;
     if (existingDoc) {
       const docRef = doc(db, REPORT_CARD_META_COLLECTION, existingDoc.id);
-      await updateDoc(docRef, data as any);
+      await updateDoc(docRef, cleanPayload);
       savedId = existingDoc.id;
     } else {
-      const docRef = await addDoc(collection(db, REPORT_CARD_META_COLLECTION), data as any);
+      const docRef = await addDoc(collection(db, REPORT_CARD_META_COLLECTION), cleanPayload);
       savedId = docRef.id;
     }
     await invalidateCachePrefix('report_meta:');

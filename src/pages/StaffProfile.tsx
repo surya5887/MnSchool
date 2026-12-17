@@ -63,6 +63,8 @@ const StaffProfile: React.FC = () => {
   const [isDeleteTxnModalOpen, setIsDeleteTxnModalOpen] = useState(false);
   const [deleteTxnPassword, setDeleteTxnPassword] = useState('');
   const [deleteTxnError, setDeleteTxnError] = useState('');
+  const [isDeletingStaff, setIsDeletingStaff] = useState(false);
+  const [isSubmittingTxn, setIsSubmittingTxn] = useState(false);
 
   const fetchStaffData = async () => {
     if (!id) return;
@@ -79,12 +81,22 @@ const StaffProfile: React.FC = () => {
     }
   };
 
+  const parseDateMs = (raw?: string) => {
+    if (!raw) return 0;
+    const s = String(raw).trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+      const [y, m, d] = s.split('-').map(Number);
+      return new Date(y, m - 1, d).getTime();
+    }
+    return new Date(s).getTime() || 0;
+  };
+
   const fetchLedger = async () => {
     if (!id) return;
     try {
       const data = await getTransactions({ staffId: id });
-      data.sort((a, b) => (new Date(b.date).getTime() || 0) - (new Date(a.date).getTime() || 0));
-      setTransactions(data);
+      const sorted = [...data].sort((a, b) => parseDateMs(b.date) - parseDateMs(a.date));
+      setTransactions(sorted);
     } catch (error) {
       console.error('Error fetching ledger', error);
     }
@@ -111,7 +123,12 @@ const StaffProfile: React.FC = () => {
         newDocs.push({ name: file.name, url });
       }
 
-      const updatedData = { ...editData, photoUrl, documents: newDocs };
+      const updatedData = {
+        ...editData,
+        salary: Math.max(0, Number(editData.salary) || 0),
+        photoUrl,
+        documents: newDocs,
+      };
       if (!updatedData.password || updatedData.password.startsWith('$2a$') || updatedData.password.startsWith('$2b$')) {
         delete updatedData.password;
       }
@@ -131,58 +148,76 @@ const StaffProfile: React.FC = () => {
 
   const handleDeleteStaff = async (e: React.FormEvent) => {
     e.preventDefault();
-    const isValid = await verifyAdminPassword(deletePassword);
-      if (!isValid) {
-      setDeleteError('Incorrect admin password.');
-      return;
-    }
-    if (!id) return;
+    if (isDeletingStaff || !id) return;
+    setIsDeletingStaff(true);
     try {
+      const isValid = await verifyAdminPassword(deletePassword);
+      if (!isValid) {
+        setDeleteError('Incorrect admin password.');
+        return;
+      }
       await deleteStaff(id);
       navigate('/staff');
     } catch (err) {
       console.error('Error deleting staff', err);
+      setDeleteError('Failed to delete staff member.');
+    } finally {
+      setIsDeletingStaff(false);
     }
   };
 
   const handleAddTransaction = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!id || !newTxn.amount || !newTxn.description) return;
+    if (isSubmittingTxn || !id || !newTxn.description.trim()) return;
+    const amt = Number(newTxn.amount);
+    if (!(amt > 0)) {
+      toast.error('Please enter a valid amount greater than 0');
+      return;
+    }
+    setIsSubmittingTxn(true);
     try {
       await addTransaction({
         type: newTxn.type as 'Income' | 'Expense',
-        amount: Number(newTxn.amount),
-        description: newTxn.description,
+        amount: Math.round(amt * 100) / 100,
+        description: newTxn.description.trim(),
         category: newTxn.category,
         date: newTxn.date,
         staffId: id
       });
       setIsPaymentModalOpen(false);
       setNewTxn({ type: 'Expense', category: 'Salary', description: '', amount: '', date: getISTDateTimeLocalString() });
+      toast.success('Transaction recorded');
       fetchLedger();
     } catch (err) {
       console.error('Error adding transaction', err);
+      toast.error('Failed to add transaction');
+    } finally {
+      setIsSubmittingTxn(false);
     }
   };
 
   const handleDeleteTransaction = async (e: React.FormEvent) => {
     e.preventDefault();
-    const isValid = await verifyAdminPassword(deleteTxnPassword);
-      if (!isValid) {
-      setDeleteTxnError('Incorrect admin password.');
-      return;
-    }
-    if (!deleteTxnId) return;
-    
+    if (isSubmittingTxn || !deleteTxnId) return;
+    setIsSubmittingTxn(true);
     try {
+      const isValid = await verifyAdminPassword(deleteTxnPassword);
+      if (!isValid) {
+        setDeleteTxnError('Incorrect admin password.');
+        return;
+      }
       await deleteTransaction(deleteTxnId);
       setIsDeleteTxnModalOpen(false);
       setDeleteTxnId(null);
       setDeleteTxnPassword('');
       setDeleteTxnError('');
+      toast.success('Transaction deleted');
       fetchLedger();
     } catch (err) {
       console.error('Error deleting transaction', err);
+      setDeleteTxnError('Failed to delete transaction.');
+    } finally {
+      setIsSubmittingTxn(false);
     }
   };
 
@@ -442,16 +477,18 @@ const StaffProfile: React.FC = () => {
                   ) : displayedRows.map((t) => (
                     <tr key={t.id}>
                       <td style={{ fontSize: '0.9rem', color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
-                        {new Date(t.date).toLocaleString([], { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
+                        {/^\d{4}-\d{2}-\d{2}$/.test(String(t.date || '').trim())
+                          ? new Date(parseDateMs(t.date)).toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' })
+                          : new Date(t.date).toLocaleString([], { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}
                       </td>
                       <td style={{ fontWeight: 500 }}>
                         {t.description}
                       </td>
                       <td style={{ textAlign: 'right', color: 'var(--success)', fontWeight: 600 }}>
-                        {t.type === 'Income' || t.type === 'Discount' ? `₹${t.amount}` : '-'}
+                        {t.type === 'Income' || t.type === 'Discount' ? `₹${(Number(t.amount) || 0).toLocaleString()}` : '-'}
                       </td>
                       <td style={{ textAlign: 'right', color: 'var(--danger)', fontWeight: 600 }}>
-                        {t.type === 'Expense' || t.type === 'Charge' ? `₹${t.amount}` : '-'}
+                        {t.type === 'Expense' || t.type === 'Charge' ? `₹${(Number(t.amount) || 0).toLocaleString()}` : '-'}
                       </td>
                       {['Admin', 'Principal', 'Manager', 'Super Admin'].includes(role) && (
                         <td style={{ textAlign: 'center' }}>
@@ -482,7 +519,7 @@ const StaffProfile: React.FC = () => {
           </div>
           <div style={{ display: 'flex', gap: '12px', marginTop: '16px' }}>
             <button type="button" className="btn-secondary" onClick={() => { setIsDeleteModalOpen(false); setDeletePassword(''); setDeleteError(''); }}>Cancel</button>
-            <button type="submit" className="btn-primary" style={{ background: 'var(--danger)' }}>Confirm Delete</button>
+            <button type="submit" disabled={isDeletingStaff} className="btn-primary" style={{ background: 'var(--danger)' }}>{isDeletingStaff ? 'Deleting...' : 'Confirm Delete'}</button>
           </div>
         </form>
       </Modal>
@@ -522,7 +559,7 @@ const StaffProfile: React.FC = () => {
           </div>
           <div style={{ display: 'flex', gap: '12px', marginTop: '16px' }}>
             <button type="button" className="btn-secondary" onClick={() => setIsPaymentModalOpen(false)}>Cancel</button>
-            <button type="submit" className="btn-primary" style={{ background: 'var(--success)' }}>Record Entry</button>
+            <button type="submit" disabled={isSubmittingTxn} className="btn-primary" style={{ background: 'var(--success)' }}>{isSubmittingTxn ? 'Saving...' : 'Record Entry'}</button>
           </div>
         </form>
       </Modal>
@@ -540,7 +577,7 @@ const StaffProfile: React.FC = () => {
           </div>
           <div style={{ display: 'flex', gap: '12px', marginTop: '16px' }}>
             <button type="button" className="btn-secondary" onClick={() => { setIsDeleteTxnModalOpen(false); setDeleteTxnId(null); setDeleteTxnPassword(''); setDeleteTxnError(''); }}>Cancel</button>
-            <button type="submit" className="btn-primary" style={{ background: 'var(--danger)' }}>Confirm Delete</button>
+            <button type="submit" disabled={isSubmittingTxn} className="btn-primary" style={{ background: 'var(--danger)' }}>{isSubmittingTxn ? 'Deleting...' : 'Confirm Delete'}</button>
           </div>
         </form>
       </Modal>

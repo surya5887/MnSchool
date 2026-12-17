@@ -38,6 +38,8 @@ const Students: React.FC = () => {
   const [studentToDelete, setStudentToDelete] = useState<string[]>([]);
   const [deletePassword, setDeletePassword] = useState('');
   const [deleteError, setDeleteError] = useState('');
+  const [isAddingClass, setIsAddingClass] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   const fetchData = async () => {
     setLoading(true);
@@ -70,7 +72,8 @@ const Students: React.FC = () => {
 
   const handleAddClass = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newClassData.className || !newClassData.sections) return;
+    if (isAddingClass || !newClassData.className || !newClassData.sections) return;
+    setIsAddingClass(true);
     try {
       const trimmedClassName = newClassData.className.trim().toUpperCase();
       const sectionsArray = Array.from(new Set(newClassData.sections.split(',').map(s => s.trim().toUpperCase()).filter(s => s)));
@@ -90,29 +93,34 @@ const Students: React.FC = () => {
       fetchData();
     } catch (error) {
       console.error("Error adding class", error);
+      alert('Failed to add class. Please try again.');
+    } finally {
+      setIsAddingClass(false);
     }
   };
 
   const handleSecureDelete = async (e: React.FormEvent) => {
     e.preventDefault();
-    const isValid = await verifyAdminPassword(deletePassword);
+    if (isDeleting || studentToDelete.length === 0) return;
+    setIsDeleting(true);
+    try {
+      const isValid = await verifyAdminPassword(deletePassword);
       if (!isValid) {
-      setDeleteError('Incorrect admin password.');
-      return;
-    }
-    
-    if (studentToDelete.length > 0) {
-      try {
-        await deleteStudentsBatch(studentToDelete);
-        setDeleteModalOpen(false);
-        setStudentToDelete([]);
-        setSelectedStudents([]);
-        setDeletePassword('');
-        setDeleteError('');
-        fetchData();
-      } catch (err) {
-        console.error("Error deleting student", err);
+        setDeleteError('Incorrect admin password.');
+        return;
       }
+      await deleteStudentsBatch(studentToDelete);
+      setDeleteModalOpen(false);
+      setStudentToDelete([]);
+      setSelectedStudents([]);
+      setDeletePassword('');
+      setDeleteError('');
+      fetchData();
+    } catch (err) {
+      console.error("Error deleting student", err);
+      setDeleteError('Failed to delete student(s). Please try again.');
+    } finally {
+      setIsDeleting(false);
     }
   };
 
@@ -465,7 +473,7 @@ const Students: React.FC = () => {
           </div>
           <div style={{ display: 'flex', gap: '12px', marginTop: '16px' }}>
             <button type="button" className="btn-secondary" onClick={() => setClassModalOpen(false)}>Cancel</button>
-            <button type="submit" className="btn-primary">Add Class</button>
+            <button type="submit" disabled={isAddingClass} className="btn-primary">{isAddingClass ? 'Adding...' : 'Add Class'}</button>
           </div>
         </form>
       </Modal>
@@ -491,7 +499,7 @@ const Students: React.FC = () => {
           </div>
           <div style={{ display: 'flex', gap: '12px', marginTop: '16px' }}>
             <button type="button" className="btn-secondary" onClick={() => { setDeleteModalOpen(false); setDeletePassword(''); setDeleteError(''); }}>Cancel</button>
-            <button type="submit" className="btn-primary" style={{ background: 'var(--danger)' }}>Confirm Delete</button>
+            <button type="submit" disabled={isDeleting} className="btn-primary" style={{ background: 'var(--danger)' }}>{isDeleting ? 'Deleting...' : 'Confirm Delete'}</button>
           </div>
         </form>
       </Modal>

@@ -38,16 +38,22 @@ const Transport: React.FC = () => {
   
   const [adminPassword, setAdminPassword] = useState('');
   const [passwordError, setPasswordError] = useState('');
+  const [isSavingVehicle, setIsSavingVehicle] = useState(false);
+  const [isLoggingExpense, setIsLoggingExpense] = useState(false);
+  const [isDeletingTxn, setIsDeletingTxn] = useState(false);
+  const [isEditingTxn, setIsEditingTxn] = useState(false);
+  const [deletingVehicleId, setDeletingVehicleId] = useState<string | null>(null);
 
   const handleDeleteTxn = async (e: React.FormEvent) => {
     e.preventDefault();
-    const isValid = await verifyAdminPassword(adminPassword);
-      if (!isValid) {
-      setPasswordError('Incorrect admin password.');
-      return;
-    }
-    if (!deleteTxnId) return;
+    if (isDeletingTxn || !deleteTxnId) return;
+    setIsDeletingTxn(true);
     try {
+      const isValid = await verifyAdminPassword(adminPassword);
+      if (!isValid) {
+        setPasswordError('Incorrect admin password.');
+        return;
+      }
       await deleteTransaction(deleteTxnId);
       toast.success('Transaction deleted');
       setIsDeleteTxnModalOpen(false);
@@ -57,19 +63,27 @@ const Transport: React.FC = () => {
       fetchData();
     } catch (err) {
       toast.error('Failed to delete transaction');
+    } finally {
+      setIsDeletingTxn(false);
     }
   };
 
   const handleEditTxn = async (e: React.FormEvent) => {
     e.preventDefault();
-    const isValid = await verifyAdminPassword(adminPassword);
-      if (!isValid) {
-      setPasswordError('Incorrect admin password.');
+    if (isEditingTxn || !editTxnData || !editTxnData.id) return;
+    const amt = Number(editTxnData.amount);
+    if (!(amt > 0)) {
+      setPasswordError('Amount must be greater than 0.');
       return;
     }
-    if (!editTxnData || !editTxnData.id) return;
+    setIsEditingTxn(true);
     try {
-      await updateTransaction(editTxnData.id, editTxnData);
+      const isValid = await verifyAdminPassword(adminPassword);
+      if (!isValid) {
+        setPasswordError('Incorrect admin password.');
+        return;
+      }
+      await updateTransaction(editTxnData.id, { ...editTxnData, amount: Math.round(amt * 100) / 100 });
       toast.success('Transaction updated');
       setIsEditTxnModalOpen(false);
       setEditTxnData(null);
@@ -78,6 +92,8 @@ const Transport: React.FC = () => {
       fetchData();
     } catch (err) {
       toast.error('Failed to update transaction');
+    } finally {
+      setIsEditingTxn(false);
     }
   };
 
@@ -113,11 +129,13 @@ const Transport: React.FC = () => {
 
   const handleSaveVehicle = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSavingVehicle) return;
+    setIsSavingVehicle(true);
     try {
       const normalizedVehicle = {
         ...vehicleForm,
         capacity: Math.max(0, Number(vehicleForm.capacity) || 0),
-        monthlyFee: Math.max(0, Number(vehicleForm.monthlyFee) || 0),
+        monthlyFee: Math.max(0, Math.round((Number(vehicleForm.monthlyFee) || 0) * 100) / 100),
       };
       if (editingId) {
         await updateVehicle(editingId, normalizedVehicle);
@@ -126,31 +144,42 @@ const Transport: React.FC = () => {
       }
       setIsVehicleModalOpen(false);
       setEditingId(null);
+      toast.success(editingId ? 'Vehicle updated' : 'Vehicle added');
       fetchData();
     } catch (error) {
       console.error(error);
-      alert('Error saving vehicle');
+      toast.error('Error saving vehicle');
+    } finally {
+      setIsSavingVehicle(false);
     }
   };
 
   const handleLogExpense = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isLoggingExpense) return;
     if (!expenseForm.vehicleId) return toast.error('Select a vehicle');
+    const amt = Number(expenseForm.amount);
+    if (!(amt > 0)) return toast.error('Enter a valid amount greater than 0');
+    const v = vehicles.find(v => v.id === expenseForm.vehicleId);
+    if (!v) return toast.error('Selected vehicle not found');
+    setIsLoggingExpense(true);
     try {
-      const v = vehicles.find(v => v.id === expenseForm.vehicleId);
-      if(!v) return;
-      await logTransportExpense(v.id!, v.vehicleNo, expenseForm.amount, expenseForm.category, expenseForm.description, new Date().toLocaleDateString('en-CA'));
+      await logTransportExpense(v.id!, v.vehicleNo, Math.round(amt * 100) / 100, expenseForm.category, expenseForm.description, new Date().toLocaleDateString('en-CA'));
       setIsExpenseModalOpen(false);
       toast.success('Expense logged successfully to Master Ledger!');
       fetchData();
     } catch (error) {
       console.error(error);
       toast.error('Error logging expense');
+    } finally {
+      setIsLoggingExpense(false);
     }
   };
 
   const handleDelete = async (id: string) => {
+    if (deletingVehicleId === id) return;
     if (window.confirm("Are you sure you want to delete this vehicle/route?")) {
+      setDeletingVehicleId(id);
       try {
         await deleteVehicle(id);
         toast.success('Vehicle deleted');
@@ -158,16 +187,19 @@ const Transport: React.FC = () => {
       } catch (err) {
         console.error('Error deleting vehicle:', err);
         toast.error('Failed to delete vehicle');
+      } finally {
+        setDeletingVehicleId(null);
       }
     }
   };
 
   const studentsOnTransport = useMemo(() => students.filter(s => s.transportRoute && s.transportRoute !== 'Not Required'), [students]);
   const totalMonthlyRevenue = useMemo(() => {
-    return studentsOnTransport.reduce((sum, s) => {
+    const sum = studentsOnTransport.reduce((acc, s) => {
       const routeVehicle = vehicles.find(v => v.route === s.transportRoute);
-      return sum + (routeVehicle?.monthlyFee || 0);
+      return acc + (Number(routeVehicle?.monthlyFee) || 0);
     }, 0);
+    return Math.round(sum * 100) / 100;
   }, [studentsOnTransport, vehicles]);
 
   if (loading) return <div style={{ padding: '40px', textAlign: 'center' }}>Loading Transport Fleet...</div>;
@@ -279,7 +311,7 @@ const Transport: React.FC = () => {
                       <MapPin size={18} color="#8b5cf6" />
                       <span style={{ fontWeight: 600, color: 'var(--text-main)' }}>{vehicle.route}</span>
                     </div>
-                    <div style={{ fontWeight: 700, color: '#10b981' }}>₹{vehicle.monthlyFee}/mo</div>
+                    <div style={{ fontWeight: 700, color: '#10b981' }}>₹{(Number(vehicle.monthlyFee) || 0).toLocaleString()}/mo</div>
                   </div>
 
                   {/* Driver Details */}
@@ -316,7 +348,7 @@ const Transport: React.FC = () => {
                     <button onClick={() => { setVehicleForm({ vehicleNo: vehicle.vehicleNo, route: vehicle.route, driverName: vehicle.driverName, driverPhone: vehicle.driverPhone, capacity: vehicle.capacity, monthlyFee: vehicle.monthlyFee, status: vehicle.status }); setEditingId(vehicle.id!); setIsVehicleModalOpen(true); }} className="btn-secondary" style={{ padding: '8px', borderRadius: '8px' }} title="Edit Vehicle">
                       <Edit size={16} />
                     </button>
-                    <button onClick={() => handleDelete(vehicle.id!)} className="btn-secondary" style={{ padding: '8px', borderRadius: '8px', color: 'var(--danger)', background: '#fee2e2', borderColor: '#fca5a5' }} title="Delete Vehicle">
+                    <button onClick={() => handleDelete(vehicle.id!)} disabled={deletingVehicleId === vehicle.id} className="btn-secondary" style={{ padding: '8px', borderRadius: '8px', color: 'var(--danger)', background: '#fee2e2', borderColor: '#fca5a5', opacity: deletingVehicleId === vehicle.id ? 0.6 : 1 }} title="Delete Vehicle">
                       <Trash2 size={16} />
                     </button>
                   </div>
@@ -335,7 +367,7 @@ const Transport: React.FC = () => {
               <p style={{ margin: '4px 0 0 0', fontSize: '0.9rem', color: 'var(--text-muted)' }}>All fuel, maintenance, and salary expenses linked to Master Ledger.</p>
             </div>
             <div style={{ fontSize: '1.2rem', fontWeight: 700, color: '#ef4444' }}>
-              Total: ₹{transactions.reduce((acc, curr) => acc + curr.amount, 0).toLocaleString()}
+              Total: ₹{(Math.round(transactions.reduce((acc, curr) => acc + (Number(curr.amount) || 0), 0) * 100) / 100).toLocaleString()}
             </div>
           </div>
           <div style={{ overflowX: 'auto' }}>
@@ -368,7 +400,7 @@ const Transport: React.FC = () => {
                       </span>
                     </td>
                     <td style={{ padding: '16px 24px', textAlign: 'right', fontWeight: 700, color: '#ef4444' }}>
-                      ₹{txn.amount.toLocaleString()}
+                      ₹{(Number(txn.amount) || 0).toLocaleString()}
                     </td>
                     <td style={{ padding: '16px 24px', textAlign: 'right', whiteSpace: 'nowrap' }}>
                       <button
@@ -484,7 +516,7 @@ const Transport: React.FC = () => {
           </div>
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px' }}>
             <button type="button" onClick={() => setIsVehicleModalOpen(false)} className="btn-secondary">Cancel</button>
-            <button type="submit" className="btn-primary" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}><Save size={18} /> {editingId ? 'Update Vehicle' : 'Save Vehicle'}</button>
+            <button type="submit" disabled={isSavingVehicle} className="btn-primary" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}><Save size={18} /> {isSavingVehicle ? 'Saving...' : (editingId ? 'Update Vehicle' : 'Save Vehicle')}</button>
           </div>
         </form>
       </Modal>
@@ -518,7 +550,7 @@ const Transport: React.FC = () => {
           </div>
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px' }}>
             <button type="button" onClick={() => setIsExpenseModalOpen(false)} className="btn-secondary">Cancel</button>
-            <button type="submit" className="btn-primary" style={{ display: 'flex', alignItems: 'center', gap: '8px', background: 'var(--danger)', border: 'none' }}><TrendingDown size={18} /> Log Expense</button>
+            <button type="submit" disabled={isLoggingExpense} className="btn-primary" style={{ display: 'flex', alignItems: 'center', gap: '8px', background: 'var(--danger)', border: 'none' }}><TrendingDown size={18} /> {isLoggingExpense ? 'Logging...' : 'Log Expense'}</button>
           </div>
         </form>
       </Modal>
@@ -535,7 +567,7 @@ const Transport: React.FC = () => {
           </div>
           <div style={{ display: 'flex', gap: '12px', marginTop: '16px', justifyContent: 'flex-end' }}>
             <button type="button" onClick={() => { setIsDeleteTxnModalOpen(false); setDeleteTxnId(null); setAdminPassword(''); setPasswordError(''); }} className="btn-secondary">Cancel</button>
-            <button type="submit" className="btn-primary" style={{ background: 'var(--danger)', border: 'none' }}>Delete Entry</button>
+            <button type="submit" disabled={isDeletingTxn} className="btn-primary" style={{ background: 'var(--danger)', border: 'none' }}>{isDeletingTxn ? 'Deleting...' : 'Delete Entry'}</button>
           </div>
         </form>
       </Modal>
@@ -564,7 +596,7 @@ const Transport: React.FC = () => {
             </div>
             <div style={{ display: 'flex', gap: '12px', justifyContent: 'flex-end' }}>
               <button type="button" onClick={() => { setIsEditTxnModalOpen(false); setEditTxnData(null); setAdminPassword(''); setPasswordError(''); }} className="btn-secondary">Cancel</button>
-              <button type="submit" className="btn-primary">Save Changes</button>
+              <button type="submit" disabled={isEditingTxn} className="btn-primary">{isEditingTxn ? 'Saving...' : 'Save Changes'}</button>
             </div>
           </form>
         )}

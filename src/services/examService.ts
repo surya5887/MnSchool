@@ -40,10 +40,15 @@ export const saveExamMark = async (data: ExamMarkData) => {
       });
       savedId = existingDoc.id;
     } else {
-      const docRef = await addDoc(collection(db, EXAM_MARKS_COLLECTION), {
-        ...data,
-        ...(activeSession ? { session: activeSession } : {}),
-      } as any);
+      const insertPayload: Record<string, any> = {
+        studentId: data.studentId,
+        examTerm: data.examTerm,
+        subject: data.subject,
+        theoryMarks: data.theoryMarks,
+        practicalMarks: data.practicalMarks,
+      };
+      if (activeSession) insertPayload.session = activeSession;
+      const docRef = await addDoc(collection(db, EXAM_MARKS_COLLECTION), insertPayload);
       savedId = docRef.id;
     }
     await invalidateCachePrefix('exam_marks:');

@@ -16,7 +16,7 @@ const CharacterCertificatePrintView: React.FC<CCProps> = ({ student, className, 
       if (set) {
         setSettings(set);
         if (set.activeSession) {
-          setFormData(prev => ({ ...prev, session: set.activeSession || prev.session }));
+          setFormData(prev => ({ ...prev, session: student.session || set.activeSession || prev.session }));
         }
       }
     });
@@ -33,7 +33,7 @@ const CharacterCertificatePrintView: React.FC<CCProps> = ({ student, className, 
   const [formData, setFormData] = useState({
     issueDate: new Date().toLocaleDateString('en-CA'),
     character: 'GOOD',
-    session: student.session || localStorage.getItem('activeSession') || '2026-2027',
+    session: student.session || (() => { try { return localStorage.getItem('activeSession') || ''; } catch { return ''; } })() || '2026-2027',
     dobWords: '',
     admissionNumber: student.admissionNo || (student as any).admissionNumber || '',
     place: 'CITY',

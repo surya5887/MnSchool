@@ -69,6 +69,7 @@ const Examination: React.FC = () => {
   const [isCustomConfigClass, setIsCustomConfigClass] = useState(false);
   const [isCustomConfigTerm, setIsCustomConfigTerm] = useState(false);
   const [isCustomConfigSubject, setIsCustomConfigSubject] = useState(false);
+  const [deletingPaperId, setDeletingPaperId] = useState<string | null>(null);
 
   const scheduleTermOptions = useMemo(() => {
     const set = new Set<string>([
@@ -206,19 +207,24 @@ const Examination: React.FC = () => {
   useEffect(() => {
     if ((view === 'marks_config' || view === 'report_config') && selectedStudent?.id && examType) {
       const fetchMarks = async () => {
-        const activeSession = (await resolveActiveSession()) || selectedStudent.session || '';
-        const allowUntagged = !(selectedStudent.sessionHistory && selectedStudent.sessionHistory.length > 0);
-        const allStudentMarks = await getExamMarksByStudent(selectedStudent.id!);
-        const studentMarks = allStudentMarks.filter(
-          m =>
-            m.examTerm === examType &&
-            (!activeSession || m.session === activeSession || (!m.session && allowUntagged))
-        );
-        const newMap: Record<string, { theory: number; practical: number }> = {};
-        studentMarks.forEach(m => {
-          newMap[m.subject] = { theory: m.theoryMarks, practical: m.practicalMarks };
-        });
-        setMarksMap(newMap);
+        try {
+          const activeSession = (await resolveActiveSession()) || selectedStudent.session || '';
+          const allowUntagged = !(selectedStudent.sessionHistory && selectedStudent.sessionHistory.length > 0);
+          const allStudentMarks = await getExamMarksByStudent(selectedStudent.id!);
+          const studentMarks = allStudentMarks.filter(
+            m =>
+              m.examTerm === examType &&
+              (!activeSession || m.session === activeSession || (!m.session && allowUntagged))
+          );
+          const newMap: Record<string, { theory: number; practical: number }> = {};
+          studentMarks.forEach(m => {
+            newMap[m.subject] = { theory: m.theoryMarks, practical: m.practicalMarks };
+          });
+          setMarksMap(newMap);
+        } catch (err) {
+          console.error('Error fetching student marks:', err);
+          setMarksMap({});
+        }
       };
       fetchMarks();
     }
@@ -1095,13 +1101,23 @@ const Examination: React.FC = () => {
                             <button
                               type="button"
                               title="Delete saved paper"
+                              disabled={deletingPaperId === p.id}
                               onClick={async (e) => {
                                 e.stopPropagation();
+                                if (deletingPaperId === p.id) return;
                                 if (!window.confirm(`Delete saved paper "${p.subject} (${p.examTerm})"?`)) return;
-                                await deleteQuestionPaper(p.id!);
-                                setSavedAllPapers(prev => prev.filter(item => item.id !== p.id));
+                                setDeletingPaperId(p.id!);
+                                try {
+                                  await deleteQuestionPaper(p.id!);
+                                  setSavedAllPapers(prev => prev.filter(item => item.id !== p.id));
+                                } catch (err) {
+                                  console.error('Error deleting question paper:', err);
+                                  alert('Failed to delete saved paper. Please try again.');
+                                } finally {
+                                  setDeletingPaperId(null);
+                                }
                               }}
-                              style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--danger)', display: 'inline-flex', padding: '2px' }}
+                              style={{ background: 'none', border: 'none', cursor: deletingPaperId === p.id ? 'not-allowed' : 'pointer', opacity: deletingPaperId === p.id ? 0.5 : 1, color: 'var(--danger)', display: 'inline-flex', padding: '2px' }}
                             >
                               <Trash2 size={14} />
                             </button>
