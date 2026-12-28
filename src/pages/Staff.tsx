@@ -1,12 +1,14 @@
 import { verifyAdminPassword, getStoredAuthUser } from '../services/authService';
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { UserPlus, Briefcase, Trash2, Mail, Phone, Search, Users, Shield, GraduationCap, Truck, Settings, Coffee, BookOpen, Clock } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { exportToCSV } from '../utils/exportUtils';
 import { Download } from 'lucide-react';
 import { getStaff, addStaff, deleteStaffBatch, type StaffData } from '../services/staffService';
+import { getClasses, type ClassData } from '../services/classService';
 import { uploadImageToCloudinary, uploadFileToCloudinary } from '../lib/cloudinary';
+import toast from 'react-hot-toast';
 import Modal from '../components/Modal';
 import Loader from '../components/Loader';
 
@@ -26,6 +28,7 @@ const Staff: React.FC = () => {
   const navigate = useNavigate();
   
   const [allStaff, setAllStaff] = useState<StaffData[]>([]);
+  const [classes, setClasses] = useState<ClassData[]>([]);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState('Teacher');
   const [searchQuery, setSearchQuery] = useState('');
@@ -34,12 +37,33 @@ const Staff: React.FC = () => {
   const [isSaving, setIsSaving] = useState(false);
   
   const [newStaff, setNewStaff] = useState<Partial<StaffData>>({
-    name: '', role: 'Teacher', department: '', subject: '', assignedClass: '', experience: '', salary: '' as any, status: 'Active',
+    name: '', role: 'Teacher', department: '', subject: '', assignedClass: '', assignedSection: '', experience: '', salary: '' as any, status: 'Active',
     customId: '', email: '', phone: '', address: '', aadharNumber: '', cast: '', religion: '', qualification: ''
   });
   
   const [photoFile, setPhotoFile] = useState<File | null>(null);
   const [docFiles, setDocFiles] = useState<File[]>([]);
+  const photoInputRef = useRef<HTMLInputElement>(null);
+  const docsInputRef = useRef<HTMLInputElement>(null);
+
+  const resetAddModalState = (closeModal = true) => {
+    if (closeModal) setAddModalOpen(false);
+    setNewStaff({
+      name: '', role: activeTab === 'Admin' ? 'Admin' : activeTab, department: '', subject: '', assignedClass: '', assignedSection: '', experience: '', salary: '' as any, status: 'Active',
+      customId: '', email: '', phone: '', address: '', aadharNumber: '', cast: '', religion: '', qualification: ''
+    });
+    setPhotoFile(null);
+    setDocFiles([]);
+    if (photoInputRef.current) photoInputRef.current.value = '';
+    if (docsInputRef.current) docsInputRef.current.value = '';
+  };
+
+  const resetDeleteModalState = (clearSelection = false) => {
+    setIsDeleteModalOpen(false);
+    if (clearSelection) setStaffToDelete([]);
+    setDeletePassword('');
+    setDeleteError('');
+  };
 
   const [staffToDelete, setStaffToDelete] = useState<string[]>([]);
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
@@ -49,8 +73,9 @@ const Staff: React.FC = () => {
 
   const fetchStaff = async () => {
     try {
-      const data = await getStaff();
+      const [data, classData] = await Promise.all([getStaff(), getClasses().catch(() => [] as ClassData[])]);
       setAllStaff(data || []);
+      setClasses(classData || []);
       setLoading(false);
     } catch (error) {
       console.error('Error fetching staff', error);
@@ -65,7 +90,14 @@ const Staff: React.FC = () => {
 
   const handleAddStaff = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (!newStaff.name?.trim() || !newStaff.role) return alert("Name and Role are required");
+    if (!newStaff.name?.trim() || !newStaff.role) {
+      toast.error("Name and Role are required");
+      return;
+    }
+    if (newStaff.email?.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newStaff.email.trim())) {
+      toast.error("Please enter a valid email address");
+      return;
+    }
     setIsSaving(true);
     try {
       let photoUrl = '';
@@ -86,13 +118,7 @@ const Staff: React.FC = () => {
         photoUrl,
         documents: docsPayload
       });
-      setAddModalOpen(false);
-      setNewStaff({
-        name: '', role: 'Teacher', department: '', subject: '', assignedClass: '', experience: '', salary: '' as any, status: 'Active',
-        customId: '', email: '', phone: '', address: '', aadharNumber: '', cast: '', religion: '', qualification: ''
-      });
-      setPhotoFile(null);
-      setDocFiles([]);
+      resetAddModalState(true);
       fetchStaff();
     } catch (error) {
       console.error(error);
@@ -185,7 +211,7 @@ const Staff: React.FC = () => {
                 <Trash2 size={18} /> Delete Selected ({staffToDelete.length})
               </button>
             )}
-            <button className="btn-primary" onClick={() => { setNewStaff({...newStaff, role: activeTab}); setAddModalOpen(true); }}>
+            <button className="btn-primary" onClick={() => { resetAddModalState(false); setAddModalOpen(true); }}>
               <UserPlus size={20} style={{ marginRight: '8px' }} /> Add {activeTab === 'Support Staff' ? 'Support' : activeTab}
             </button>
           </div>
@@ -217,7 +243,7 @@ const Staff: React.FC = () => {
           <button onClick={handleExport} className="btn-secondary" style={{ height: '48px', padding: '0 24px' }}>
             <Download size={20} /> Export
           </button>
-          <div style={{ position: 'relative', minWidth: '250px', flex: '1 1 auto', maxWidth: '400px' }}>
+          <div style={{ position: 'relative', minWidth: 'min(250px, 100%)', flex: '1 1 auto', maxWidth: '400px' }}>
           <Search size={18} color="var(--text-muted)" style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)' }} />
           <input 
             type="text" 
@@ -262,7 +288,7 @@ const Staff: React.FC = () => {
                 // Only Super Admin can edit other admins. (Users can always edit themselves, which is handled in Profile, but we can allow navigation if it's their own id)
                 // Actually, let's just restrict navigation.
                 if (isAdminCard && userRole !== 'Super Admin' && staff.id !== authUser.id) {
-                    alert("Only Super Admin can view or edit other Administrator profiles.");
+                    toast.error("Only Super Admin can view or edit other Administrator profiles.");
                     return;
                 }
                 
@@ -374,7 +400,7 @@ const Staff: React.FC = () => {
       </div>
 
       {/* Add Staff Modal */}
-      <Modal isOpen={isAddModalOpen} onClose={() => setAddModalOpen(false)} title={`Register New ${activeTab}`}>
+      <Modal isOpen={isAddModalOpen} onClose={() => resetAddModalState(true)} title={`Register New ${activeTab}`}>
         <form onSubmit={handleAddStaff} style={{ display: 'flex', flexDirection: 'column', gap: '16px', maxHeight: '70vh', overflowY: 'auto', paddingRight: '8px' }}>
           
           
@@ -422,14 +448,28 @@ const Staff: React.FC = () => {
           </div>
 
           {newStaff.role === 'Teacher' && (
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px', background: 'rgba(99,102,241,0.05)', padding: '16px', borderRadius: '12px', border: '1px dashed rgba(99,102,241,0.2)' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '12px', background: 'rgba(99,102,241,0.05)', padding: '16px', borderRadius: '12px', border: '1px dashed rgba(99,102,241,0.2)' }}>
               <div>
                 <label style={{ display: 'block', marginBottom: '8px', color: 'var(--primary-color)', fontWeight: 600 }}>Subject</label>
                 <input type="text" className="glass-input" style={{ background: 'white' }} value={newStaff.subject} onChange={e => setNewStaff({...newStaff, subject: e.target.value})} />
               </div>
               <div>
                 <label style={{ display: 'block', marginBottom: '8px', color: 'var(--primary-color)', fontWeight: 600 }}>Assigned Class</label>
-                <input type="text" className="glass-input" style={{ background: 'white' }} value={newStaff.assignedClass} onChange={e => setNewStaff({...newStaff, assignedClass: e.target.value})} placeholder="e.g. 10th" />
+                <select className="glass-input" style={{ background: 'white' }} value={newStaff.assignedClass || ''} onChange={e => setNewStaff({...newStaff, assignedClass: e.target.value, assignedSection: ''})}>
+                  <option value="">-- Select Class --</option>
+                  {Array.from(new Set(classes.map(c => c.className))).map(clsName => (
+                    <option key={clsName} value={clsName}>{clsName}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label style={{ display: 'block', marginBottom: '8px', color: 'var(--primary-color)', fontWeight: 600 }}>Section</label>
+                <select className="glass-input" style={{ background: 'white' }} value={newStaff.assignedSection || ''} onChange={e => setNewStaff({...newStaff, assignedSection: e.target.value})} disabled={!newStaff.assignedClass}>
+                  <option value="">-- Section --</option>
+                  {Array.from(new Set(classes.filter(c => c.className === newStaff.assignedClass).flatMap(c => c.sections || []))).map(sec => (
+                    <option key={sec} value={sec}>{sec}</option>
+                  ))}
+                </select>
               </div>
             </div>
           )}
@@ -451,14 +491,14 @@ const Staff: React.FC = () => {
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
             <div>
               <label style={{ display: 'block', marginBottom: '8px', color: 'var(--text-muted)' }}>Photo Upload</label>
-              <input type="file" className="glass-input" accept="image/*" onChange={e => {
+              <input ref={photoInputRef} type="file" className="glass-input" accept="image/*" onChange={e => {
                 if (e.target.files && e.target.files[0]) setPhotoFile(e.target.files[0]);
                 else setPhotoFile(null);
               }} />
             </div>
             <div>
               <label style={{ display: 'block', marginBottom: '8px', color: 'var(--text-muted)' }}>Documents (PDF/JPG)</label>
-              <input type="file" className="glass-input" multiple accept=".pdf,.doc,.docx,.jpg,.png" onChange={e => {
+              <input ref={docsInputRef} type="file" className="glass-input" multiple accept=".pdf,.doc,.docx,.jpg,.png" onChange={e => {
                 if (e.target.files) setDocFiles(Array.from(e.target.files));
                 else setDocFiles([]);
               }} />
@@ -466,7 +506,7 @@ const Staff: React.FC = () => {
           </div>
 
           <div style={{ display: 'flex', gap: '12px', justifyContent: 'flex-end', marginTop: '16px', borderTop: '1px solid var(--glass-border)', paddingTop: '0px' }}>
-            <button type="button" className="btn-secondary" onClick={() => setAddModalOpen(false)}>Cancel</button>
+            <button type="button" className="btn-secondary" onClick={() => resetAddModalState(true)}>Cancel</button>
             <button type="submit" className="btn-primary" disabled={isSaving}>
               {isSaving ? 'Saving...' : 'Save Staff Profile'}
             </button>
@@ -475,7 +515,7 @@ const Staff: React.FC = () => {
       </Modal>
 
       {/* Delete Staff Modal */}
-      <Modal isOpen={isDeleteModalOpen} onClose={() => { setIsDeleteModalOpen(false); setStaffToDelete([]); setDeleteError(''); }} title="Delete Staff">
+      <Modal isOpen={isDeleteModalOpen} onClose={() => resetDeleteModalState(true)} title="Delete Staff">
         <form onSubmit={handleDelete} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
           <div className="alert-warning" style={{ background: 'rgba(239,68,68,0.1)', color: 'var(--danger)', padding: '12px', borderRadius: '8px', fontSize: '0.9rem' }}>
             Warning: This action cannot be undone and will permanently remove the {staffToDelete.length > 1 ? `${staffToDelete.length} selected staff members` : "staff member"} from the system.
@@ -486,7 +526,7 @@ const Staff: React.FC = () => {
             {deleteError && <p style={{ color: 'var(--danger)', fontSize: '0.8rem', marginTop: '4px' }}>{deleteError}</p>}
           </div>
           <div style={{ display: 'flex', gap: '12px', marginTop: '16px' }}>
-            <button type="button" className="btn-secondary" onClick={() => setIsDeleteModalOpen(false)}>Cancel</button>
+            <button type="button" className="btn-secondary" onClick={() => resetDeleteModalState(false)}>Cancel</button>
             <button type="submit" disabled={isDeleting} className="btn-primary" style={{ background: 'var(--danger)' }}>{isDeleting ? 'Deleting...' : 'Confirm Delete'}</button>
           </div>
         </form>

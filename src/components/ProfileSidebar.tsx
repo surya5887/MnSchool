@@ -23,6 +23,7 @@ const ProfileSidebar: React.FC<ProfileSidebarProps> = ({ isOpen, onClose, authUs
     phone: '',
     photoUrl: ''
   });
+  const [isArchivedStudent, setIsArchivedStudent] = useState(false);
 
   const isStudentRole = authUser?.role === 'Student';
 
@@ -33,6 +34,7 @@ const ProfileSidebar: React.FC<ProfileSidebarProps> = ({ isOpen, onClose, authUs
         if (isStudentRole) {
           const studentData = await getStudentById(authUser.id);
           if (studentData) {
+            setIsArchivedStudent(studentData.status === 'Inactive' || Boolean(studentData.alumniStatus));
             setProfileData({
               name: `${studentData.firstName || ''} ${studentData.lastName || ''}`.trim(),
               phone: studentData.phone || '',
@@ -86,6 +88,10 @@ const ProfileSidebar: React.FC<ProfileSidebarProps> = ({ isOpen, onClose, authUs
   };
 
   const handleSave = async () => {
+    if (isStudentRole && isArchivedStudent) {
+      toast.error('Inactive/Archived student profiles are view-only.');
+      return;
+    }
     const trimmedName = profileData.name.trim();
     const trimmedPhone = profileData.phone.trim();
     if (!trimmedName) {
@@ -96,30 +102,32 @@ const ProfileSidebar: React.FC<ProfileSidebarProps> = ({ isOpen, onClose, authUs
     setLoading(true);
     try {
       if (isStudentRole) {
-        const parts = trimmedName.split(/\s+/);
+        // Students can update contact phone and profile photo; official admission name remains managed by admin
         const payload: Record<string, any> = {
           phone: trimmedPhone,
-          firstName: parts[0] || '',
-          lastName: parts.slice(1).join(' ') || '',
         };
         if (profileData.photoUrl) payload.photoUrl = profileData.photoUrl;
         await updateStudent(authUser.id, payload);
       } else {
-        const staffDoc = await getStaffById(authUser.id).catch(() => null);
+        const staffSnap = await getDoc(doc(db, 'staff', authUser.id));
         const payload: Record<string, any> = {
           name: trimmedName,
           phone: trimmedPhone,
         };
         if (profileData.photoUrl) payload.photoUrl = profileData.photoUrl;
 
-        if (staffDoc) {
+        if (staffSnap.exists()) {
           await updateStaff(authUser.id, payload);
         } else {
           await setDoc(doc(db, 'admins', authUser.id), payload, { merge: true });
         }
       }
 
-      const updatedUser = { ...authUser, name: trimmedName, phone: trimmedPhone };
+      const updatedUser = {
+        ...authUser,
+        name: isStudentRole ? authUser.name : trimmedName,
+        phone: trimmedPhone,
+      };
       if (profileData.photoUrl) updatedUser.photoUrl = profileData.photoUrl;
 
       try {
@@ -233,12 +241,13 @@ const ProfileSidebar: React.FC<ProfileSidebarProps> = ({ isOpen, onClose, authUs
                   borderRadius: '12px',
                   fontSize: '0.85rem', fontWeight: 600
                 }}>
-                  {authUser.role}
+                  {authUser.role}{isStudentRole && isArchivedStudent ? ' (Inactive • View Only)' : ''}
                 </span>
                 
                 <input 
                   type="file" ref={fileInputRef} style={{ display: 'none' }} 
                   accept="image/jpeg, image/png, image/webp" onChange={handleImageUpload}
+                  disabled={isStudentRole && isArchivedStudent}
                 />
               </div>
 
@@ -250,10 +259,14 @@ const ProfileSidebar: React.FC<ProfileSidebarProps> = ({ isOpen, onClose, authUs
                   </label>
                   <input 
                     type="text" 
+                    readOnly={isStudentRole}
+                    disabled={isStudentRole}
+                    title={isStudentRole ? 'Contact school office to update official student name' : undefined}
                     style={{ 
                       width: '100%', padding: '14px 16px', borderRadius: '12px', 
-                      border: '1px solid #cbd5e1', background: 'white', fontSize: '1rem',
-                      color: 'var(--text-main)', transition: 'all 0.2s', outline: 'none'
+                      border: '1px solid #cbd5e1', background: isStudentRole ? '#f1f5f9' : 'white', fontSize: '1rem',
+                      color: 'var(--text-main)', transition: 'all 0.2s', outline: 'none',
+                      cursor: isStudentRole ? 'not-allowed' : 'text'
                     }}
                     value={profileData.name}
                     onChange={(e) => setProfileData({...profileData, name: e.target.value})}
@@ -268,9 +281,11 @@ const ProfileSidebar: React.FC<ProfileSidebarProps> = ({ isOpen, onClose, authUs
                   </label>
                   <input 
                     type="text" 
+                    readOnly={isStudentRole && isArchivedStudent}
+                    disabled={isStudentRole && isArchivedStudent}
                     style={{ 
                       width: '100%', padding: '14px 16px', borderRadius: '12px', 
-                      border: '1px solid #cbd5e1', background: 'white', fontSize: '1rem',
+                      border: '1px solid #cbd5e1', background: isStudentRole && isArchivedStudent ? '#f1f5f9' : 'white', fontSize: '1rem',
                       color: 'var(--text-main)', transition: 'all 0.2s', outline: 'none'
                     }}
                     value={profileData.phone}
@@ -289,16 +304,16 @@ const ProfileSidebar: React.FC<ProfileSidebarProps> = ({ isOpen, onClose, authUs
                 style={{ 
                   width: '100%', padding: '16px', display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '8px', 
                   fontSize: '1.05rem', fontWeight: 600, color: 'white', border: 'none', borderRadius: '14px',
-                  background: 'var(--primary-gradient)', cursor: loading ? 'not-allowed' : 'pointer',
+                  background: isStudentRole && isArchivedStudent ? '#94a3b8' : 'var(--primary-gradient)', cursor: loading || (isStudentRole && isArchivedStudent) ? 'not-allowed' : 'pointer',
                   opacity: loading ? 0.8 : 1, transition: 'all 0.2s',
-                  boxShadow: '0 4px 12px rgba(99, 102, 241, 0.3)'
+                  boxShadow: isStudentRole && isArchivedStudent ? 'none' : '0 4px 12px rgba(99, 102, 241, 0.3)'
                 }}
-                onMouseOver={e => { if(!loading) e.currentTarget.style.transform = 'translateY(-2px)'; e.currentTarget.style.boxShadow = '0 6px 16px rgba(99, 102, 241, 0.4)'; }}
-                onMouseOut={e => { if(!loading) e.currentTarget.style.transform = 'translateY(0)'; e.currentTarget.style.boxShadow = '0 4px 12px rgba(99, 102, 241, 0.3)'; }}
+                onMouseOver={e => { if(!loading && !(isStudentRole && isArchivedStudent)) { e.currentTarget.style.transform = 'translateY(-2px)'; e.currentTarget.style.boxShadow = '0 6px 16px rgba(99, 102, 241, 0.4)'; } }}
+                onMouseOut={e => { e.currentTarget.style.transform = 'translateY(0)'; e.currentTarget.style.boxShadow = isStudentRole && isArchivedStudent ? 'none' : '0 4px 12px rgba(99, 102, 241, 0.3)'; }}
                 onClick={handleSave}
-                disabled={loading}
+                disabled={loading || (isStudentRole && isArchivedStudent)}
               >
-                <Save size={20} /> {loading ? 'Saving...' : 'Save Profile Changes'}
+                <Save size={20} /> {isStudentRole && isArchivedStudent ? 'Archived Account (View Only)' : loading ? 'Saving...' : 'Save Profile Changes'}
               </button>
             </div>
           </motion.div>

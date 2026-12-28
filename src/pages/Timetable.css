@@ -5,6 +5,15 @@
   border-color: var(--primary) !important;
 }
 
+.assign-hint {
+  opacity: 0;
+  transition: opacity 0.2s ease;
+  font-size: 0.72rem;
+  color: var(--primary);
+  font-weight: 600;
+  margin-top: 4px;
+}
+
 .timetable-cell:hover .assign-hint {
   opacity: 1 !important;
 }

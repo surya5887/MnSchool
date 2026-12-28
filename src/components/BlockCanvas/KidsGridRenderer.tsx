@@ -1,14 +1,14 @@
 import React from 'react';
 import type { KidsActivityBlock } from '../../services/examService';
 
-const KidsGridRenderer: React.FC<{ block: KidsActivityBlock }> = ({ block }) => {
+const KidsGridRenderer: React.FC<{ block: KidsActivityBlock; hideMarks?: boolean }> = ({ block, hideMarks = false }) => {
   const columns = block.config.columns || 4;
   
   return (
     <div style={{ width: '100%', marginBottom: '24px', pageBreakInside: 'avoid' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: '16px' }}>
         <h3 style={{ margin: 0, fontSize: '18px', fontFamily: 'Comic Sans MS, sans-serif' }}>{block.instruction}</h3>
-        {block.marks !== undefined && <span style={{ fontWeight: 'bold' }}>[{block.marks}]</span>}
+        {!hideMarks && block.marks !== undefined && block.marks > 0 && <span style={{ fontWeight: 'bold' }}>[{block.marks}]</span>}
       </div>
       
       <div style={{ 

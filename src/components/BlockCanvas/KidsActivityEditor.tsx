@@ -1,10 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import toast from 'react-hot-toast';
 import { createPortal } from 'react-dom';
 import type { KidsActivityBlock, KidsActivityItem, KidsActivitySubItem } from '../../services/examService';
 import { ARTWORK_LIBRARY, ArtworkIcon, DOT_PUZZLES } from '../../services/KidsArtwork';
 import { KIDS_TEMPLATES, createBlockFromTemplate } from '../../services/KidsTemplates';
 import type { KidsEditorMode, KidsTemplateConfig } from '../../services/KidsTemplates';
-import KidsActivityRenderer from './KidsActivityRenderer';
+import KidsActivityRenderer, { buildWordSearchGrid } from './KidsActivityRenderer';
 import {
   X,
   Plus,
@@ -51,7 +52,48 @@ const PREPOSITION_OPTIONS: Array<NonNullable<KidsActivityItem['preposition']>> =
 
 const COLOR_SWATCHES = ['#ef4444', '#3b82f6', '#22c55e', '#f59e0b', '#a855f7', '#ec4899', '#111827'];
 
-const makeId = (prefix = 'it') => `${prefix}_${Math.random().toString(36).slice(2, 9)}`;
+let editorIdSeq = 0;
+const makeId = (prefix = 'it') =>
+  `${prefix}_${Date.now().toString(36)}_${(++editorIdSeq).toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+
+const CommaDraftInput: React.FC<{
+  value: string;
+  onCommit: (raw: string) => void;
+  placeholder?: string;
+  className?: string;
+  style?: React.CSSProperties;
+}> = ({ value, onCommit, placeholder, className = 'input-field', style }) => {
+  const [draft, setDraft] = useState(value);
+  const [focused, setFocused] = useState(false);
+
+  useEffect(() => {
+    if (!focused) {
+      setDraft(value);
+    }
+  }, [value, focused]);
+
+  return (
+    <input
+      type="text"
+      className={className}
+      style={style}
+      placeholder={placeholder}
+      value={draft}
+      onFocus={() => setFocused(true)}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={() => {
+        setFocused(false);
+        if (draft !== value) onCommit(draft);
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          e.currentTarget.blur();
+        }
+      }}
+    />
+  );
+};
 
 const findTemplateForBlock = (block: KidsActivityBlock): KidsTemplateConfig | undefined => {
   if (block.templateId) {
@@ -170,6 +212,8 @@ const ART_CATEGORIES = ['All', 'Shapes', 'Fruits & Food', 'Animals', 'Nature', '
 export const KidsActivityEditor: React.FC<KidsActivityEditorProps> = ({ block, onSave, onClose }) => {
   const matchedTemplate = useMemo(() => findTemplateForBlock(block), [block]);
   const [data, setData] = useState<KidsActivityBlock>(() => normalizeInitialBlock(block));
+  const initialSnapshotRef = useRef<string>(JSON.stringify(normalizeInitialBlock(block)));
+  const isDirty = useMemo(() => JSON.stringify(data) !== initialSnapshotRef.current, [data]);
   const [activePresetIdx, setActivePresetIdx] = useState<number | null>(block.items?.length ? null : 0);
   const [pickerTarget, setPickerTarget] = useState<PickerTarget | null>(null);
   const [artCategory, setArtCategory] = useState<string>('All');
@@ -179,10 +223,17 @@ export const KidsActivityEditor: React.FC<KidsActivityEditorProps> = ({ block, o
   const editorMode = inferEditorMode(data, matchedTemplate);
   const cfg = data.config || {};
 
+  const handleAttemptClose = () => {
+    if (isDirty && !window.confirm('Discard unsaved customizations to this question?')) {
+      return;
+    }
+    onClose();
+  };
+
   const updateConfig = (patch: Partial<KidsActivityBlock['config']>) => {
     setData((prev) => ({
       ...prev,
-      config: { ...(prev.config || {}), ...patch },
+      config: { ...prev.config, ...patch },
     }));
   };
 
@@ -237,7 +288,7 @@ export const KidsActivityEditor: React.FC<KidsActivityEditorProps> = ({ block, o
 
   const handleUploadImage = async (
     itemIndex: number,
-    field: 'left' | 'right' | 'end',
+    field: 'left' | 'right' | 'end' | 'customMaze',
     file?: File,
     subIndex?: number,
     inputEl?: HTMLInputElement | null
@@ -253,12 +304,14 @@ export const KidsActivityEditor: React.FC<KidsActivityEditorProps> = ({ block, o
       });
       const reader = new FileReader();
       reader.onerror = () => {
-        alert('Failed to read compressed image.');
+        toast.error('Failed to read compressed image.');
         setIsCompressing(false);
       };
       reader.onloadend = () => {
         const base64 = reader.result as string;
-        if (subIndex !== undefined) {
+        if (field === 'customMaze') {
+          updateConfig({ customMazeUrl: base64 });
+        } else if (subIndex !== undefined) {
           updateSubItem(itemIndex, subIndex, { imageUrl: base64, svgKey: undefined });
         } else if (field === 'right') {
           updateItem(itemIndex, { rightImageUrl: base64, rightSvgKey: undefined });
@@ -271,7 +324,7 @@ export const KidsActivityEditor: React.FC<KidsActivityEditorProps> = ({ block, o
       };
       reader.readAsDataURL(compressed);
     } catch {
-      alert('Failed to compress/upload image.');
+      toast.error('Failed to compress/upload image.');
       setIsCompressing(false);
     }
   };
@@ -411,7 +464,7 @@ export const KidsActivityEditor: React.FC<KidsActivityEditorProps> = ({ block, o
                     <Trash2 size={14} /> Remove
                   </button>
                 </div>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '10px', alignItems: 'center' }}>
+                <div className="kids-editor-row-3">
                   <div>
                     <div style={miniLabelStyle}>Start Object</div>
                     {renderGraphicControls(idx, 'left', item.svgKey, item.imageUrl, undefined, true)}
@@ -558,7 +611,7 @@ export const KidsActivityEditor: React.FC<KidsActivityEditorProps> = ({ block, o
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '12px' }}>
                 <div>
                   <div style={miniLabelStyle}>Start Character</div>
-                  {renderGraphicControls(0, 'left', first.svgKey || 'rabbit', undefined, undefined, true)}
+                  {renderGraphicControls(0, 'left', first.svgKey || 'rabbit', first.imageUrl, undefined, true)}
                 </div>
                 <div>
                   <div style={miniLabelStyle}>Finish Goal</div>
@@ -574,11 +627,11 @@ export const KidsActivityEditor: React.FC<KidsActivityEditorProps> = ({ block, o
                     type="file"
                     accept="image/*"
                     style={{ display: 'none' }}
-                    onChange={(e) => handleUploadImage(0, 'left', e.target.files?.[0], undefined, e.target)}
+                    onChange={(e) => handleUploadImage(0, 'customMaze', e.target.files?.[0], undefined, e.target)}
                   />
                 </label>
-                {first.imageUrl && (
-                  <button type="button" onClick={() => updateItem(0, { imageUrl: undefined })} style={delBtnStyle}>
+                {cfg.customMazeUrl && (
+                  <button type="button" onClick={() => updateConfig({ customMazeUrl: undefined })} style={delBtnStyle}>
                     Reset to Auto Maze
                   </button>
                 )}
@@ -978,7 +1031,7 @@ export const KidsActivityEditor: React.FC<KidsActivityEditorProps> = ({ block, o
                     <Trash2 size={14} />
                   </button>
                 </div>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '12px' }}>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                     <div style={miniLabelStyle}>Option A (Left)</div>
                     {renderGraphicControls(idx, 'left', item.svgKey, item.imageUrl, undefined, true)}
@@ -1119,16 +1172,14 @@ export const KidsActivityEditor: React.FC<KidsActivityEditorProps> = ({ block, o
         return (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
             <div style={rowBoxStyle}>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginBottom: '8px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '10px', marginBottom: '8px' }}>
                 <div>
                   <div style={miniLabelStyle}>Quick Comma Sequence (Use _ for blank box)</div>
-                  <input
-                    type="text"
-                    className="input-field"
+                  <CommaDraftInput
                     placeholder="e.g. 1, 2, _, 4, _, 6  or  A, B, _, D"
                     value={data.items.map((it) => (it.isBlank ? '_' : it.text || it.svgKey || '?')).join(', ')}
-                    onChange={(e) => {
-                      const parts = e.target.value.split(',').map((s) => s.trim());
+                    onCommit={(raw) => {
+                      const parts = raw.trim() === '' ? [] : raw.split(',').map((s) => s.trim());
                       setData((prev) => ({
                         ...prev,
                         items: parts.map((p, idx) => {
@@ -1139,6 +1190,8 @@ export const KidsActivityEditor: React.FC<KidsActivityEditorProps> = ({ block, o
                             svgKey: isBlk ? undefined : existing?.svgKey,
                             imageUrl: isBlk ? undefined : existing?.imageUrl,
                             scale: existing?.scale,
+                            rotation: existing?.rotation,
+                            color: existing?.color,
                             text: isBlk ? '' : p,
                             isBlank: isBlk,
                           };
@@ -1165,7 +1218,9 @@ export const KidsActivityEditor: React.FC<KidsActivityEditorProps> = ({ block, o
             {data.items.map((item, idx) => (
               <div key={item.id} style={{ ...rowBoxStyle, display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
                 <strong style={{ minWidth: '28px', fontSize: '13px' }}>#{idx + 1}</strong>
-                {renderGraphicControls(idx, 'left', item.svgKey, item.imageUrl, undefined, true)}
+                <div style={{ opacity: item.isBlank ? 0.45 : 1, pointerEvents: item.isBlank ? 'none' : 'auto' }}>
+                  {renderGraphicControls(idx, 'left', item.svgKey, item.imageUrl, undefined, true)}
+                </div>
                 <input
                   type="text"
                   className="input-field"
@@ -1175,6 +1230,40 @@ export const KidsActivityEditor: React.FC<KidsActivityEditorProps> = ({ block, o
                   value={item.text || ''}
                   onChange={(e) => updateItem(idx, { text: e.target.value })}
                 />
+                {!item.isBlank && (item.svgKey || item.imageUrl) && (
+                  <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                    <select
+                      className="input-field"
+                      style={{ padding: '3px 6px', fontSize: '11px', width: '64px' }}
+                      title="Rotation"
+                      value={item.rotation || 0}
+                      onChange={(e) => updateItem(idx, { rotation: Number(e.target.value) })}
+                    >
+                      <option value={0}>0°</option>
+                      <option value={90}>90°</option>
+                      <option value={180}>180°</option>
+                      <option value={270}>270°</option>
+                    </select>
+                    <select
+                      className="input-field"
+                      style={{ padding: '3px 6px', fontSize: '11px', width: '74px' }}
+                      title="Size Scale"
+                      value={item.scale || 1}
+                      onChange={(e) => updateItem(idx, { scale: Number(e.target.value) })}
+                    >
+                      <option value={0.65}>Small</option>
+                      <option value={1}>Normal</option>
+                      <option value={1.3}>Big</option>
+                    </select>
+                    <input
+                      type="color"
+                      title="Color Tint"
+                      value={item.color || '#111827'}
+                      onChange={(e) => updateItem(idx, { color: e.target.value })}
+                      style={{ width: '26px', height: '24px', border: 'none', background: 'none', cursor: 'pointer' }}
+                    />
+                  </div>
+                )}
                 <label style={checkLabelStyle}>
                   <input
                     type="checkbox"
@@ -1194,29 +1283,30 @@ export const KidsActivityEditor: React.FC<KidsActivityEditorProps> = ({ block, o
           </div>
         );
 
-      case 'word_search':
+      case 'word_search': {
+        const wsWords = cfg.words || [];
+        const wsGridSize = cfg.gridSize || 8;
+        const { unplacedWords } = buildWordSearchGrid(wsWords, wsGridSize, cfg.mazeSeed || 12);
         return (
           <div style={rowBoxStyle}>
             <div style={miniLabelStyle}>Hidden Words (Comma-separated — grid builds automatically!)</div>
-            <input
-              type="text"
-              className="input-field"
+            <CommaDraftInput
               placeholder="e.g. CAT, DOG, SUN, HAT, BAT"
-              value={(cfg.words || []).join(', ')}
-              onChange={(e) => {
-                const words = e.target.value
+              value={wsWords.join(', ')}
+              onCommit={(raw) => {
+                const words = raw
                   .split(',')
                   .map((w) => w.trim().toUpperCase())
                   .filter(Boolean);
                 updateConfig({ words });
               }}
             />
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginTop: '12px' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px', marginTop: '12px' }}>
               <div>
                 <div style={miniLabelStyle}>Grid Size</div>
                 <select
                   className="input-field"
-                  value={cfg.gridSize || 8}
+                  value={wsGridSize}
                   onChange={(e) => updateConfig({ gridSize: Number(e.target.value) })}
                 >
                   <option value={6}>6 x 6 Grid</option>
@@ -1234,8 +1324,25 @@ export const KidsActivityEditor: React.FC<KidsActivityEditorProps> = ({ block, o
                 </button>
               </div>
             </div>
+            {unplacedWords.length > 0 && (
+              <div
+                style={{
+                  marginTop: '10px',
+                  padding: '8px 12px',
+                  borderRadius: '8px',
+                  background: '#fef3c7',
+                  border: '1px solid #f59e0b',
+                  color: '#92400e',
+                  fontSize: '12px',
+                  fontWeight: 600,
+                }}
+              >
+                Some words could not fit in the {wsGridSize}×{wsGridSize} grid: <strong>{unplacedWords.join(', ')}</strong>. Increase Grid Size or use fewer/shorter words.
+              </div>
+            )}
           </div>
         );
+      }
 
       case 'word_cards': {
         if (data.layoutType === 'sight_words') {
@@ -1243,19 +1350,15 @@ export const KidsActivityEditor: React.FC<KidsActivityEditorProps> = ({ block, o
             <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
               <div style={rowBoxStyle}>
                 <div style={miniLabelStyle}>Target Words Header (Comma-separated)</div>
-                <input
-                  type="text"
-                  className="input-field"
+                <CommaDraftInput
                   value={(cfg.words || []).join(', ')}
-                  onChange={(e) => updateConfig({ words: e.target.value.split(',').map((w) => w.trim()).filter(Boolean) })}
+                  onCommit={(raw) => updateConfig({ words: raw.split(',').map((w) => w.trim()).filter(Boolean) })}
                 />
                 <div style={{ ...miniLabelStyle, marginTop: '10px' }}>All Bubbles / Word Chips (Comma-separated)</div>
-                <input
-                  type="text"
-                  className="input-field"
+                <CommaDraftInput
                   value={data.items.map((it) => it.text || '').join(', ')}
-                  onChange={(e) => {
-                    const list = e.target.value.split(',').map((s) => s.trim());
+                  onCommit={(raw) => {
+                    const list = raw.split(',').map((s) => s.trim()).filter(Boolean);
                     setData((prev) => ({
                       ...prev,
                       items: list.map((w, i) => ({ id: prev.items[i]?.id || makeId('sw'), text: w })),
@@ -1309,11 +1412,9 @@ export const KidsActivityEditor: React.FC<KidsActivityEditorProps> = ({ block, o
             {data.layoutType === 'cvc_words' && (
               <div style={rowBoxStyle}>
                 <div style={miniLabelStyle}>Vowel Clue Bank (Comma-separated)</div>
-                <input
-                  type="text"
-                  className="input-field"
+                <CommaDraftInput
                   value={(cfg.words || []).join(', ')}
-                  onChange={(e) => updateConfig({ words: e.target.value.split(',').map((w) => w.trim()).filter(Boolean) })}
+                  onCommit={(raw) => updateConfig({ words: raw.split(',').map((w) => w.trim()).filter(Boolean) })}
                 />
               </div>
             )}
@@ -1448,13 +1549,11 @@ export const KidsActivityEditor: React.FC<KidsActivityEditorProps> = ({ block, o
                   </div>
                 )}
                 {data.layoutType === 'count_mcq' && (
-                  <input
-                    type="text"
-                    className="input-field"
+                  <CommaDraftInput
                     style={{ flex: 1, minWidth: '120px' }}
                     placeholder="Choices e.g. 3, 4, 5"
                     value={(item.choices || []).join(', ')}
-                    onChange={(e) => updateItem(idx, { choices: e.target.value.split(',').map((c) => c.trim()).filter(Boolean) })}
+                    onCommit={(raw) => updateItem(idx, { choices: raw.split(',').map((c) => c.trim()).filter(Boolean) })}
                   />
                 )}
                 <button type="button" onClick={() => removeItem(idx)} style={delBtnStyle}>
@@ -1476,14 +1575,12 @@ export const KidsActivityEditor: React.FC<KidsActivityEditorProps> = ({ block, o
         return (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
             <div style={rowBoxStyle}>
-              <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '10px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '10px' }}>
                 <div>
                   <div style={miniLabelStyle}>Category Bins (Comma-separated)</div>
-                  <input
-                    type="text"
-                    className="input-field"
+                  <CommaDraftInput
                     value={(cfg.bins || []).join(', ')}
-                    onChange={(e) => updateConfig({ bins: e.target.value.split(',').map((b) => b.trim()).filter(Boolean) })}
+                    onCommit={(raw) => updateConfig({ bins: raw.split(',').map((b) => b.trim()).filter(Boolean) })}
                   />
                 </div>
                 <div>
@@ -1567,13 +1664,11 @@ export const KidsActivityEditor: React.FC<KidsActivityEditorProps> = ({ block, o
                   </button>
                 </div>
                 <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}>
-                  <input
-                    type="text"
-                    className="input-field"
-                    style={{ flex: 1 }}
+                  <CommaDraftInput
+                    style={{ flex: 1, minWidth: '150px' }}
                     placeholder="Choices e.g. in, on, under"
                     value={(item.choices || []).join(', ')}
-                    onChange={(e) => updateItem(idx, { choices: e.target.value.split(',').map((c) => c.trim()).filter(Boolean) })}
+                    onCommit={(raw) => updateItem(idx, { choices: raw.split(',').map((c) => c.trim()).filter(Boolean) })}
                   />
                   <label style={{ ...addBtnStyle, width: 'auto', padding: '6px 10px', fontSize: '12px' }}>
                     <Upload size={12} /> Custom Picture
@@ -1629,8 +1724,75 @@ export const KidsActivityEditor: React.FC<KidsActivityEditorProps> = ({ block, o
     return catOk && searchOk;
   });
 
+  const showColumnsToggle = [
+    'shape_tracing',
+    'cvc_words',
+    'sight_words',
+    'unscramble',
+    'draw_quantity',
+    'ten_frame',
+    'before_after',
+    'prepositions',
+    'grid',
+  ].includes(data.layoutType) || (data.layoutType === 'sorting_bins' && cfg.sortMode === 'boxes');
+
+  const showImageSizeToggle = [
+    'tracing_paths',
+    'shape_tracing',
+    'row_choices',
+    'pair_compare',
+    'match_columns',
+    'cvc_words',
+    'unscramble',
+    'sequence',
+    'count_write',
+    'count_mcq',
+    'quantity_compare',
+    'visual_addition',
+    'cross_subtraction',
+    'ordinal_rows',
+    'sorting_bins',
+  ].includes(data.layoutType);
+
+  const showInkSaverToggle = showImageSizeToggle || data.layoutType === 'i_spy' || data.layoutType === 'draw_quantity';
+  const showLabelsToggle = ['shape_tracing', 'row_choices'].includes(data.layoutType);
+  const showCheckboxesToggle = ['row_choices', 'grid'].includes(data.layoutType);
+
   return createPortal(
     <div style={{ position: 'fixed', inset: 0, background: 'rgba(15, 23, 42, 0.68)', zIndex: 100000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px' }}>
+      <style>{`
+        .kids-editor-split {
+          display: grid;
+          grid-template-columns: 1.1fr 0.9fr;
+          overflow: hidden;
+        }
+        .kids-editor-left {
+          border-right: 1px solid #e2e8f0;
+        }
+        .kids-editor-row-3 {
+          display: grid;
+          grid-template-columns: 1fr 1fr 1fr;
+          gap: 10px;
+          align-items: center;
+        }
+        @media (max-width: 900px) {
+          .kids-editor-split {
+            grid-template-columns: 1fr;
+            overflow-y: auto;
+          }
+          .kids-editor-left {
+            border-right: none;
+            border-bottom: 1px solid #e2e8f0;
+            overflow-y: visible !important;
+          }
+          .kids-editor-preview {
+            overflow-y: visible !important;
+          }
+          .kids-editor-row-3 {
+            grid-template-columns: 1fr;
+          }
+        }
+      `}</style>
       <div
         style={{
           background: '#ffffff',
@@ -1667,7 +1829,7 @@ export const KidsActivityEditor: React.FC<KidsActivityEditorProps> = ({ block, o
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleAttemptClose}
             style={{ background: 'rgba(255,255,255,0.2)', border: 'none', borderRadius: '8px', padding: '6px 10px', color: '#fff', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '4px' }}
           >
             <X size={18} /> Close
@@ -1716,12 +1878,12 @@ export const KidsActivityEditor: React.FC<KidsActivityEditorProps> = ({ block, o
         )}
 
         {/* Split Editor + Live Paper Preview */}
-        <div style={{ flex: 1, display: 'grid', gridTemplateColumns: '1.1fr 0.9fr', overflow: 'hidden' }}>
+        <div className="kids-editor-split" style={{ flex: 1 }}>
           {/* Left Pane: Customization Form */}
-          <div style={{ padding: '20px 24px', overflowY: 'auto', borderRight: '1px solid #e2e8f0', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          <div className="kids-editor-left" style={{ padding: '20px 24px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '16px' }}>
             {/* Common Instruction, Marks & Print Styling */}
             <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '10px', padding: '14px' }}>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 90px', gap: '12px', marginBottom: '10px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 110px', gap: '12px', marginBottom: '10px' }}>
                 <div>
                   <div style={miniLabelStyle}>Question Instruction (Printed Heading)</div>
                   <input
@@ -1732,76 +1894,95 @@ export const KidsActivityEditor: React.FC<KidsActivityEditorProps> = ({ block, o
                   />
                 </div>
                 <div>
-                  <div style={miniLabelStyle}>Marks</div>
+                  <div style={miniLabelStyle}>Marks {Number(data.marks ?? 4) === 0 ? '(Practice)' : ''}</div>
                   <input
                     type="number"
-                    min={1}
+                    min={0}
                     max={50}
+                    step="0.5"
                     className="input-field"
                     value={data.marks ?? 4}
-                    onChange={(e) => setData((prev) => ({ ...prev, marks: Math.max(1, Number(e.target.value) || 1) }))}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setData((prev) => ({
+                        ...prev,
+                        marks: val === '' ? 0 : Math.max(0, Math.min(50, Number(val) || 0)),
+                      }));
+                    }}
                   />
                 </div>
               </div>
 
-              <div style={{ display: 'flex', gap: '14px', flexWrap: 'wrap', alignItems: 'center' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <span style={{ fontSize: '12px', fontWeight: 600 }}>Columns:</span>
-                  <select
-                    className="input-field"
-                    style={{ width: '68px', padding: '4px 8px' }}
-                    value={cfg.columns || 3}
-                    onChange={(e) => updateConfig({ columns: Number(e.target.value) })}
-                  >
-                    <option value={1}>1</option>
-                    <option value={2}>2</option>
-                    <option value={3}>3</option>
-                    <option value={4}>4</option>
-                    <option value={5}>5</option>
-                  </select>
+              {(showColumnsToggle || showImageSizeToggle || showInkSaverToggle || showLabelsToggle || showCheckboxesToggle) && (
+                <div style={{ display: 'flex', gap: '14px', flexWrap: 'wrap', alignItems: 'center' }}>
+                  {showColumnsToggle && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <span style={{ fontSize: '12px', fontWeight: 600 }}>Columns:</span>
+                      <select
+                        className="input-field"
+                        style={{ width: '68px', padding: '4px 8px' }}
+                        value={cfg.columns || 3}
+                        onChange={(e) => updateConfig({ columns: Number(e.target.value) })}
+                      >
+                        <option value={1}>1</option>
+                        <option value={2}>2</option>
+                        <option value={3}>3</option>
+                        <option value={4}>4</option>
+                        <option value={5}>5</option>
+                      </select>
+                    </div>
+                  )}
+
+                  {showImageSizeToggle && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <span style={{ fontSize: '12px', fontWeight: 600 }}>Picture Size:</span>
+                      <select
+                        className="input-field"
+                        style={{ width: '92px', padding: '4px 8px' }}
+                        value={cfg.imageSize || 'medium'}
+                        onChange={(e) => updateConfig({ imageSize: e.target.value as 'small' | 'medium' | 'large' })}
+                      >
+                        <option value="small">Small</option>
+                        <option value="medium">Medium</option>
+                        <option value="large">Large</option>
+                      </select>
+                    </div>
+                  )}
+
+                  {showInkSaverToggle && (
+                    <label style={checkLabelStyle} title="Prints black-and-white line outlines instead of solid colors">
+                      <input
+                        type="checkbox"
+                        checked={!!cfg.inkSaver}
+                        onChange={(e) => updateConfig({ inkSaver: e.target.checked })}
+                      />
+                      B&amp;W Outline Print (Ink-Saver)
+                    </label>
+                  )}
+
+                  {showLabelsToggle && (
+                    <label style={checkLabelStyle}>
+                      <input
+                        type="checkbox"
+                        checked={cfg.showLabels !== false}
+                        onChange={(e) => updateConfig({ showLabels: e.target.checked })}
+                      />
+                      Show Labels
+                    </label>
+                  )}
+
+                  {showCheckboxesToggle && (
+                    <label style={checkLabelStyle}>
+                      <input
+                        type="checkbox"
+                        checked={!!cfg.showCheckboxes}
+                        onChange={(e) => updateConfig({ showCheckboxes: e.target.checked })}
+                      />
+                      Answer Circles
+                    </label>
+                  )}
                 </div>
-
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <span style={{ fontSize: '12px', fontWeight: 600 }}>Picture Size:</span>
-                  <select
-                    className="input-field"
-                    style={{ width: '92px', padding: '4px 8px' }}
-                    value={cfg.imageSize || 'medium'}
-                    onChange={(e) => updateConfig({ imageSize: e.target.value as 'small' | 'medium' | 'large' })}
-                  >
-                    <option value="small">Small</option>
-                    <option value="medium">Medium</option>
-                    <option value="large">Large</option>
-                  </select>
-                </div>
-
-                <label style={checkLabelStyle}>
-                  <input
-                    type="checkbox"
-                    checked={!!cfg.inkSaver}
-                    onChange={(e) => updateConfig({ inkSaver: e.target.checked })}
-                  />
-                  B&amp;W Ink-Saver Print
-                </label>
-
-                <label style={checkLabelStyle}>
-                  <input
-                    type="checkbox"
-                    checked={cfg.showLabels !== false}
-                    onChange={(e) => updateConfig({ showLabels: e.target.checked })}
-                  />
-                  Show Labels
-                </label>
-
-                <label style={checkLabelStyle}>
-                  <input
-                    type="checkbox"
-                    checked={!!cfg.showCheckboxes}
-                    onChange={(e) => updateConfig({ showCheckboxes: e.target.checked })}
-                  />
-                  Answer Circles
-                </label>
-              </div>
+              )}
             </div>
 
             {/* Mode-Specific Customization */}
@@ -1814,7 +1995,7 @@ export const KidsActivityEditor: React.FC<KidsActivityEditorProps> = ({ block, o
           </div>
 
           {/* Right Pane: Live A4 Printable Paper Preview */}
-          <div style={{ background: '#f1f5f9', padding: '20px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+          <div className="kids-editor-preview" style={{ background: '#f1f5f9', padding: '20px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '12px' }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <span style={{ fontSize: '12px', fontWeight: 700, color: '#334155', display: 'flex', alignItems: 'center', gap: '6px', textTransform: 'uppercase' }}>
                 <Eye size={15} color="#4f46e5" /> Live Print Paper Preview
@@ -1859,7 +2040,7 @@ export const KidsActivityEditor: React.FC<KidsActivityEditorProps> = ({ block, o
             {isCompressing ? 'Compressing uploaded picture...' : 'Changes update the paper live after saving.'}
           </span>
           <div style={{ display: 'flex', gap: '10px' }}>
-            <button type="button" className="btn-secondary" onClick={onClose}>
+            <button type="button" className="btn-secondary" onClick={handleAttemptClose}>
               Cancel
             </button>
             <button
@@ -1941,27 +2122,46 @@ export const KidsActivityEditor: React.FC<KidsActivityEditorProps> = ({ block, o
             </div>
 
             <div style={{ padding: '16px 20px', overflowY: 'auto', display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(96px, 1fr))', gap: '10px' }}>
-              {filteredArt.map((art) => (
-                <button
-                  key={art.key}
-                  type="button"
-                  onClick={() => handleSelectClipart(art.key)}
-                  style={{
-                    border: '1px solid #e2e8f0',
-                    borderRadius: '10px',
-                    padding: '10px 6px',
-                    background: '#fff',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    alignItems: 'center',
-                    gap: '6px',
-                    cursor: 'pointer',
-                  }}
-                >
-                  <ArtworkIcon svgKey={art.key} size={38} />
-                  <span style={{ fontSize: '11px', fontWeight: 600, color: '#334155', textAlign: 'center' }}>{art.label}</span>
-                </button>
-              ))}
+              {filteredArt.length === 0 ? (
+                <div style={{ gridColumn: '1 / -1', textAlign: 'center', padding: '28px 16px', color: '#64748b' }}>
+                  <div style={{ fontSize: '14px', fontWeight: 600, marginBottom: '8px' }}>
+                    No clip-art icons matched "{artSearch}"
+                  </div>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => {
+                      setArtSearch('');
+                      setArtCategory('All');
+                    }}
+                    style={{ fontSize: '12px', padding: '6px 12px' }}
+                  >
+                    Reset Search &amp; Category
+                  </button>
+                </div>
+              ) : (
+                filteredArt.map((art) => (
+                  <button
+                    key={art.key}
+                    type="button"
+                    onClick={() => handleSelectClipart(art.key)}
+                    style={{
+                      border: '1px solid #e2e8f0',
+                      borderRadius: '10px',
+                      padding: '10px 6px',
+                      background: '#fff',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'center',
+                      gap: '6px',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <ArtworkIcon svgKey={art.key} size={38} />
+                    <span style={{ fontSize: '11px', fontWeight: 600, color: '#334155', textAlign: 'center' }}>{art.label}</span>
+                  </button>
+                ))
+              )}
             </div>
           </div>
         </div>

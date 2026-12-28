@@ -9,6 +9,7 @@ import { exportToCSV } from '../utils/exportUtils';
 import { getAllAttendanceForClass, getAttendance, saveAttendance, type AttendanceStatus, type AttendanceRecord } from '../services/attendanceService';
 import { resolveActiveSession } from '../services/settingsService';
 import { getStoredAuthUser } from '../services/authService';
+import toast from 'react-hot-toast';
 
 const getLocalDateString = (d: Date = new Date()) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -51,6 +52,7 @@ const Attendance: React.FC = () => {
     records: Record<string, AttendanceStatus>;
   } | null>(null);
   const activeSessionRef = useRef<string>('');
+  const fetchNonceRef = useRef<number>(0);
 
   const flushPendingSave = async () => {
     if (saveTimeoutRef.current) {
@@ -66,10 +68,23 @@ const Attendance: React.FC = () => {
       await saveAttendance(payload);
     } catch (error) {
       console.error("Failed to save attendance:", error);
+      if (!pendingSaveRef.current) pendingSaveRef.current = payload;
+      setHasPendingChanges(true);
+      toast.error('Auto-save failed. Click "Save Now" to retry.');
     } finally {
       setSaving(false);
     }
   };
+
+  useEffect(() => {
+    if (!hasPendingChanges && !saving) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [hasPendingChanges, saving]);
 
   useEffect(() => {
     resolveActiveSession().then((s) => {
@@ -93,23 +108,30 @@ const Attendance: React.FC = () => {
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
   });
   const [studentRecords, setStudentRecords] = useState<AttendanceRecord[]>([]);
+  const [loggedInStudent, setLoggedInStudent] = useState<StudentData | null>(null);
 
   useEffect(() => {
     if (role === 'Student' && authUser.id) {
       const studentInfo = students.find(s => s.id === authUser.id);
       if (studentInfo && studentInfo.classId && studentInfo.sectionId) {
+        let cancelled = false;
         const fetchStudentAtt = async () => {
           const activeSession = (await resolveActiveSession()) || '2026-2027';
           try {
-            const realClassId = classes.find(c => c.id === studentInfo.classId || c.className === studentInfo.classId)?.id || studentInfo.classId;
+            const realClassId = classes.find(c =>
+              (c.id === studentInfo.classId || (c.className || '').trim().toLowerCase() === (studentInfo.classId || '').trim().toLowerCase()) &&
+              (c.sections || []).some(sec => sec.trim().toLowerCase() === (studentInfo.sectionId || '').trim().toLowerCase())
+            )?.id || classes.find(c => c.id === studentInfo.classId || (c.className || '').trim().toLowerCase() === (studentInfo.classId || '').trim().toLowerCase())?.id || studentInfo.classId;
             const allAtt = await getAllAttendanceForClass(realClassId, studentInfo.sectionId, activeSession);
+            if (cancelled) return;
             const filtered = allAtt.filter(r => (r.date || '').startsWith(studentMonth));
             setStudentRecords(filtered);
           } catch (e) {
-            console.error("Error fetching student attendance", e);
+            if (!cancelled) console.error("Error fetching student attendance", e);
           }
         };
         fetchStudentAtt();
+        return () => { cancelled = true; };
       }
     }
   }, [role, authUser.id, studentMonth, students, classes]);
@@ -136,12 +158,14 @@ const Attendance: React.FC = () => {
     const fetchInitialData = async () => {
       try {
         if (role === 'Student' && authUser.id) {
-          const [studentData, classData] = await Promise.all([
-            getStudentById(authUser.id),
-            getClasses(),
-          ]);
+          const studentData = await getStudentById(authUser.id);
+          const classData = await getClasses(studentData?.session);
+          setLoggedInStudent(studentData);
           setStudents(studentData ? [studentData] : []);
           setClasses(classData);
+          if (studentData?.status === 'Inactive' && studentData.leftDate && /^\d{4}-\d{2}/.test(studentData.leftDate)) {
+            setStudentMonth(studentData.leftDate.slice(0, 7));
+          }
         } else {
           const [studentData, classData] = await Promise.all([
             getStudents(),
@@ -170,10 +194,12 @@ const Attendance: React.FC = () => {
   }, [classes, role, authUser]);
 
   useEffect(() => {
-    if (uniqueClasses.length > 0 && !selectedClass) {
+    if (role !== 'Student' && uniqueClasses.length > 0 && !selectedClass) {
       if (role === 'Teacher') {
-        setSelectedClass(teacherFallback.class);
-        setSelectedSection(teacherFallback.section);
+        if (teacherFallback.class) {
+          setSelectedClass(teacherFallback.class);
+          setSelectedSection(teacherFallback.section);
+        }
       } else {
         const defaultClass = uniqueClasses[0].className;
         setSelectedClass(defaultClass);
@@ -181,26 +207,37 @@ const Attendance: React.FC = () => {
         setSelectedSection(matchedClass?.sections[0] || '');
       }
     }
-  }, [uniqueClasses, selectedClass]);
+  }, [role, uniqueClasses, selectedClass, teacherFallback]);
+
+  const resolveClassDocId = (clsName: string, secName: string) =>
+    classes.find(c =>
+      (c.className || '').trim().toLowerCase() === clsName.trim().toLowerCase() &&
+      (c.sections || []).some(sec => sec.trim().toLowerCase() === secName.trim().toLowerCase())
+    )?.id ||
+    classes.find(c => (c.className || '').trim().toLowerCase() === clsName.trim().toLowerCase())?.id ||
+    clsName;
 
   useEffect(() => {
     const fetchAttendanceData = async () => {
-      if (!selectedClass || !selectedSection || !date) return;
+      if (role === 'Student' || !selectedClass || !selectedSection || !date) return;
+      const reqNonce = ++fetchNonceRef.current;
       if (pendingSaveRef.current) {
         await flushPendingSave();
       }
       const activeSession = (await resolveActiveSession()) || '2026-2027';
+      if (reqNonce !== fetchNonceRef.current) return;
       activeSessionRef.current = activeSession;
       try {
-        const resolvedClassId = classes.find(c => c.className === selectedClass && (c.sections || []).includes(selectedSection))?.id || selectedClass;
+        const resolvedClassId = resolveClassDocId(selectedClass, selectedSection);
         const record = await getAttendance(date, resolvedClassId, selectedSection, activeSession);
+        if (reqNonce !== fetchNonceRef.current) return;
         if (record && record.records) {
           setAttendance(record.records);
         } else {
           setAttendance({});
         }
       } catch (error) {
-        console.error("Failed to load attendance", error);
+        if (reqNonce === fetchNonceRef.current) console.error("Failed to load attendance", error);
       }
     };
     fetchAttendanceData();
@@ -218,8 +255,7 @@ const Attendance: React.FC = () => {
     setAttendance(newAttendance);
 
     if (selectedClass && selectedSection && date) {
-      const resolvedClassId =
-        classes.find(c => c.className === selectedClass && (c.sections || []).includes(selectedSection))?.id || selectedClass;
+      const resolvedClassId = resolveClassDocId(selectedClass, selectedSection);
       const sessionVal = activeSessionRef.current || localStorage.getItem('activeSession') || '2026-2027';
       pendingSaveRef.current = {
         date,
@@ -237,7 +273,7 @@ const Attendance: React.FC = () => {
     }, 2500);
   };
 
-  const saveAttendanceToDB = async (recordsToSave: Record<string, AttendanceStatus>) => {
+  const saveAttendanceToDB = async (recordsToSave: Record<string, AttendanceStatus>, showSuccessToast = false) => {
     if (!selectedClass || !selectedSection || !date) return;
     if (saveTimeoutRef.current) {
       clearTimeout(saveTimeoutRef.current);
@@ -248,49 +284,75 @@ const Attendance: React.FC = () => {
     setSaving(true);
     const activeSession = (await resolveActiveSession()) || '2026-2027';
     activeSessionRef.current = activeSession;
+    const payload = {
+      date,
+      classId: resolveClassDocId(selectedClass, selectedSection),
+      sectionId: selectedSection,
+      session: activeSession,
+      records: recordsToSave
+    };
     try {
-      await saveAttendance({
-        date,
-        classId: classes.find(c => c.className === selectedClass && (c.sections || []).includes(selectedSection))?.id || selectedClass,
-        sectionId: selectedSection,
-        session: activeSession,
-        records: recordsToSave
-      });
+      await saveAttendance(payload);
+      if (showSuccessToast) toast.success('Attendance saved successfully!');
     } catch (error) {
       console.error("Failed to save attendance:", error);
+      if (!pendingSaveRef.current) pendingSaveRef.current = payload;
+      setHasPendingChanges(true);
+      toast.error('Failed to save attendance. Please try again.');
     } finally {
       setSaving(false);
     }
   };
 
-  const activeStudents = useMemo(() => {
+  const classStudents = useMemo(() => {
     return students.filter(s => {
       const matchStatus = s.status === 'Active' || !s.status;
       const matchClass = (() => {
-        const matchingClassIds = classes.filter(c => c.className === selectedClass).map(c => c.id);
+        const matchingClassIds = classes.filter(c => (c.className || '').trim().toLowerCase() === selectedClass.trim().toLowerCase()).map(c => c.id);
         return matchingClassIds.includes(s.classId) || (s.classId && s.classId.trim().toLowerCase() === selectedClass.trim().toLowerCase());
       })();
-      const matchSection = (!selectedSection || s.sectionId === selectedSection);
-      const fullName = `${s.firstName || ''} ${s.lastName || ''}`.toLowerCase();
-      const matchSearch = fullName.includes(searchQuery.toLowerCase().trim());
-      return matchStatus && matchClass && matchSection && matchSearch;
+      const matchSection = (!selectedSection || (s.sectionId || '').trim().toLowerCase() === selectedSection.trim().toLowerCase());
+      return matchStatus && matchClass && matchSection;
     }).sort((a, b) => {
       const rollA = Number(a.rollNumber) || 0;
       const rollB = Number(b.rollNumber) || 0;
       return rollA - rollB;
     });
-  }, [students, classes, selectedClass, selectedSection, searchQuery]);
+  }, [students, classes, selectedClass, selectedSection]);
 
-  const presentCount = activeStudents.filter(s => s.id && attendance[s.id] === 'Present').length;
-  const absentCount = activeStudents.filter(s => s.id && attendance[s.id] === 'Absent').length;
-  const unmarkedCount = activeStudents.length - presentCount - absentCount;
+  const filteredStudents = useMemo(() => {
+    const q = searchQuery.toLowerCase().trim();
+    if (!q) return classStudents;
+    return classStudents.filter(s => {
+      const fullName = `${s.firstName || ''} ${s.lastName || ''}`.toLowerCase();
+      return fullName.includes(q);
+    });
+  }, [classStudents, searchQuery]);
+
+  const applyBulkStatus = (status: AttendanceStatus) => {
+    if (classStudents.length === 0) return;
+    const updated: Record<string, AttendanceStatus> = { ...attendance };
+    classStudents.forEach(s => {
+      if (s.id) updated[s.id] = status;
+    });
+    setAttendance(updated);
+    saveAttendanceToDB(updated, true);
+  };
+
+  const presentCount = classStudents.filter(s => s.id && attendance[s.id] === 'Present').length;
+  const absentCount = classStudents.filter(s => s.id && attendance[s.id] === 'Absent').length;
+  const holidayCount = classStudents.filter(s => s.id && attendance[s.id] === 'Holiday').length;
+  const unmarkedCount = Math.max(0, classStudents.length - presentCount - absentCount - holidayCount);
 
   if (role === 'Student') {
     let present = 0;
     let absent = 0;
     
-    // Only show records where the student was explicitly marked Present or Absent
-    const studentSpecificRecords = studentRecords.filter(r => r.records[authUser.id] === 'Present' || r.records[authUser.id] === 'Absent');
+    // Show Present, Absent, or Holiday records for the student (Holiday does not reduce attendance %)
+    const studentSpecificRecords = studentRecords.filter(r => {
+      const st = r.records[authUser.id];
+      return st === 'Present' || st === 'Absent' || st === 'Holiday';
+    });
     const sortedRecords = [...studentSpecificRecords].sort((a,b) => a.date.localeCompare(b.date));
     
     sortedRecords.forEach(r => {
@@ -298,6 +360,7 @@ const Attendance: React.FC = () => {
       if (status === 'Present') present++;
       else if (status === 'Absent') absent++;
     });
+    const workingDaysCount = present + absent;
 
     return (
       <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
@@ -312,10 +375,16 @@ const Attendance: React.FC = () => {
           </div>
         </div>
 
+        {(loggedInStudent?.status === 'Inactive' || loggedInStudent?.alumniStatus) && (
+          <div style={{ marginBottom: '20px', padding: '12px 18px', borderRadius: '14px', background: '#fef2f2', border: '1px solid #fecaca', color: '#991b1b', fontWeight: 700, fontSize: '0.9rem' }}>
+            Inactive Account — {loggedInStudent?.alumniStatus === 'Left' ? 'School Left (Naam Katwaya Hai)' : loggedInStudent?.alumniStatus === 'Graduated' ? 'Course Completed' : 'Archived Record'} • Session: {loggedInStudent?.leftSession || loggedInStudent?.session || 'N/A'}
+          </div>
+        )}
+
         <div className="dashboard-grid" style={{ marginBottom: '24px' }}>
           <div style={{ background: 'rgba(99, 102, 241, 0.08)', padding: '24px', borderRadius: '16px', border: '1px solid rgba(99,102,241,0.2)' }}>
             <div style={{ fontSize: '0.9rem', color: '#6366f1', textTransform: 'uppercase', fontWeight: 700, marginBottom: '8px' }}>Total Working Days</div>
-            <div style={{ fontSize: '2.5rem', fontWeight: 800, color: '#6366f1' }}>{sortedRecords.length}</div>
+            <div style={{ fontSize: '2.5rem', fontWeight: 800, color: '#6366f1' }}>{workingDaysCount}</div>
           </div>
           <div style={{ background: 'rgba(16, 185, 129, 0.08)', padding: '20px', borderRadius: '16px', border: '1px solid rgba(16,185,129,0.2)' }}>
             <div style={{ fontSize: '0.85rem', color: '#10b981', textTransform: 'uppercase', fontWeight: 700, marginBottom: '4px' }}>Present</div>
@@ -324,6 +393,12 @@ const Attendance: React.FC = () => {
           <div style={{ background: 'rgba(239, 68, 68, 0.08)', padding: '20px', borderRadius: '16px', border: '1px solid rgba(239,68,68,0.2)' }}>
             <div style={{ fontSize: '0.85rem', color: '#ef4444', textTransform: 'uppercase', fontWeight: 700, marginBottom: '4px' }}>Absent</div>
             <div style={{ fontSize: '2rem', fontWeight: 800, color: '#ef4444' }}>{absent}</div>
+          </div>
+          <div style={{ background: 'rgba(14, 165, 233, 0.08)', padding: '20px', borderRadius: '16px', border: '1px solid rgba(14,165,233,0.2)' }}>
+            <div style={{ fontSize: '0.85rem', color: '#0284c7', textTransform: 'uppercase', fontWeight: 700, marginBottom: '4px' }}>Attendance %</div>
+            <div style={{ fontSize: '2rem', fontWeight: 800, color: '#0284c7' }}>
+              {workingDaysCount > 0 ? Math.round((present / workingDaysCount) * 100) + '%' : '0%'}
+            </div>
           </div>
         </div>
 
@@ -352,6 +427,7 @@ const Attendance: React.FC = () => {
                         <td style={{ padding: '12px' }}>
                           {status === 'Present' && <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', color: 'var(--success)', background: 'rgba(16,185,129,0.1)', padding: '4px 12px', borderRadius: '20px', fontSize: '0.85rem', fontWeight: 600 }}><CheckCircle size={14} /> Present</span>}
                           {status === 'Absent' && <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', color: 'var(--danger)', background: 'rgba(239,68,68,0.1)', padding: '4px 12px', borderRadius: '20px', fontSize: '0.85rem', fontWeight: 600 }}><XCircle size={14} /> Absent</span>}
+                          {status === 'Holiday' && <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', color: '#d97706', background: 'rgba(245,158,11,0.14)', padding: '4px 12px', borderRadius: '20px', fontSize: '0.85rem', fontWeight: 600 }}><CalendarCheck size={14} /> Holiday</span>}
                           {status === 'Unmarked' && <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', color: 'var(--text-muted)', background: 'var(--glass-bg)', padding: '4px 12px', borderRadius: '20px', fontSize: '0.85rem', fontWeight: 600 }}><Circle size={14} /> Not Marked</span>}
                         </td>
                       </tr>
@@ -368,63 +444,81 @@ const Attendance: React.FC = () => {
 
   
   const handleExportMonthly = async () => {
-    if (!exportClass || !exportSection || !exportMonth) {
-      alert("Please select Class, Section, and Month.");
+    const targetClass = role === 'Teacher' ? teacherFallback.class : exportClass;
+    const targetSection = role === 'Teacher' ? teacherFallback.section : exportSection;
+    if (!targetClass || !targetSection || !exportMonth) {
+      toast.error("Please select Class, Section, and Month.");
       return;
     }
     const currentMonth = exportMonth; // YYYY-MM
     const activeSession = (await resolveActiveSession()) || '2026-2027';
     const allRecords = await getAllAttendanceForClass(
-      classes.find(c => c.className === exportClass && (c.sections || []).includes(exportSection))?.id || exportClass,
-      exportSection,
+      resolveClassDocId(targetClass, targetSection),
+      targetSection,
       activeSession
     );
     
-    // Filter records by selected month (based on current date picker value)
-    const monthRecords = allRecords.filter(r => (r.date || '').startsWith(currentMonth));
+    // Include only days that actually have Present/Absent marks (exclude empty unmarked or Holiday days)
+    const monthRecords = allRecords.filter(r =>
+      (r.date || '').startsWith(currentMonth) &&
+      r.records &&
+      Object.values(r.records).some(v => v === 'Present' || v === 'Absent')
+    );
     if (monthRecords.length === 0) {
-      alert(`No attendance records found for ${currentMonth}`);
+      toast.error(`No attendance records found for ${currentMonth}`);
       return;
     }
     
-    // Get all days in that month that have records
+    // Get all marked days in that month
     const daysWithRecords = Array.from(new Set(monthRecords.map(r => r.date))).sort();
+    const markedStudentIds = new Set<string>();
+    monthRecords.forEach(r => {
+      Object.entries(r.records || {}).forEach(([sid, val]) => {
+        if (val === 'Present' || val === 'Absent') markedStudentIds.add(sid);
+      });
+    });
     
-    // Filter students for the exported class
+    // Include active students + inactive students who have marked attendance in this month
     const exportStudents = students.filter(s => {
-      const tfC = classes.find(c => c.className === exportClass && (c.sections || []).includes(exportSection))
-        || classes.find(c => c.className === exportClass);
+      const tfC = classes.find(c => (c.className || '').trim().toLowerCase() === targetClass.trim().toLowerCase() && (c.sections || []).some(sec => sec.trim().toLowerCase() === targetSection.trim().toLowerCase()))
+        || classes.find(c => (c.className || '').trim().toLowerCase() === targetClass.trim().toLowerCase());
       const isActive = s.status === 'Active' || !s.status;
-      const classMatch = s.classId === tfC?.id || (s.classId && s.classId.trim().toLowerCase() === exportClass.trim().toLowerCase());
-      const sectionMatch = (s.sectionId || '').trim().toLowerCase() === exportSection.trim().toLowerCase();
-      return isActive && classMatch && sectionMatch;
+      const hasMarks = !!(s.id && markedStudentIds.has(s.id));
+      const classMatch = s.classId === tfC?.id || (s.classId && s.classId.trim().toLowerCase() === targetClass.trim().toLowerCase());
+      const sectionMatch = (s.sectionId || '').trim().toLowerCase() === targetSection.trim().toLowerCase();
+      return (isActive || hasMarks) && classMatch && sectionMatch;
     });
     
     const dataToExport = exportStudents.map(s => {
       const row: any = {
         'Admission No': s.admissionNo || '',
         'Roll No': s.rollNumber || '',
-        'Name': `${s.firstName} ${s.lastName}`.trim(),
-        'Class': `${exportClass} - ${exportSection}`
+        'Name': `${s.firstName || ''} ${s.lastName || ''}`.trim(),
+        'Class': `${targetClass} - ${targetSection}`
       };
       
       let presentCount = 0;
-      let totalCount = daysWithRecords.length;
+      let studentWorkingDays = 0;
       
       daysWithRecords.forEach(d => {
         const recordForDay = monthRecords.find(r => r.date === d);
         const status = recordForDay?.records[s.id!] || 'Unmarked';
         row[d] = status;
-        if (status === 'Present') presentCount++;
+        if (status === 'Present') {
+          presentCount++;
+          studentWorkingDays++;
+        } else if (status === 'Absent') {
+          studentWorkingDays++;
+        }
       });
       
       row['Total Present'] = presentCount;
-      row['Total Days'] = totalCount;
-      row['Attendance %'] = totalCount > 0 ? Math.round((presentCount / totalCount) * 100) + '%' : '0%';
+      row['Total Days'] = studentWorkingDays;
+      row['Attendance %'] = studentWorkingDays > 0 ? Math.round((presentCount / studentWorkingDays) * 100) + '%' : '0%';
       return row;
     }).sort((a, b) => Number(a['Roll No'] || 0) - Number(b['Roll No'] || 0));
     
-    exportToCSV(dataToExport, `Attendance_${exportClass}_${exportSection}_${currentMonth}`);
+    exportToCSV(dataToExport, `Attendance_${targetClass}_${targetSection}_${currentMonth}`);
     setIsExportModalOpen(false);
   };
 
@@ -447,8 +541,8 @@ const Attendance: React.FC = () => {
             </button>
           )}
           <button className="btn-secondary" onClick={() => {
-            const defCls = selectedClass || uniqueClasses[0]?.className || '';
-            const defSec = selectedSection || uniqueClasses.find(c => c.className === defCls)?.sections[0] || '';
+            const defCls = role === 'Teacher' ? teacherFallback.class : (selectedClass || uniqueClasses[0]?.className || '');
+            const defSec = role === 'Teacher' ? teacherFallback.section : (selectedSection || uniqueClasses.find(c => c.className === defCls)?.sections[0] || '');
             setExportClass(defCls);
             setExportSection(defSec);
             setIsExportModalOpen(true);
@@ -458,11 +552,17 @@ const Attendance: React.FC = () => {
         </div>
       </div>
 
+      <style>{`
+        .teacher-att-banner { grid-column: span 2; }
+        @media (max-width: 768px) {
+          .teacher-att-banner { grid-column: span 1 !important; }
+        }
+      `}</style>
       
       <div className="glass-panel" style={{ padding: '24px', marginBottom: '24px' }}>
         <div className="dashboard-grid">
           {role === 'Teacher' ? (
-              <div style={{ gridColumn: 'span 2', display: 'flex', flexDirection: 'column', justifyContent: 'center', background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)', padding: '16px 24px', borderRadius: '12px', color: 'white', boxShadow: '0 4px 6px rgba(16,185,129,0.2)' }}>
+              <div className="teacher-att-banner" style={{ display: 'flex', flexDirection: 'column', justifyContent: 'center', background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)', padding: '16px 24px', borderRadius: '12px', color: 'white', boxShadow: '0 4px 6px rgba(16,185,129,0.2)' }}>
                 <div style={{ fontSize: '0.85rem', textTransform: 'uppercase', letterSpacing: '1px', opacity: 0.9, marginBottom: '4px', fontWeight: 600 }}>Marking Attendance For</div>
                 <div style={{ fontSize: '1.4rem', fontWeight: 800 }}>{teacherFallback.class || 'No Class'} {teacherFallback.section ? `- Section ${teacherFallback.section}` : ''}</div>
               </div>
@@ -484,7 +584,7 @@ const Attendance: React.FC = () => {
             )}
           <div>
             <label style={{ display: 'block', marginBottom: '8px', color: 'var(--text-muted)', fontWeight: 600 }}>Date</label>
-            <input type="date" className="glass-input" style={{ width: '100%' }} value={date} onChange={(e) => setDate(e.target.value)} />
+            <input type="date" max={getLocalDateString()} className="glass-input" style={{ width: '100%' }} value={date} onChange={(e) => { const todayStr = getLocalDateString(); setDate(e.target.value > todayStr ? todayStr : e.target.value); }} />
           </div>
           <div style={{ position: 'relative' }}>
             <label style={{ display: 'block', marginBottom: '8px', color: 'var(--text-muted)', fontWeight: 600 }}>Search Student</label>
@@ -501,13 +601,17 @@ const Attendance: React.FC = () => {
         </div>
       </div>
 
-            {loading ? <Loader message="Loading attendance data..." /> : activeStudents.length === 0 ? (
+            {loading ? <Loader message="Loading attendance data..." /> : classStudents.length === 0 ? (
         <div className="glass-panel" style={{ padding: '40px', textAlign: 'center', color: 'var(--text-muted)', marginBottom: '24px' }}>
           No students found for the selected class/section.
         </div>
+      ) : filteredStudents.length === 0 ? (
+        <div className="glass-panel" style={{ padding: '40px', textAlign: 'center', color: 'var(--text-muted)', marginBottom: '24px' }}>
+          No students matching &quot;{searchQuery}&quot;.
+        </div>
       ) : (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: '16px', marginBottom: '24px' }}>
-          {activeStudents.map(student => {
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(320px, 100%), 1fr))', gap: '16px', marginBottom: '24px' }}>
+          {filteredStudents.map(student => {
             if (!student.id) return null;
             const status = attendance[student.id] || 'Unmarked';
             
@@ -517,13 +621,20 @@ const Attendance: React.FC = () => {
                 display: 'flex', 
                 flexDirection: 'column', 
                 gap: '16px',
-                borderLeft: `6px solid ${status === 'Present' ? 'var(--success)' : status === 'Absent' ? 'var(--danger)' : 'var(--text-muted)'}`
+                borderLeft: `6px solid ${status === 'Present' ? 'var(--success)' : status === 'Absent' ? 'var(--danger)' : status === 'Holiday' ? '#f59e0b' : 'var(--text-muted)'}`
               }}>
                  {/* Top row: Profile */}
                  <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
-                    <img src={student.photoUrl || `https://ui-avatars.com/api/?name=${student.firstName}+${student.lastName}&background=random&size=50`} alt={student.firstName} style={{ width: '50px', height: '50px', borderRadius: '50%', objectFit: 'cover', border: '2px solid var(--glass-border)' }} />
+                    <img src={student.photoUrl || `https://ui-avatars.com/api/?name=${encodeURIComponent(`${student.firstName || ''} ${student.lastName || ''}`.trim() || 'Student')}&background=random&size=50`} alt={student.firstName} style={{ width: '50px', height: '50px', borderRadius: '50%', objectFit: 'cover', border: '2px solid var(--glass-border)' }} />
                     <div style={{ flex: 1, minWidth: 0 }}>
-                      <div style={{ fontWeight: 700, fontSize: '1.1rem', color: 'var(--text-main)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{student.firstName} {student.lastName}</div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <div style={{ fontWeight: 700, fontSize: '1.1rem', color: 'var(--text-main)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{student.firstName} {student.lastName}</div>
+                        {status === 'Holiday' && (
+                          <span style={{ background: 'rgba(245, 158, 11, 0.14)', color: '#d97706', padding: '2px 8px', borderRadius: '999px', fontSize: '0.72rem', fontWeight: 700, flexShrink: 0 }}>
+                            Holiday
+                          </span>
+                        )}
+                      </div>
                       <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>Roll No: {student.rollNumber || '-'} | Father: {student.parentName || 'N/A'}</div>
                     </div>
                  </div>
@@ -583,7 +694,7 @@ const Attendance: React.FC = () => {
         <div className="dashboard-grid" style={{ marginBottom: '24px' }}>
           <div style={{ background: 'rgba(99, 102, 241, 0.08)', padding: '20px', borderRadius: '16px', border: '1px solid rgba(99,102,241,0.2)' }}>
             <div style={{ fontSize: '0.85rem', color: '#6366f1', textTransform: 'uppercase', fontWeight: 700, marginBottom: '4px' }}>Total Students</div>
-            <div style={{ fontSize: '2rem', fontWeight: 800, color: '#6366f1' }}>{activeStudents.length}</div>
+            <div style={{ fontSize: '2rem', fontWeight: 800, color: '#6366f1' }}>{classStudents.length}</div>
           </div>
           <div style={{ background: 'rgba(16, 185, 129, 0.08)', padding: '20px', borderRadius: '16px', border: '1px solid rgba(16,185,129,0.2)' }}>
             <div style={{ fontSize: '0.85rem', color: '#10b981', textTransform: 'uppercase', fontWeight: 700, marginBottom: '4px' }}>Present</div>
@@ -593,13 +704,46 @@ const Attendance: React.FC = () => {
             <div style={{ fontSize: '0.85rem', color: '#ef4444', textTransform: 'uppercase', fontWeight: 700, marginBottom: '4px' }}>Absent</div>
             <div style={{ fontSize: '2rem', fontWeight: 800, color: '#ef4444' }}>{absentCount}</div>
           </div>
+          <div style={{ background: 'rgba(245, 158, 11, 0.08)', padding: '20px', borderRadius: '16px', border: '1px solid rgba(245,158,11,0.2)' }}>
+            <div style={{ fontSize: '0.85rem', color: '#d97706', textTransform: 'uppercase', fontWeight: 700, marginBottom: '4px' }}>Holiday</div>
+            <div style={{ fontSize: '2rem', fontWeight: 800, color: '#d97706' }}>{holidayCount}</div>
+          </div>
           <div style={{ background: 'rgba(107, 114, 128, 0.08)', padding: '20px', borderRadius: '16px', border: '1px solid rgba(107,114,128,0.2)' }}>
             <div style={{ fontSize: '0.85rem', color: '#6b7280', textTransform: 'uppercase', fontWeight: 700, marginBottom: '4px' }}>Unmarked</div>
             <div style={{ fontSize: '2rem', fontWeight: 800, color: '#6b7280' }}>{unmarkedCount}</div>
           </div>
         </div>
+
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', marginBottom: '16px' }}>
+          <button
+            type="button"
+            className="btn-secondary"
+            disabled={saving || classStudents.length === 0}
+            onClick={() => applyBulkStatus('Present')}
+            style={{ color: 'var(--success)', borderColor: 'rgba(16,185,129,0.4)' }}
+          >
+            <CheckCircle size={16} /> Mark All Present
+          </button>
+          <button
+            type="button"
+            className="btn-secondary"
+            disabled={saving || classStudents.length === 0}
+            onClick={() => applyBulkStatus('Holiday')}
+            style={{ color: '#d97706', borderColor: 'rgba(245,158,11,0.4)' }}
+          >
+            <CalendarCheck size={16} /> Mark Holiday
+          </button>
+          <button
+            type="button"
+            className="btn-secondary"
+            disabled={saving || classStudents.length === 0}
+            onClick={() => applyBulkStatus('Unmarked')}
+          >
+            <Circle size={16} /> Clear Marks
+          </button>
+        </div>
         
-        <button className="btn-primary" style={{ padding: '16px', width: '100%', justifyContent: 'center', fontSize: '1.1rem' }} onClick={() => saveAttendanceToDB(attendance)} disabled={saving}>
+        <button className="btn-primary" style={{ padding: '16px', width: '100%', justifyContent: 'center', fontSize: '1.1rem' }} onClick={() => saveAttendanceToDB(attendance, true)} disabled={saving}>
           <Save size={20} /> {saving ? 'Saving...' : 'Submit & Save Attendance'}
         </button>
       </div>
@@ -610,7 +754,8 @@ const Attendance: React.FC = () => {
             <label style={{ display: 'block', marginBottom: '8px', fontWeight: 600 }}>Class</label>
             <select
               className="glass-input"
-              value={exportClass}
+              disabled={role === 'Teacher'}
+              value={role === 'Teacher' ? teacherFallback.class : exportClass}
               onChange={e => {
                 const cls = e.target.value;
                 setExportClass(cls);
@@ -626,7 +771,12 @@ const Attendance: React.FC = () => {
           </div>
           <div>
             <label style={{ display: 'block', marginBottom: '8px', fontWeight: 600 }}>Section</label>
-            <select className="glass-input" value={exportSection} onChange={e => setExportSection(e.target.value)}>
+            <select
+              className="glass-input"
+              disabled={role === 'Teacher'}
+              value={role === 'Teacher' ? teacherFallback.section : exportSection}
+              onChange={e => setExportSection(e.target.value)}
+            >
               <option value="">-- Select Section --</option>
               {(uniqueClasses.find(c => c.className === exportClass)?.sections || []).map(sec => (
                 <option key={sec} value={sec}>{sec}</option>

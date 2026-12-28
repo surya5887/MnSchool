@@ -2,7 +2,7 @@ import { doc, setDoc, getDoc, collection, query, where, getDocs } from 'firebase
 import { db } from '../lib/firebase';
 import { bumpSyncVersion, cachedFetch, invalidateCachePrefix } from '../lib/erpCache';
 
-export type AttendanceStatus = 'Present' | 'Absent' | 'Unmarked';
+export type AttendanceStatus = 'Present' | 'Absent' | 'Holiday' | 'Unmarked';
 
 export interface AttendanceRecord {
   id?: string;
@@ -18,8 +18,9 @@ export interface AttendanceRecord {
 const COLLECTION_NAME = 'attendance';
 
 // Helper to generate a deterministic ID
+const normSec = (sec?: string) => String(sec || '').trim() || 'Default';
 const generateDocId = (session: string, classId: string, sectionId: string, date: string) => {
-  return `${session}_${classId}_${sectionId}_${date}`.replace(/[/ ]/g, '_');
+  return `${session}_${classId}_${normSec(sectionId)}_${date}`.replace(/[/ ]/g, '_');
 };
 
 export const getAttendance = async (
@@ -52,10 +53,11 @@ export const getAttendance = async (
 
 export const getAttendanceForDate = async (
   date: string,
-  forceRefresh = false
+  forceRefresh = false,
+  session?: string
 ): Promise<AttendanceRecord[]> => {
   try {
-    return await cachedFetch<AttendanceRecord[]>(
+    const rows = await cachedFetch<AttendanceRecord[]>(
       `attendance_date:${date}`,
       'attendance',
       async () => {
@@ -65,6 +67,7 @@ export const getAttendanceForDate = async (
       },
       { forceRefresh }
     );
+    return session ? rows.filter((r) => !r.session || r.session === session) : rows;
   } catch (error) {
     console.error("Error fetching daily attendance: ", error);
     return [];
@@ -78,8 +81,9 @@ export const getAllAttendanceForClass = async (
   forceRefresh = false
 ): Promise<AttendanceRecord[]> => {
   try {
+    const targetSec = normSec(sectionId).toLowerCase();
     return await cachedFetch<AttendanceRecord[]>(
-      `attendance_class:${session}:${classId}:${sectionId}`,
+      `attendance_class:${session}:${classId}:${normSec(sectionId)}`,
       'attendance',
       async () => {
         const q = query(
@@ -89,7 +93,7 @@ export const getAllAttendanceForClass = async (
         const snap = await getDocs(q);
         return snap.docs
           .map(d => ({ id: d.id, ...d.data() } as AttendanceRecord))
-          .filter(r => r.sectionId === sectionId && r.session === session);
+          .filter(r => normSec(r.sectionId).toLowerCase() === targetSec && (!session || r.session === session));
       },
       { forceRefresh }
     );
@@ -101,10 +105,11 @@ export const getAllAttendanceForClass = async (
 
 export const saveAttendance = async (data: AttendanceRecord): Promise<void> => {
   try {
-    const docId = generateDocId(data.session, data.classId, data.sectionId, data.date);
+    const normalizedSec = normSec(data.sectionId);
+    const docId = generateDocId(data.session, data.classId, normalizedSec, data.date);
     const docRef = doc(db, COLLECTION_NAME, docId);
     const cleanData: Record<string, any> = {};
-    Object.entries(data).forEach(([k, v]) => {
+    Object.entries({ ...data, sectionId: normalizedSec }).forEach(([k, v]) => {
       if (k !== 'id' && v !== undefined) cleanData[k] = v;
     });
     await setDoc(docRef, cleanData, { merge: true });

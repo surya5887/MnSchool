@@ -8,6 +8,8 @@ import { getVehicles } from '../services/transportService';
 import { getSchoolSettings, resolveActiveSession, saveSchoolSettings } from '../services/settingsService';
 import { uploadImageToCloudinary, uploadFileToCloudinary } from '../lib/cloudinary';
 import { useNavigate } from 'react-router-dom';
+import toast from 'react-hot-toast';
+import { getStoredAuthUser } from '../services/authService';
 import Cropper from 'react-easy-crop';
 import PhoneInputModule from 'react-phone-input-2';
 const PhoneInput = (PhoneInputModule as any).default || PhoneInputModule;
@@ -19,24 +21,29 @@ const getCroppedImg = (imageSrc: string, pixelCrop: any): Promise<File> => {
     image.src = imageSrc;
     image.onload = () => {
       const canvas = document.createElement('canvas');
-      const TARGET_SIZE = 400;
-      canvas.width = TARGET_SIZE;
-      canvas.height = TARGET_SIZE;
+      const MAX_DIM = 480;
+      const cropW = Math.max(1, Number(pixelCrop?.width) || image.naturalWidth || 400);
+      const cropH = Math.max(1, Number(pixelCrop?.height) || image.naturalHeight || 400);
+      const scale = Math.min(1, MAX_DIM / Math.max(cropW, cropH));
+      const outW = Math.max(1, Math.round(cropW * scale));
+      const outH = Math.max(1, Math.round(cropH * scale));
+      canvas.width = outW;
+      canvas.height = outH;
       const ctx = canvas.getContext('2d');
       if (!ctx) return reject('No 2d context');
 
       ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, TARGET_SIZE, TARGET_SIZE);
+      ctx.fillRect(0, 0, outW, outH);
       ctx.drawImage(
         image,
         pixelCrop.x,
         pixelCrop.y,
-        pixelCrop.width,
-        pixelCrop.height,
+        cropW,
+        cropH,
         0,
         0,
-        TARGET_SIZE,
-        TARGET_SIZE
+        outW,
+        outH
       );
 
       canvas.toBlob((blob) => {
@@ -89,6 +96,8 @@ const readAdmissionDrafts = (): Record<string, any> => {
 
 const NewAdmission: React.FC = () => {
   const navigate = useNavigate();
+  const authUser = getStoredAuthUser(true);
+  const isAdmin = ['Admin', 'Principal', 'Manager', 'Super Admin'].includes(String(authUser?.role || '').trim());
   const fileInputRef = useRef<HTMLInputElement>(null);
   const birthCertInputRef = useRef<HTMLInputElement>(null);
   const aadharInputRef = useRef<HTMLInputElement>(null);
@@ -161,8 +170,8 @@ const NewAdmission: React.FC = () => {
   useEffect(() => {
     const timer = setTimeout(() => {
       const hasData = Object.keys(formData).some(key => {
-          // Ignore fields that have default values or are auto-populated
-          if (['status', 'admissionType', 'gender', 'feeGroup', 'transportRoute', 'classId', 'sectionId'].includes(key)) return false;
+          // Ignore fields that have default values or are auto-populated on mount
+          if (['status', 'admissionType', 'gender', 'feeGroup', 'transportRoute', 'classId', 'sectionId', 'session'].includes(key)) return false;
           
           const val = formData[key as keyof typeof formData];
           
@@ -208,9 +217,9 @@ const NewAdmission: React.FC = () => {
   }, [showDraftsModal]);
 
   const applyDraft = (draft: any) => {
-    setFormData(draft.data);
+    setFormData({ ...INITIAL_FORM_DATA, ...(draft.data || {}) });
     setDraftId(draft.id);
-    if (draft.data.admissionType) setAdmissionType(draft.data.admissionType);
+    setAdmissionType(draft.data?.admissionType === 'Old' ? 'Old' : 'New');
     setShowDraftsModal(false);
   };
 
@@ -363,8 +372,9 @@ const NewAdmission: React.FC = () => {
   };
 
   const handleAddCustomDoc = async () => {
+    if (!isAdmin) return;
     if(newDocName.trim()){
-      const newDocs = [...customDocs, {id: Date.now().toString(), name: newDocName, file: null}];
+      const newDocs = [...customDocs, {id: Date.now().toString(), name: newDocName.trim(), file: null}];
       setCustomDocs(newDocs);
       setNewDocName('');
       setShowNewDocInput(false);
@@ -380,6 +390,7 @@ const NewAdmission: React.FC = () => {
   };
 
   const handleDeleteCustomDoc = async (id: string) => {
+    if (!isAdmin) return;
     const newDocs = customDocs.filter(d => d.id !== id);
     setCustomDocs(newDocs);
     try {
@@ -394,16 +405,48 @@ const NewAdmission: React.FC = () => {
   const handleSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (isSubmitting.current) return;
+    if (!formData.firstName?.trim()) {
+      toast.error('Student First Name is required.');
+      return;
+    }
+    const cleanPrimaryDigits = String(formData.parentPhone || '').replace(/\D/g, '');
+    const cleanMotherDigits = String(formData.motherPhone || '').replace(/\D/g, '');
+    const cleanStudentDigits = String(formData.phone || '').replace(/\D/g, '');
+    const hasValidContactPhone =
+      (cleanPrimaryDigits !== '91' && cleanPrimaryDigits.length >= 10) ||
+      (cleanMotherDigits !== '91' && cleanMotherDigits.length >= 10) ||
+      (cleanStudentDigits !== '91' && cleanStudentDigits.length >= 10);
+
+    if (!formData.email?.trim() && !hasValidContactPhone) {
+      toast.error('Please enter either Email ID or a valid Phone number for student portal login.');
+      return;
+    }
+    const cleanPhoneDigits = cleanPrimaryDigits;
+    if (cleanPhoneDigits && cleanPhoneDigits !== '91') {
+      if (
+        (cleanPhoneDigits.startsWith('91') && cleanPhoneDigits.length !== 12) ||
+        cleanPhoneDigits.length < 10 ||
+        cleanPhoneDigits.length > 15
+      ) {
+        toast.error('Please enter a valid 10-digit Primary Phone number.');
+        return;
+      }
+    }
+    if (formData.dob && formData.dob > new Date().toLocaleDateString('en-CA')) {
+      toast.error('Date of Birth cannot be in the future.');
+      return;
+    }
+
     isSubmitting.current = true;
     setLoading(true);
     try {
       // Force uppercase for names before submitting
       const sanitizedFormData = {
         ...formData,
-        firstName: formData.firstName?.toUpperCase() || '',
-        lastName: formData.lastName?.toUpperCase() || '',
-        parentName: formData.parentName?.toUpperCase() || '',
-        motherName: formData.motherName?.toUpperCase() || ''
+        firstName: formData.firstName?.trim().toUpperCase() || '',
+        lastName: formData.lastName?.trim().toUpperCase() || '',
+        parentName: formData.parentName?.trim().toUpperCase() || '',
+        motherName: formData.motherName?.trim().toUpperCase() || ''
       };
 
       let photoUrl = '';
@@ -432,50 +475,61 @@ const NewAdmission: React.FC = () => {
         }
       }
 
-      const rollNumber = parseInt(formData.rollNumber as any) || 0;
+      const parsedRoll = parseInt(formData.rollNumber as any, 10);
+      const rollNumber = Number.isFinite(parsedRoll) && parsedRoll >= 0 ? parsedRoll : 0;
+
+      const resolvedAdmDate = admissionType === 'Old'
+        ? (formData.originalAdmissionDate || formData.admissionDate || new Date().toISOString())
+        : (formData.admissionDate || new Date().toISOString());
 
       const newStudent: Omit<StudentData, 'id'> = {
         ...sanitizedFormData as Omit<StudentData, 'id'>,
+        discountPercent: isAdmin ? Math.min(100, Math.max(0, Number(sanitizedFormData.discountPercent) || 0)) : 0,
         photoUrl,
         documents,
         rollNumber,
-        admissionDate: admissionType === 'Old' && formData.originalAdmissionDate ? formData.originalAdmissionDate : new Date().toISOString(),
+        admissionDate: resolvedAdmDate,
         admissionType: admissionType,
         originalAdmissionDate: admissionType === 'Old' ? formData.originalAdmissionDate : new Date().toLocaleDateString('en-CA'),
-        previousDues: admissionType === 'Old' ? Math.max(0, Number(formData.previousDues) || 0) : 0,
-        previousPaidAmount: admissionType === 'Old' ? Math.max(0, Number(formData.previousPaidAmount) || 0) : 0,
+        previousDues: isAdmin && admissionType === 'Old' ? Math.max(0, Number(formData.previousDues) || 0) : 0,
+        previousPaidAmount: isAdmin && admissionType === 'Old' ? Math.max(0, Number(formData.previousPaidAmount) || 0) : 0,
         previousSession: admissionType === 'Old' ? (formData.previousSession || '') : '',
       };
 
       const newStudentId = await addStudent(newStudent);
 
-      if (admissionType === 'Old') {
+      if (isAdmin && admissionType === 'Old') {
         const prevDue = Math.max(0, Number(formData.previousDues) || 0);
         const prevAdv = Math.max(0, Number(formData.previousPaidAmount) || 0);
         const netPrevious = Math.round((prevDue - prevAdv) * 100) / 100;
         const txnSession = newStudent.session || (await resolveActiveSession()) || undefined;
         const prevLabel = formData.previousSession || 'Previous Session';
-        if (netPrevious > 0) {
-          await addTransaction({
-            type: 'Charge',
-            category: 'Previous Session Dues',
-            chargeType: 'Opening Balance',
-            amount: netPrevious,
-            date: new Date().toISOString(),
-            description: `Opening Pending Dues carried from ${prevLabel}`,
-            studentId: newStudentId,
-            session: txnSession,
-          });
-        } else if (netPrevious < 0) {
-          await addTransaction({
-            type: 'Discount',
-            category: 'Advance Balance Carryforward',
-            amount: Math.abs(netPrevious),
-            date: new Date().toISOString(),
-            description: `Opening Advance Balance carried from ${prevLabel}`,
-            studentId: newStudentId,
-            session: txnSession,
-          });
+        try {
+          if (netPrevious > 0) {
+            await addTransaction({
+              type: 'Charge',
+              category: 'Previous Session Dues',
+              chargeType: 'Opening Balance',
+              amount: netPrevious,
+              date: new Date().toISOString(),
+              description: `Opening Pending Dues carried from ${prevLabel}`,
+              studentId: newStudentId,
+              session: txnSession,
+            });
+          } else if (netPrevious < 0) {
+            await addTransaction({
+              type: 'Discount',
+              category: 'Advance Balance Carryforward',
+              amount: Math.abs(netPrevious),
+              date: new Date().toISOString(),
+              description: `Opening Advance Balance carried from ${prevLabel}`,
+              studentId: newStudentId,
+              session: txnSession,
+            });
+          }
+        } catch (balErr) {
+          console.error('Student created, opening balance carryforward failed:', balErr);
+          toast.error('Student enrolled, but previous balance failed to record. Add it via Student Profile > Finance.');
         }
       }
       
@@ -488,14 +542,20 @@ const NewAdmission: React.FC = () => {
         }
       } catch { /* ignore malformed draft storage */ }
       
-      // Reset form so the useEffect doesn't immediately save a ghost draft
-      setFormData(INITIAL_FORM_DATA);
+      // Reset form cleanly without triggering a ghost draft
+      setFormData({
+        ...INITIAL_FORM_DATA,
+        classId: classes[0]?.id || classes[0]?.className || '',
+        sectionId: classes[0]?.sections?.[0] || '',
+        session: formData.session || '',
+      });
+      setAdmissionType('New');
       setPhotoFile(null);
       setPhotoPreview('');
       setBirthCertFile(null);
       setAadharFile(null);
       setTcFile(null);
-      setCustomDocs([]);
+      setCustomDocs(prev => prev.map(d => ({ ...d, file: null })));
       
       setDraftId(Date.now().toString());
 
@@ -505,9 +565,9 @@ const NewAdmission: React.FC = () => {
         navigate('/students');
       }, 2000);
 
-    } catch (error) {
+    } catch (error: any) {
       console.error("Error adding student:", error);
-      alert("Failed to add student. Check console for details.");
+      toast.error(error?.message || "Failed to add student. Please verify details and try again.");
     } finally {
       setLoading(false);
       isSubmitting.current = false;
@@ -580,14 +640,18 @@ const NewAdmission: React.FC = () => {
                           <label>Previous Session (e.g. 2025-2026)</label>
                           <input type="text" name="previousSession" value={formData.previousSession || ''} onChange={handleInputChange} className="glass-input" placeholder="2025-2026" />
                         </div>
-                        <div>
-                          <label>Pending Dues (Carry forward)</label>
-                          <input type="number" name="previousDues" value={formData.previousDues || ''} onChange={handleInputChange} className="glass-input" placeholder="0" />
-                        </div>
-                        <div>
-                          <label>Advance Paid (Carry forward)</label>
-                          <input type="number" name="previousPaidAmount" value={formData.previousPaidAmount || ''} onChange={handleInputChange} className="glass-input" placeholder="0" />
-                        </div>
+                        {isAdmin && (
+                          <>
+                            <div>
+                              <label>Pending Dues (Carry forward)</label>
+                              <input type="number" min="0" name="previousDues" value={formData.previousDues || ''} onChange={handleInputChange} className="glass-input" placeholder="0" />
+                            </div>
+                            <div>
+                              <label>Advance Paid (Carry forward)</label>
+                              <input type="number" min="0" name="previousPaidAmount" value={formData.previousPaidAmount || ''} onChange={handleInputChange} className="glass-input" placeholder="0" />
+                            </div>
+                          </>
+                        )}
                       </div>
                     </div>
                   </motion.div>
@@ -623,7 +687,7 @@ const NewAdmission: React.FC = () => {
                 </div>
                 <div>
                   <label>Roll Number</label>
-                  <input type="number" name="rollNumber" value={formData.rollNumber || ''} onChange={handleInputChange} className="glass-input" placeholder="e.g. 1" />
+                  <input type="number" min="1" name="rollNumber" value={formData.rollNumber || ''} onChange={handleInputChange} className="glass-input" placeholder="e.g. 1" />
                 </div>
                 <div>
                   <label>Admission Number</label>
@@ -650,10 +714,23 @@ const NewAdmission: React.FC = () => {
                     <input 
                       type="number" 
                       name="discountPercent" 
-                      value={formData.discountPercent === 0 ? '' : formData.discountPercent} 
-                      onChange={(e) => setFormData(prev => ({...prev, discountPercent: Math.min(100, Math.max(0, Number(e.target.value))) }))} 
+                      disabled={!isAdmin}
+                      title={!isAdmin ? 'Only Admins can set fee discounts' : undefined}
+                      value={!isAdmin || formData.discountPercent === 0 ? '' : formData.discountPercent} 
+                      onChange={(e) => {
+                        if (!isAdmin) return;
+                        const raw = e.target.value;
+                        if (raw === '') {
+                          setFormData(prev => ({ ...prev, discountPercent: 0 }));
+                          return;
+                        }
+                        const num = Number(raw);
+                        if (Number.isFinite(num)) {
+                          setFormData(prev => ({ ...prev, discountPercent: Math.min(100, Math.max(0, num)) }));
+                        }
+                      }} 
                       className="glass-input" 
-                      placeholder="%" 
+                      placeholder={isAdmin ? '%' : 'Admin'} 
                       min="0" max="100"
                     />
                   </div>
@@ -687,7 +764,7 @@ const NewAdmission: React.FC = () => {
                 <div className="form-grid">
                   <div>
                     <label>Date of Birth</label>
-                    <input type="date" name="dob" value={formData.dob || ''} onChange={handleInputChange} className="glass-input" />
+                    <input type="date" max={new Date().toLocaleDateString('en-CA')} name="dob" value={formData.dob || ''} onChange={handleInputChange} className="glass-input" />
                   </div>
                   <div>
                     <label>Gender</label>
@@ -802,7 +879,7 @@ const NewAdmission: React.FC = () => {
                   />
                 </div>
                 <div style={{ gridColumn: '1 / -1' }}>
-                  <label>Email Address</label>
+                  <label>Email Address (Optional if Phone is entered)</label>
                   <input type="email" name="email" value={formData.email || ''} onChange={handleInputChange} className="glass-input" placeholder="e.g. email@example.com" />
                 </div>
                 <div style={{ gridColumn: '1 / -1' }}>
@@ -900,14 +977,16 @@ const NewAdmission: React.FC = () => {
                         </div>
                         <div style={{ display: 'flex', gap: '8px' }}>
                           <button type="button" className="btn-secondary" onClick={() => { setActiveCustomDocId(doc.id); setTimeout(() => customDocInputRef.current?.click(), 0); }} style={{ padding: '8px 16px' }}>{doc.file ? 'Change' : 'Upload'}</button>
-                          <button type="button" onClick={() => handleDeleteCustomDoc(doc.id)} style={{ background: 'transparent', border: 'none', color: '#ef4444', cursor: 'pointer' }}><Trash2 size={18} /></button>
+                          {isAdmin && (
+                            <button type="button" onClick={() => handleDeleteCustomDoc(doc.id)} style={{ background: 'transparent', border: 'none', color: '#ef4444', cursor: 'pointer' }}><Trash2 size={18} /></button>
+                          )}
                         </div>
                       </div>
                     ))}
 
                     <input type="file" ref={customDocInputRef} onChange={handleCustomDocChange} style={{ display: 'none' }} />
                     
-                    {showNewDocInput ? (
+                    {isAdmin && (showNewDocInput ? (
                       <div style={{ display: 'flex', gap: '8px' }}>
                         <input type="text" className="glass-input" value={newDocName} onChange={e => setNewDocName(e.target.value)} placeholder="e.g. Previous Marksheet" style={{ flex: 1 }} />
                         <button type="button" className="btn-primary" onClick={handleAddCustomDoc} style={{ padding: '8px 16px' }}>Add</button>
@@ -917,7 +996,7 @@ const NewAdmission: React.FC = () => {
                       <button type="button" onClick={() => setShowNewDocInput(true)} style={{ background: 'rgba(255,255,255,0.2)', border: '1px dashed var(--glass-border)', padding: '12px', borderRadius: '16px', color: '#1e293b', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', cursor: 'pointer', fontWeight: 600 }}>
                         <Plus size={18} /> Add Document
                       </button>
-                    )}
+                    ))}
                   </div>
                 </div>
               </div>
@@ -934,17 +1013,33 @@ const NewAdmission: React.FC = () => {
                     </div>
                     <div>
                       <h4 className="submit-notice-title" style={{ fontSize: '0.95rem', marginBottom: '2px' }}>
-                        Login Information <span style={{ padding: '2px 8px', fontSize: '0.6rem' }}>Required</span>
+                        Portal Login Details <span style={{ padding: '2px 8px', fontSize: '0.6rem' }}>Email / Phone</span>
                       </h4>
                       <p className="submit-notice-text" style={{ fontSize: '0.8rem', lineHeight: '1.3' }}>
-                        <strong>Email ID</strong> is mandatory for portal access. Default password is <strong>First Name + Birth Year</strong> (e.g. RAHUL2015).
+                        <strong>Email ID or Mobile Number</strong> works for portal login (Password or OTP). Default password: <strong>First Name + Birth Year</strong> (e.g. RAHUL2015).
                       </p>
                     </div>
                   </div>
   
                   {/* Buttons */}
                   <div className="submit-buttons" style={{ gap: '12px' }}>
-                    <button type="button" onClick={() => setFormData(INITIAL_FORM_DATA)} className="hover-scale reset-btn" style={{ padding: '10px 20px', fontSize: '0.95rem', fontWeight: 700, borderRadius: '12px', color: '#ef4444', background: '#fff', border: '2px solid #fee2e2', cursor: 'pointer', transition: 'all 0.2s', boxShadow: '0 4px 6px rgba(239, 68, 68, 0.05)' }} onMouseOver={e => { e.currentTarget.style.background = '#fef2f2'; e.currentTarget.style.borderColor = '#fca5a5'; e.currentTarget.style.transform = 'translateY(-2px)'; }} onMouseOut={e => { e.currentTarget.style.background = '#fff'; e.currentTarget.style.borderColor = '#fee2e2'; e.currentTarget.style.transform = 'translateY(0)'; }}>
+                    <button type="button" onClick={() => {
+                      setFormData({
+                        ...INITIAL_FORM_DATA,
+                        classId: classes[0]?.id || classes[0]?.className || '',
+                        sectionId: classes[0]?.sections?.[0] || '',
+                        session: formData.session || '',
+                      });
+                      setAdmissionType('New');
+                      setPhotoFile(null);
+                      setPhotoPreview(null);
+                      setBirthCertFile(null);
+                      setAadharFile(null);
+                      setTcFile(null);
+                      setCustomDocs(prev => prev.map(d => ({ ...d, file: null })));
+                      deleteDraft(draftId);
+                      setDraftId(Date.now().toString());
+                    }} className="hover-scale reset-btn" style={{ padding: '10px 20px', fontSize: '0.95rem', fontWeight: 700, borderRadius: '12px', color: '#ef4444', background: '#fff', border: '2px solid #fee2e2', cursor: 'pointer', transition: 'all 0.2s', boxShadow: '0 4px 6px rgba(239, 68, 68, 0.05)' }} onMouseOver={e => { e.currentTarget.style.background = '#fef2f2'; e.currentTarget.style.borderColor = '#fca5a5'; e.currentTarget.style.transform = 'translateY(-2px)'; }} onMouseOut={e => { e.currentTarget.style.background = '#fff'; e.currentTarget.style.borderColor = '#fee2e2'; e.currentTarget.style.transform = 'translateY(0)'; }}>
                       Reset
                     </button>
                     <button type="submit" disabled={loading} className="hover-scale submit-btn" style={{ padding: '10px 24px', fontSize: '0.95rem', fontWeight: 700, borderRadius: '12px', color: 'white', background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)', border: 'none', display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', boxShadow: '0 10px 25px rgba(16,185,129,0.35)', transition: 'all 0.2s' }} onMouseOver={e => e.currentTarget.style.transform = 'translateY(-2px)'} onMouseOut={e => e.currentTarget.style.transform = 'translateY(0)'}>

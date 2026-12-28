@@ -9,6 +9,15 @@ interface DateSheetProps {
   onClose: () => void;
 }
 
+const safeParseMasterRow = (rawSubject: string): { classes?: string[]; subjects?: Record<string, string> } => {
+  try {
+    const parsed = JSON.parse(rawSubject || '{}');
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+};
+
 const DateSheetPrintView: React.FC<DateSheetProps> = ({ scheduleData, onClose }) => {
   const [settings, setSettings] = useState<SchoolSettingsData | null>(null);
   const [allSchedules, setAllSchedules] = useState<ExamScheduleData[]>([]);
@@ -39,12 +48,12 @@ const DateSheetPrintView: React.FC<DateSheetProps> = ({ scheduleData, onClose })
     return `${title} (${session || '2026-27'})`;
   };
 
-  const resolvedSession = scheduleData.session || settings?.activeSession || '2026-27';
-  const sessionStartYear = resolvedSession.split('-')[0];
+  const resolvedSession = scheduleData.session || settings?.activeSession || '2026-2027';
+  const sessionStartYear = resolvedSession.split('-')[0] || String(new Date().getFullYear());
   const resolvedFeeDueText =
     scheduleData.feeDueText !== undefined
       ? scheduleData.feeDueText.trim()
-      : (scheduleData.examTerm || '').toLowerCase().includes('half yearly')
+      : (scheduleData.examTerm || '').trim().toLowerCase().includes('half yearly')
         ? `SEP ${sessionStartYear}`
         : '';
   const resolvedTiming = (scheduleData.examTiming || '').trim() || '8:00 am to 11:00 am';
@@ -100,22 +109,16 @@ const DateSheetPrintView: React.FC<DateSheetProps> = ({ scheduleData, onClose })
   
   if (scheduleData.classId === 'MASTER') {
      if (scheduleData.schedule && scheduleData.schedule.length > 0) {
-        try {
-           const firstRow = JSON.parse(scheduleData.schedule[0].subject);
-           sortedClasses = Array.from(new Set((firstRow.classes || []) as string[]));
-           masterSortedRows = scheduleData.schedule
-             .filter(s => Boolean(s.date))
-             .sort((a, b) => parseLocalDate(a.date) - parseLocalDate(b.date))
-             .map(s => {
-               try {
-                 const parsed = JSON.parse(s.subject);
-                 return { date: s.date, subjects: parsed.subjects || {} };
-               } catch {
-                 return { date: s.date, subjects: {} };
-               }
-             });
-           sortedDates = masterSortedRows.map(r => r.date);
-        } catch(e) {}
+        const firstRow = safeParseMasterRow(scheduleData.schedule[0].subject);
+        sortedClasses = Array.from(new Set((firstRow.classes || []) as string[]));
+        masterSortedRows = scheduleData.schedule
+          .filter(s => Boolean(s.date))
+          .sort((a, b) => parseLocalDate(a.date) - parseLocalDate(b.date))
+          .map(s => {
+            const parsed = safeParseMasterRow(s.subject);
+            return { date: s.date, subjects: parsed.subjects || {} };
+          });
+        sortedDates = masterSortedRows.map(r => r.date);
      }
   } else {
     const uniqueDatesSet = new Set<string>();
@@ -170,13 +173,25 @@ const DateSheetPrintView: React.FC<DateSheetProps> = ({ scheduleData, onClose })
       'TWELFTH (12TH)': 'XII'
     };
     const key = (className || '').trim().toUpperCase();
-    return map[key] || className.split(' ')[0]; // Fallback to first word if custom
+    if (map[key]) return map[key];
+    const numMatch = key.match(/^(?:CLASS|STD|STANDARD|GRADE)\s*(\d{1,2}|[IVX]+)$/i);
+    if (numMatch) {
+      const romans: Record<string, string> = {
+        '1': 'I', '2': 'II', '3': 'III', '4': 'IV', '5': 'V', '6': 'VI',
+        '7': 'VII', '8': 'VIII', '9': 'IX', '10': 'X', '11': 'XI', '12': 'XII'
+      };
+      return romans[numMatch[1]] || numMatch[1];
+    }
+    return (className || '').trim();
   };
 
   if (loading) {
     return (
-      <div className="print-wrapper" style={{ position: 'fixed', inset: 0, background: '#e5e7eb', zIndex: 100000, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+      <div className="print-wrapper" style={{ position: 'fixed', inset: 0, background: '#e5e7eb', zIndex: 100000, display: 'flex', flexDirection: 'column', gap: '16px', alignItems: 'center', justifyContent: 'center' }}>
         <Loader className="animate-spin" size={48} color="var(--primary)" />
+        <button className="btn-secondary" onClick={onClose}>
+          <ArrowLeft size={16} /> Back
+        </button>
       </div>
     );
   }
@@ -202,10 +217,10 @@ const DateSheetPrintView: React.FC<DateSheetProps> = ({ scheduleData, onClose })
         {`
           @media print {
             .print-hide { display: none !important; }
-            body, html { margin: 0 !important; padding: 0 !important; height: auto !important; background: white !important; }
+            body, html { margin: 0 !important; padding: 0 !important; height: auto !important; overflow: visible !important; background: white !important; }
             body * { visibility: hidden; }
-            .print-wrapper { position: absolute !important; left: 0 !important; top: 0 !important; margin: 0 !important; padding: 0 !important; overflow: visible !important; background: white !important; display: block !important; }
-            .print-wrapper * { visibility: visible; }
+            .print-wrapper { position: static !important; margin: 0 !important; padding: 0 !important; overflow: visible !important; background: white !important; display: block !important; height: auto !important; width: 100% !important; }
+            .print-wrapper * { visibility: visible; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
             @page { margin: 4mm; size: ${viewMode === 'combined' ? 'A4 landscape' : 'A4 portrait'}; }
           }
           
@@ -221,7 +236,7 @@ const DateSheetPrintView: React.FC<DateSheetProps> = ({ scheduleData, onClose })
           }
 
           @media print {
-            .ds-container { margin: 0; width: 100%; min-height: 100%; box-shadow: none; border: none; }
+            .ds-container { margin: 0 !important; padding: 0 !important; width: 100% !important; min-height: auto !important; box-shadow: none !important; border: none !important; }
           }
 
           .ds-header { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 10px; }
@@ -240,7 +255,7 @@ const DateSheetPrintView: React.FC<DateSheetProps> = ({ scheduleData, onClose })
           .ds-header-right div { border-bottom: 1px dotted #999; margin-bottom: 4px; padding-bottom: 2px; }
 
           table.ds-table { width: 100%; table-layout: fixed; border-collapse: collapse; margin-bottom: 10px; text-align: center; font-family: Arial, sans-serif; font-size: 12px; }
-          table.ds-table th, table.ds-table td { border: 1px solid #000; padding: 4px 2px; word-wrap: break-word; overflow-wrap: anywhere; word-break: break-all; white-space: normal; hyphens: auto; }
+          table.ds-table th, table.ds-table td { border: 1px solid #000; padding: 4px 3px; word-wrap: break-word; overflow-wrap: break-word; word-break: normal; white-space: normal; }
           table.ds-table th { font-weight: bold; font-size: 12px; background: #f9fafb; }
           
           .ds-rules-container { display: flex; gap: 10px; font-family: Arial, sans-serif; font-size: 12px; margin-top: 10px; }

@@ -8,6 +8,7 @@ import { getStaff, type StaffData } from '../services/staffService';
 import { getStudents, type StudentData } from '../services/studentService';
 import { resolveActiveSession } from '../services/settingsService';
 import { verifyAdminPassword } from '../services/authService';
+import toast from 'react-hot-toast';
 import Modal from '../components/Modal';
 
 const Classes: React.FC = () => {
@@ -16,7 +17,13 @@ const Classes: React.FC = () => {
   const [isClassModalOpen, setClassModalOpen] = useState(false);
   const [saved, setSaved] = useState(false);
   const [editingClassId, setEditingClassId] = useState<string | null>(null);
-  const [classToDelete, setClassToDelete] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{
+    id: string;
+    className: string;
+    section: string;
+    isMultiSection: boolean;
+    enrolledCount: number;
+  } | null>(null);
   const [deletePassword, setDeletePassword] = useState('');
   const [deleteError, setDeleteError] = useState('');
   const [isSavingClass, setIsSavingClass] = useState(false);
@@ -78,7 +85,7 @@ const Classes: React.FC = () => {
       classTeacher: c.classTeacher,
       feeName: c.fees && c.fees.length > 0 ? c.fees[0].feeName : 'Monthly Tuition',
       feeAmount: c.fees && c.fees.length > 0 ? c.fees[0].amount.toString() : '',
-      monthlyBaseFee: c.monthlyBaseFee ?? 1000
+      monthlyBaseFee: c.fees?.[0]?.amount !== undefined && c.fees?.[0]?.amount !== null ? Number(c.fees[0].amount) : (c.monthlyBaseFee ?? 1000)
     });
     setClassModalOpen(true);
   };
@@ -95,20 +102,39 @@ const Classes: React.FC = () => {
         .map(s => s.trim().toUpperCase())
         .filter(Boolean);
       const uniqueSections = Array.from(new Set(parsedSections));
+      const finalSections = uniqueSections.length > 0 ? uniqueSections : ['A'];
+      const duplicate = classes.find(c =>
+        c.id !== editingClassId &&
+        (c.session || activeSession) === activeSession &&
+        (c.className || '').trim().toLowerCase() === trimmedName.toLowerCase() &&
+        (c.sections && c.sections.length > 0 ? c.sections : ['A']).some(sec =>
+          finalSections.includes(String(sec).trim().toUpperCase())
+        )
+      );
+      if (duplicate) {
+        toast.error(`Class "${trimmedName}" with overlapping section already exists in session ${activeSession}.`);
+        setIsSavingClass(false);
+        return;
+      }
+
       const existingClass = editingClassId ? classes.find(c => c.id === editingClassId) : undefined;
       const rawFeeStr = String(newClassData.monthlyBaseFee ?? '').trim();
       const parsedFee = rawFeeStr === '' || Number.isNaN(Number(newClassData.monthlyBaseFee))
         ? 1000
         : Math.max(0, Number(newClassData.monthlyBaseFee));
+      const existingFees = existingClass?.fees && Array.isArray(existingClass.fees) ? [...existingClass.fees] : [];
+      const updatedFees = existingFees.length > 1
+        ? [{ ...existingFees[0], feeName: existingFees[0].feeName || 'Monthly Tuition', amount: parsedFee }, ...existingFees.slice(1)]
+        : [{ feeName: existingFees[0]?.feeName || 'Monthly Tuition', amount: parsedFee }];
       const seqOrder = getSequenceIndex(trimmedName);
         const dataToSave = {
           className: trimmedName,
           order: existingClass?.order ?? (seqOrder !== 999 ? seqOrder + 1 : classes.length + 1),
-          sections: uniqueSections.length > 0 ? uniqueSections : ['A'],
+          sections: finalSections,
           subjects: newClassData.subjects.split(',').map(s => s.trim()).filter(s => s),
           classTeacher: newClassData.classTeacher,
           monthlyBaseFee: parsedFee,
-          fees: [{ feeName: 'Monthly Tuition', amount: parsedFee }],
+          fees: updatedFees,
           session: activeSession
         };
 
@@ -126,31 +152,52 @@ const Classes: React.FC = () => {
       setTimeout(() => setSaved(false), 3000);
     } catch (error) {
       console.error("Error saving class", error);
-      alert('Failed to save class. Please try again.');
+      toast.error('Failed to save class. Please try again.');
     } finally {
       setIsSavingClass(false);
     }
   };
 
-  const handleDeleteClass = (e: React.MouseEvent, id: string) => {
+  const handleDeleteClass = (e: React.MouseEvent, cls: ClassData, section: string, enrolledCount: number) => {
     e.stopPropagation(); // Prevent row click
-    setClassToDelete(id);
+    if (!cls.id) return;
+    const secList = cls.sections && cls.sections.length > 0 ? cls.sections : ['A'];
+    setDeleteTarget({
+      id: cls.id,
+      className: cls.className,
+      section,
+      isMultiSection: secList.length > 1,
+      enrolledCount,
+    });
     setDeletePassword('');
     setDeleteError('');
   };
 
   const confirmDeleteClass = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isDeletingClass) return;
+    if (isDeletingClass || !deleteTarget) return;
+    if (deleteTarget.enrolledCount > 0) {
+      setDeleteError(`Cannot delete: ${deleteTarget.enrolledCount} active student(s) are currently enrolled in Class ${deleteTarget.className} - Section ${deleteTarget.section}. Transfer or deactivate them first.`);
+      return;
+    }
     setIsDeletingClass(true);
     try {
       const isValid = await verifyAdminPassword(deletePassword);
       if (isValid) {
-        if (classToDelete) {
-          await deleteClass(classToDelete);
-          fetchData();
+        const cls = classes.find(c => c.id === deleteTarget.id);
+        if (deleteTarget.isMultiSection && cls?.sections && cls.sections.length > 1) {
+          const remaining = cls.sections.filter(s => s.trim().toUpperCase() !== deleteTarget.section.trim().toUpperCase());
+          if (remaining.length > 0) {
+            await updateClass(deleteTarget.id, { sections: remaining });
+          } else {
+            await deleteClass(deleteTarget.id);
+          }
+        } else {
+          await deleteClass(deleteTarget.id);
         }
-        setClassToDelete(null);
+        toast.success(`Removed Class ${deleteTarget.className} - Section ${deleteTarget.section}`);
+        fetchData();
+        setDeleteTarget(null);
       } else {
         setDeleteError('Incorrect password! Deletion cancelled.');
       }
@@ -178,7 +225,7 @@ const Classes: React.FC = () => {
           </button>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: '24px', marginBottom: '40px' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(280px, 100%), 1fr))', gap: '24px', marginBottom: '40px' }}>
           {loading ? (
             <Loader message="Loading data..." />
           ) : sortedClasses.length === 0 ? (
@@ -234,7 +281,7 @@ const Classes: React.FC = () => {
                             <Edit2 size={16} />
                           </button>
                           <button 
-                            onClick={(e) => { e.stopPropagation(); c.id && handleDeleteClass(e, c.id); }}
+                            onClick={(e) => { e.stopPropagation(); handleDeleteClass(e, c, section, studentCount); }}
                             style={{ color: 'white', background: 'rgba(255,255,255,0.2)', border: 'none', cursor: 'pointer', padding: '8px', borderRadius: '50%', display: 'flex', backdropFilter: 'blur(4px)' }}
                           >
                             <Trash2 size={16} />
@@ -333,7 +380,7 @@ const Classes: React.FC = () => {
                   onChange={e => setNewClassData({...newClassData, classTeacher: e.target.value})}
                 >
                   <option value="">Select a Teacher</option>
-                  {staffList.filter(s => s.role === 'Teacher' || s.role === 'Principal' || s.role === 'Vice Principal').map(staff => (
+                  {staffList.filter(s => s.status !== 'Inactive' && (s.role === 'Teacher' || s.role === 'Principal' || s.role === 'Vice Principal')).map(staff => (
                     <option key={staff.id} value={staff.name}>{staff.name}</option>
                   ))}
                 </select>
@@ -345,17 +392,27 @@ const Classes: React.FC = () => {
           </form>
       </Modal>
 
-      <Modal isOpen={!!classToDelete} onClose={() => setClassToDelete(null)} title="Confirm Deletion">
+      <Modal isOpen={!!deleteTarget} onClose={() => setDeleteTarget(null)} title={deleteTarget ? `Remove ${deleteTarget.className} - Section ${deleteTarget.section}` : 'Confirm Deletion'}>
         <form onSubmit={confirmDeleteClass} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-          <p style={{ color: 'var(--text-secondary)' }}>Are you sure you want to delete this class? This action cannot be undone.</p>
+          {deleteTarget && deleteTarget.enrolledCount > 0 ? (
+            <div style={{ background: 'rgba(239,68,68,0.1)', color: 'var(--danger)', padding: '12px', borderRadius: '10px', fontSize: '0.9rem', fontWeight: 500 }}>
+              Blocked: <strong>{deleteTarget.enrolledCount}</strong> active student(s) are currently enrolled in Class {deleteTarget.className} - Section {deleteTarget.section}. Please transfer or update those students before removing this class/section.
+            </div>
+          ) : (
+            <p style={{ color: 'var(--text-secondary)' }}>
+              {deleteTarget?.isMultiSection
+                ? `Are you sure you want to remove Section ${deleteTarget.section} from Class ${deleteTarget.className}? Other sections will stay intact.`
+                : `Are you sure you want to delete Class ${deleteTarget?.className || ''}? This action cannot be undone.`}
+            </p>
+          )}
           <div>
             <label style={{ display: 'block', marginBottom: '8px', color: 'var(--text-primary)' }}>Admin Password</label>
-            <input type="password" value={deletePassword} onChange={e => setDeletePassword(e.target.value)} placeholder="Enter admin password to confirm" style={{ width: '100%', padding: '12px', borderRadius: '12px', border: '1px solid var(--border)', background: 'var(--bg)', outline: 'none' }} required />
+            <input type="password" value={deletePassword} onChange={e => setDeletePassword(e.target.value)} placeholder="Enter admin password to confirm" style={{ width: '100%', padding: '12px', borderRadius: '12px', border: '1px solid var(--border)', background: 'var(--bg)', outline: 'none' }} required disabled={!!(deleteTarget && deleteTarget.enrolledCount > 0)} />
             {deleteError && <p style={{ color: 'var(--danger)', fontSize: '0.85rem', marginTop: '8px' }}>{deleteError}</p>}
           </div>
           <div style={{ display: 'flex', gap: '12px', marginTop: '16px' }}>
-            <button type="button" className="btn-secondary" onClick={() => setClassToDelete(null)}>Cancel</button>
-            <button type="submit" disabled={isDeletingClass} className="btn-primary" style={{ background: 'var(--danger)' }}>{isDeletingClass ? "Deleting..." : "Delete Class"}</button>
+            <button type="button" className="btn-secondary" onClick={() => setDeleteTarget(null)}>Cancel</button>
+            <button type="submit" disabled={isDeletingClass || !!(deleteTarget && deleteTarget.enrolledCount > 0)} className="btn-primary" style={{ background: 'var(--danger)', opacity: deleteTarget && deleteTarget.enrolledCount > 0 ? 0.5 : 1 }}>{isDeletingClass ? "Deleting..." : (deleteTarget?.isMultiSection ? "Remove Section" : "Delete Class")}</button>
           </div>
         </form>
       </Modal>

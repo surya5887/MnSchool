@@ -23,11 +23,14 @@ const getPngDimensions = (buffer: Buffer): { width: number; height: number } | n
 
 let cachedSettings: { schoolName?: string; shortName?: string; logoUrl?: string } | null = null;
 let cachedSettingsAt = 0;
+let cachedManifestVer = '';
 
 export default async function handler(req: any, res: any) {
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     return res.status(405).send('Method Not Allowed');
   }
+
+  const reqVer = typeof req.query?.v === 'string' ? req.query.v.trim() : '';
 
   let schoolName = 'MN Public School';
   let shortName = 'MN Public School';
@@ -35,22 +38,27 @@ export default async function handler(req: any, res: any) {
 
   try {
     let data = cachedSettings;
-    if (!data || Date.now() - cachedSettingsAt > 120_000) {
+    const staleByTime = !data || Date.now() - cachedSettingsAt > 120_000;
+    const staleByVersion = Boolean(reqVer && reqVer !== cachedManifestVer);
+    if (staleByTime || staleByVersion) {
       const docRef = doc(db, 'schoolSettings', 'general');
       const snap = await getDoc(docRef);
       data = snap.exists() ? (snap.data() || {}) : {};
       cachedSettings = data;
       cachedSettingsAt = Date.now();
+      const sTitle = typeof data.schoolName === 'string' && data.schoolName.trim() ? data.schoolName.trim() : 'MN Public School';
+      const sLogo = typeof data.logoUrl === 'string' ? data.logoUrl : '';
+      cachedManifestVer = hashString(`${sTitle}:${sLogo}`);
     }
-    if (typeof data.schoolName === 'string' && data.schoolName.trim()) {
+    if (data && typeof data.schoolName === 'string' && data.schoolName.trim()) {
       schoolName = data.schoolName.trim();
     }
-    if (typeof data.shortName === 'string' && data.shortName.trim()) {
+    if (data && typeof data.shortName === 'string' && data.shortName.trim()) {
       shortName = data.shortName.trim();
     } else {
       shortName = schoolName;
     }
-    if (typeof data.logoUrl === 'string' && data.logoUrl.trim()) {
+    if (data && typeof data.logoUrl === 'string' && data.logoUrl.trim()) {
       logoUrl = data.logoUrl.trim();
     }
   } catch (error) {
@@ -72,7 +80,7 @@ export default async function handler(req: any, res: any) {
           const buf = Buffer.from(dataUriMatch[2].replace(/\s/g, ''), 'base64');
           const dims = getPngDimensions(buf);
           if (dims) {
-            sizes = dims.width >= 192 ? `${dims.width}x${dims.height}` : `${dims.width}x${dims.height} 192x192`;
+            sizes = dims.width >= 512 ? `${dims.width}x${dims.height} 512x512 192x192` : `${dims.width}x${dims.height} 192x192 512x512`;
           }
         } catch {
           // keep fallback sizes
@@ -125,6 +133,6 @@ export default async function handler(req: any, res: any) {
   };
 
   res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
-  res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=300, stale-while-revalidate=3600');
+  res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=120, stale-while-revalidate=600');
   return res.status(200).send(JSON.stringify(manifest, null, 2));
 }

@@ -90,7 +90,11 @@ const renderGraphic = (
   return null;
 };
 
-const buildWordSearchGrid = (words: string[], size: number, seed: number): string[][] => {
+export const buildWordSearchGrid = (
+  words: string[],
+  size: number,
+  seed: number
+): { grid: string[][]; unplacedWords: string[] } => {
   const grid = Array.from({ length: size }, () => Array(size).fill(''));
   let s = seed + 4242;
   const rand = () => {
@@ -99,33 +103,70 @@ const buildWordSearchGrid = (words: string[], size: number, seed: number): strin
   };
 
   const cleanWords = words
-    .map(w => w.trim().toUpperCase().replace(/[^A-Z]/g, ''))
-    .filter(w => w.length > 0 && w.length <= size);
+    .map((w) => w.trim().toUpperCase().replace(/[^A-Z]/g, ''))
+    .filter((w) => w.length > 0);
 
-  cleanWords.forEach((word) => {
+  const unplacedWords: string[] = [];
+  const fittable: string[] = [];
+  cleanWords.forEach((w) => {
+    if (w.length > size) {
+      unplacedWords.push(w);
+    } else {
+      fittable.push(w);
+    }
+  });
+
+  // Place longest words first to reduce grid collisions
+  const sortedWords = [...fittable].sort((a, b) => b.length - a.length);
+  const readableDirs: Array<[number, number]> = [
+    [0, 1],  // right
+    [1, 0],  // down
+    [1, 1],  // diagonal down-right
+    [1, -1], // diagonal down-left
+  ];
+  const allDirs: Array<[number, number]> = [
+    ...readableDirs,
+    [0, -1],  // left
+    [-1, 0],  // up
+    [-1, -1], // diagonal up-left
+    [-1, 1],  // diagonal up-right
+  ];
+
+  sortedWords.forEach((word) => {
     let placed = false;
-    for (let attempt = 0; attempt < 60 && !placed; attempt++) {
-      const horizontal = attempt % 2 === 0 ? rand() > 0.45 : rand() <= 0.45;
-      const r = horizontal ? Math.floor(rand() * size) : Math.floor(rand() * (size - word.length + 1));
-      const c = horizontal ? Math.floor(rand() * (size - word.length + 1)) : Math.floor(rand() * size);
+    for (let attempt = 0; attempt < 120 && !placed; attempt++) {
+      const dirPool = attempt < 75 ? readableDirs : allDirs;
+      const [dr, dc] = dirPool[Math.floor(rand() * dirPool.length)];
+      const rStart = Math.floor(rand() * size);
+      const cStart = Math.floor(rand() * size);
+      const rEnd = rStart + dr * (word.length - 1);
+      const cEnd = cStart + dc * (word.length - 1);
+
+      if (rEnd < 0 || rEnd >= size || cEnd < 0 || cEnd >= size) {
+        continue;
+      }
 
       let canPlace = true;
       for (let i = 0; i < word.length; i++) {
-        const rr = horizontal ? r : r + i;
-        const cc = horizontal ? c + i : c;
+        const rr = rStart + dr * i;
+        const cc = cStart + dc * i;
         if (grid[rr][cc] !== '' && grid[rr][cc] !== word[i]) {
           canPlace = false;
           break;
         }
       }
+
       if (canPlace) {
         for (let i = 0; i < word.length; i++) {
-          const rr = horizontal ? r : r + i;
-          const cc = horizontal ? c + i : c;
+          const rr = rStart + dr * i;
+          const cc = cStart + dc * i;
           grid[rr][cc] = word[i];
         }
         placed = true;
       }
+    }
+    if (!placed) {
+      unplacedWords.push(word);
     }
   });
 
@@ -137,10 +178,10 @@ const buildWordSearchGrid = (words: string[], size: number, seed: number): strin
       }
     }
   }
-  return grid;
+  return { grid, unplacedWords };
 };
 
-const KidsActivityRenderer: React.FC<{ block: KidsActivityBlock }> = ({ block }) => {
+const KidsActivityRenderer: React.FC<{ block: KidsActivityBlock; hideMarks?: boolean }> = ({ block, hideMarks = false }) => {
   const cfg = block.config || {};
   const ink = !!cfg.inkSaver;
   const imgSize = cfg.imageSize || 'medium';
@@ -149,16 +190,16 @@ const KidsActivityRenderer: React.FC<{ block: KidsActivityBlock }> = ({ block })
   const Header = (
     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: '14px' }}>
       <div style={{ fontWeight: 'bold', fontSize: '15px', lineHeight: 1.4 }}>{block.instruction}</div>
-      {block.marks !== undefined && <span style={{ fontWeight: 'bold', marginLeft: '12px' }}>[{block.marks}]</span>}
+      {!hideMarks && block.marks !== undefined && block.marks > 0 && <span style={{ fontWeight: 'bold', marginLeft: '12px' }}>[{block.marks}]</span>}
     </div>
   );
 
   // Backward compatibility for legacy blocks without templateId using old 4 types
   const hasNewMatchFormat = items.some(it => it.rightText !== undefined || it.rightSvgKey !== undefined || it.rightImageUrl !== undefined || it.tallyValue !== undefined);
-  if (!block.templateId && block.layoutType === 'grid') return <KidsGridRenderer block={block} />;
-  if (!block.templateId && block.layoutType === 'tracing') return <KidsTracingRenderer block={block} />;
-  if (!block.templateId && block.layoutType === 'match_columns' && !hasNewMatchFormat) return <KidsMatchRenderer block={block} />;
-  if (!block.templateId && block.layoutType === 'sequence' && !items.some(it => it.svgKey || it.isBlank)) return <KidsSequenceRenderer block={block} />;
+  if (!block.templateId && block.layoutType === 'grid') return <KidsGridRenderer block={block} hideMarks={hideMarks} />;
+  if (!block.templateId && block.layoutType === 'tracing') return <KidsTracingRenderer block={block} hideMarks={hideMarks} />;
+  if (!block.templateId && block.layoutType === 'match_columns' && !hasNewMatchFormat) return <KidsMatchRenderer block={block} hideMarks={hideMarks} />;
+  if (!block.templateId && block.layoutType === 'sequence' && !items.some(it => it.svgKey || it.isBlank)) return <KidsSequenceRenderer block={block} hideMarks={hideMarks} />;
 
   switch (block.layoutType) {
     case 'tracing_paths': {
@@ -194,7 +235,10 @@ const KidsActivityRenderer: React.FC<{ block: KidsActivityBlock }> = ({ block })
         <div style={{ width: '100%', marginBottom: '12px' }}>
           {Header}
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '12px' }}>
-            {tokens.map((tok, i) => (
+            {tokens.map((tok, i) => {
+              const cellW = tok.length <= 1 ? 66 : Math.max(84, tok.length * 26 + 24);
+              const traceFontPx = tok.length > 3 ? 28 : tok.length > 1 ? 34 : 38;
+              return (
               <div
                 key={i}
                 style={{
@@ -210,7 +254,7 @@ const KidsActivityRenderer: React.FC<{ block: KidsActivityBlock }> = ({ block })
                 <div
                   style={{
                     position: 'relative',
-                    width: '66px',
+                    width: `${cellW}px`,
                     height: '68px',
                     display: 'flex',
                     alignItems: 'center',
@@ -235,7 +279,7 @@ const KidsActivityRenderer: React.FC<{ block: KidsActivityBlock }> = ({ block })
                     style={{
                       position: 'relative',
                       zIndex: 1,
-                      fontSize: '38px',
+                      fontSize: `${traceFontPx}px`,
                       fontWeight: 'bold',
                       fontFamily: "'Comic Sans MS', Arial, sans-serif",
                       color: 'transparent',
@@ -249,7 +293,7 @@ const KidsActivityRenderer: React.FC<{ block: KidsActivityBlock }> = ({ block })
                 <div
                   style={{
                     position: 'relative',
-                    width: '66px',
+                    width: `${cellW}px`,
                     height: '68px',
                   }}
                 >
@@ -263,7 +307,8 @@ const KidsActivityRenderer: React.FC<{ block: KidsActivityBlock }> = ({ block })
                   )}
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       );
@@ -291,19 +336,22 @@ const KidsActivityRenderer: React.FC<{ block: KidsActivityBlock }> = ({ block })
 
     case 'maze': {
       const first = items[0] || ({} as KidsActivityItem);
+      const customMaze = cfg.customMazeUrl;
       return (
         <div style={{ width: '100%', marginBottom: '12px', pageBreakInside: 'avoid' }}>
           {Header}
-          {first.imageUrl ? (
+          {customMaze ? (
             <div style={{ textAlign: 'center' }}>
-              <img src={first.imageUrl} alt="Maze" style={{ maxWidth: '340px', maxHeight: '300px', objectFit: 'contain' }} />
+              <img src={customMaze} alt="Maze" style={{ maxWidth: '340px', maxHeight: '300px', objectFit: 'contain' }} />
             </div>
           ) : (
             <MazeSvg
               difficulty={cfg.difficulty || 'easy'}
               seed={cfg.mazeSeed || 101}
               startSvgKey={first.svgKey || 'rabbit'}
+              startImageUrl={first.imageUrl}
               endSvgKey={first.endSvgKey || 'carrot'}
+              endImageUrl={first.endImageUrl}
             />
           )}
         </div>
@@ -655,7 +703,9 @@ const KidsActivityRenderer: React.FC<{ block: KidsActivityBlock }> = ({ block })
       const words = cfg.words && cfg.words.length > 0
         ? cfg.words
         : (items[0]?.text || 'CAT, DOG, SUN').split(',').map(w => w.trim()).filter(Boolean);
-      const grid = buildWordSearchGrid(words, gSize, cfg.mazeSeed || 12);
+      const { grid, unplacedWords } = buildWordSearchGrid(words, gSize, cfg.mazeSeed || 12);
+      const cellPx = gSize >= 10 ? 24 : 28;
+      const cellFont = gSize >= 10 ? '13px' : '15px';
 
       return (
         <div style={{ width: '100%', marginBottom: '12px', pageBreakInside: 'avoid' }}>
@@ -669,12 +719,12 @@ const KidsActivityRenderer: React.FC<{ block: KidsActivityBlock }> = ({ block })
                       <td
                         key={c}
                         style={{
-                          width: '28px',
-                          height: '28px',
+                          width: `${cellPx}px`,
+                          height: `${cellPx}px`,
                           border: '1.5px solid #111827',
                           textAlign: 'center',
                           fontWeight: 'bold',
-                          fontSize: '15px',
+                          fontSize: cellFont,
                           fontFamily: 'Arial, sans-serif',
                         }}
                       >
@@ -698,6 +748,24 @@ const KidsActivityRenderer: React.FC<{ block: KidsActivityBlock }> = ({ block })
               </div>
             </div>
           </div>
+          {unplacedWords.length > 0 && (
+            <div
+              className="no-print"
+              style={{
+                marginTop: '10px',
+                padding: '6px 10px',
+                borderRadius: '6px',
+                background: '#fef3c7',
+                border: '1px solid #f59e0b',
+                color: '#92400e',
+                fontSize: '12px',
+                fontWeight: 600,
+                textAlign: 'center',
+              }}
+            >
+              Warning (hidden on print): Could not fit in {gSize}×{gSize} grid: {unplacedWords.join(', ')}. Choose a larger grid or shorter words.
+            </div>
+          )}
         </div>
       );
     }
@@ -794,11 +862,13 @@ const KidsActivityRenderer: React.FC<{ block: KidsActivityBlock }> = ({ block })
                       background: isBlank ? '#f8fafc' : '#fff',
                     }}
                   >
-                    {(item.svgKey || item.imageUrl) && renderGraphic({
+                    {!isBlank && (item.svgKey || item.imageUrl) && renderGraphic({
                       imageUrl: item.imageUrl,
                       svgKey: item.svgKey,
                       size: iconPx,
                       scale: item.scale,
+                      rotation: item.rotation,
+                      color: item.color,
                       inkSaver: ink,
                     })}
                     {!isBlank && item.text && (

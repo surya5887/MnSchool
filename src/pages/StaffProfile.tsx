@@ -1,8 +1,8 @@
 import { verifyAdminPassword, getStoredAuthUser } from '../services/authService';
 import toast from 'react-hot-toast';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import Loader from '../components/Loader';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, Navigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { IndianRupee, ArrowLeft, Trash2, Edit, Save, Plus } from 'lucide-react';
 import { getStaffById, updateStaff, deleteStaff, type StaffData } from '../services/staffService';
@@ -22,6 +22,11 @@ const getISTDateTimeLocalString = () => {
   return `${yyyy}-${mm}-${dd}T${hh}:${min}`;
 };
 
+const normalizeStaffDoc = (docItem: string | { name?: string; url?: string }, idx: number) =>
+  typeof docItem === 'string'
+    ? { name: `Document ${idx + 1}`, url: docItem }
+    : { name: docItem?.name || `Document ${idx + 1}`, url: docItem?.url || '' };
+
 const StaffProfile: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
@@ -38,6 +43,9 @@ const StaffProfile: React.FC = () => {
   
   const [newPhotoFile, setNewPhotoFile] = useState<File | null>(null);
   const [newDocFiles, setNewDocFiles] = useState<File[]>([]);
+  const [docsToRemove, setDocsToRemove] = useState<number[]>([]);
+  const photoInputRef = useRef<HTMLInputElement>(null);
+  const docsInputRef = useRef<HTMLInputElement>(null);
 
   // Delete State
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
@@ -66,21 +74,6 @@ const StaffProfile: React.FC = () => {
   const [isDeletingStaff, setIsDeletingStaff] = useState(false);
   const [isSubmittingTxn, setIsSubmittingTxn] = useState(false);
 
-  const fetchStaffData = async () => {
-    if (!id) return;
-    try {
-      const staffData = await getStaffById(id);
-      if (staffData) {
-        setStaff(staffData);
-        setEditData(staffData);
-      }
-    } catch (error) {
-      console.error('Error fetching staff details', error);
-    } finally {
-      setLoading(false);
-    }
-  };
-
   const parseDateMs = (raw?: string) => {
     if (!raw) return 0;
     const s = String(raw).trim();
@@ -94,7 +87,7 @@ const StaffProfile: React.FC = () => {
   const fetchLedger = async () => {
     if (!id) return;
     try {
-      const data = await getTransactions({ staffId: id });
+      const data = await getTransactions({ staffId: id, session: 'ALL' });
       const sorted = [...data].sort((a, b) => parseDateMs(b.date) - parseDateMs(a.date));
       setTransactions(sorted);
     } catch (error) {
@@ -103,21 +96,57 @@ const StaffProfile: React.FC = () => {
   };
 
   useEffect(() => {
-    fetchStaffData();
-    fetchLedger();
-    getClasses().then(setClasses).catch(() => {});
+    const unauthorizedStudent = role === 'Student' && !!authUser.id;
+    const unauthorizedTeacher = role === 'Teacher' && !!authUser.id && id !== authUser.id;
+    if (unauthorizedStudent || unauthorizedTeacher) {
+      setLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    const loadProfileAndLedger = async () => {
+      if (!id) {
+        setLoading(false);
+        return;
+      }
+      try {
+        const staffData = await getStaffById(id);
+        if (cancelled) return;
+        if (staffData) {
+          setStaff(staffData);
+          setEditData(staffData);
+          const isTargetAdminRole = ['Admin', 'Principal', 'Manager', 'Super Admin'].includes(String(staffData.role || ''));
+          if (isTargetAdminRole && role !== 'Super Admin' && id !== authUser.id) {
+            return;
+          }
+          await fetchLedger();
+          if (['Admin', 'Principal', 'Manager', 'Super Admin'].includes(role)) {
+            getClasses().then(cls => { if (!cancelled) setClasses(cls); }).catch(() => {});
+          }
+        }
+      } catch (error) {
+        console.error('Error fetching staff details', error);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    };
+    loadProfileAndLedger();
+    return () => { cancelled = true; };
   }, [id]);
 
   const handleSaveProfile = async () => {
     if (!id || !staff) return;
     setSaving(true);
     try {
-      let photoUrl = editData.photoUrl;
+      let photoUrl = editData.photoUrl || '';
       if (newPhotoFile) {
         photoUrl = await uploadImageToCloudinary(newPhotoFile);
       }
       
-      let newDocs = [...(editData.documents || [])];
+      const existingDocs = (editData.documents || [])
+        .filter((_, idx) => !docsToRemove.includes(idx))
+        .map((d, idx) => normalizeStaffDoc(d as any, idx));
+      let newDocs = [...existingDocs];
       for (const file of newDocFiles) {
         const url = await uploadFileToCloudinary(file);
         newDocs.push({ name: file.name, url });
@@ -134,10 +163,17 @@ const StaffProfile: React.FC = () => {
       }
 
       await updateStaff(id, updatedData);
-      setStaff(updatedData as StaffData);
+      const { password: _ignoredPwd, ...safeLocal } = updatedData;
+      const mergedStaff = { ...staff, ...safeLocal } as StaffData;
+      setStaff(mergedStaff);
+      setEditData(mergedStaff);
       setIsEditing(false);
       setNewPhotoFile(null);
       setNewDocFiles([]);
+      setDocsToRemove([]);
+      if (photoInputRef.current) photoInputRef.current.value = '';
+      if (docsInputRef.current) docsInputRef.current.value = '';
+      toast.success('Profile updated successfully');
     } catch (e) {
       console.error('Error updating profile', e);
       toast.error("Failed to update profile");
@@ -233,8 +269,17 @@ const StaffProfile: React.FC = () => {
     }
   };
 
+  if (role === 'Student' && authUser.id) return <Navigate to={`/student/${authUser.id}`} replace />;
+  if (role === 'Teacher' && authUser.id && id !== authUser.id) return <Navigate to={`/staff/${authUser.id}`} replace />;
+
   if (loading) return <Loader message="Loading data..." />;
   if (!staff) return <div style={{ padding: '24px' }}>Staff not found</div>;
+
+  const isTargetAdmin = ['Admin', 'Principal', 'Manager', 'Super Admin'].includes(String(staff.role || ''));
+  if (isTargetAdmin && role !== 'Super Admin' && id !== authUser.id) {
+    return <Navigate to="/staff" replace />;
+  }
+  const canManageThisStaff = ['Admin', 'Principal', 'Manager', 'Super Admin'].includes(role) && (!isTargetAdmin || role === 'Super Admin');
 
   const availableMonths = Array.from(new Set(transactions.map(t => (t.date || '').substring(0, 7)).filter(m => /^\d{4}-\d{2}$/.test(m)))).sort().reverse();
   const displayedRows = filterMonth === 'All' 
@@ -248,20 +293,20 @@ const StaffProfile: React.FC = () => {
           <ArrowLeft size={18} /> Back to Staff
         </button>
         <div className="staff-action-buttons">
-          {['Admin', 'Principal', 'Manager', 'Super Admin'].includes(role) && (
+          {canManageThisStaff && (
             <button className="btn-primary" style={{ background: 'var(--danger)' }} onClick={() => setIsDeleteModalOpen(true)}>
               <Trash2 size={16} /> Delete Staff
             </button>
           )}
           {!isEditing ? (
-            ['Admin', 'Principal', 'Manager', 'Super Admin'].includes(role) && (
+            canManageThisStaff && (
               <button className="btn-primary" onClick={() => setIsEditing(true)}>
                 <Edit size={16} /> Edit Profile
               </button>
             )
           ) : (
             <div style={{ display: 'flex', gap: '8px' }}>
-              <button className="btn-secondary" onClick={() => { setIsEditing(false); setEditData(staff); setNewPhotoFile(null); setNewDocFiles([]); }}>
+              <button className="btn-secondary" onClick={() => { setIsEditing(false); setEditData(staff); setNewPhotoFile(null); setNewDocFiles([]); setDocsToRemove([]); if (photoInputRef.current) photoInputRef.current.value = ''; if (docsInputRef.current) docsInputRef.current.value = ''; }}>
                 Cancel
               </button>
               <button className="btn-primary" onClick={handleSaveProfile} disabled={saving}>
@@ -291,7 +336,7 @@ const StaffProfile: React.FC = () => {
               <span className={`badge ${staff.status === 'Active' ? 'success' : 'danger'}`}>
                 {staff.status || 'Active'}
               </span>
-              {['Admin', 'Principal', 'Manager', 'Super Admin'].includes(role) && (
+              {canManageThisStaff && (
                 <button onClick={toggleStatus} style={{ background: 'var(--glass-bg)', border: '1px solid var(--glass-border)', borderRadius: '4px', padding: '4px 8px', fontSize: '0.75rem', cursor: 'pointer', color: 'var(--text-color)' }}>
                   Toggle Status
                 </button>
@@ -367,17 +412,49 @@ const StaffProfile: React.FC = () => {
                 
                 <div>
                   <label className="form-label">Update Photo</label>
-                  <input type="file" className="glass-input" accept="image/*" onChange={e => {
+                  <input ref={photoInputRef} type="file" className="glass-input" accept="image/*" onChange={e => {
                     if (e.target.files && e.target.files[0]) setNewPhotoFile(e.target.files[0]);
                     else setNewPhotoFile(null);
                   }} />
+                  {editData.photoUrl && !newPhotoFile && (
+                    <button
+                      type="button"
+                      onClick={() => setEditData({ ...editData, photoUrl: '' })}
+                      style={{ marginTop: '6px', background: 'rgba(239,68,68,0.08)', color: 'var(--danger)', border: '1px solid rgba(239,68,68,0.25)', padding: '4px 10px', borderRadius: '6px', fontSize: '0.78rem', cursor: 'pointer', fontWeight: 600 }}
+                    >
+                      Remove Current Photo
+                    </button>
+                  )}
                 </div>
                 <div>
                   <label className="form-label">Upload New Documents</label>
-                  <input type="file" className="glass-input" multiple onChange={e => {
+                  <input ref={docsInputRef} type="file" className="glass-input" multiple onChange={e => {
                     if (e.target.files) setNewDocFiles(Array.from(e.target.files));
                   }} />
                 </div>
+                {editData.documents && editData.documents.length > 0 && (
+                  <div style={{ gridColumn: '1 / -1' }}>
+                    <label className="form-label">Existing Documents</label>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '6px' }}>
+                      {editData.documents.map((doc, idx) => {
+                        const norm = normalizeStaffDoc(doc as any, idx);
+                        const marked = docsToRemove.includes(idx);
+                        return (
+                          <div key={`${norm.url || norm.name}-${idx}`} style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', padding: '6px 12px', borderRadius: '8px', background: marked ? 'rgba(239,68,68,0.08)' : 'rgba(99,102,241,0.08)', border: `1px solid ${marked ? 'rgba(239,68,68,0.3)' : 'rgba(99,102,241,0.2)'}`, fontSize: '0.82rem' }}>
+                            <span style={{ textDecoration: marked ? 'line-through' : 'none', color: marked ? 'var(--danger)' : 'var(--text-color)' }}>{norm.name}</span>
+                            <button
+                              type="button"
+                              onClick={() => setDocsToRemove(prev => marked ? prev.filter(x => x !== idx) : [...prev, idx])}
+                              style={{ background: 'transparent', border: 'none', color: marked ? 'var(--primary)' : 'var(--danger)', fontWeight: 700, cursor: 'pointer', fontSize: '0.78rem', padding: 0 }}
+                            >
+                              {marked ? 'Restore' : 'Remove'}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="settings-grid" style={{ gap: '20px' }}>
@@ -450,8 +527,8 @@ const StaffProfile: React.FC = () => {
                     })}
                   </select>
                 )}
-                {['Admin', 'Principal', 'Manager', 'Super Admin'].includes(role) && (
-                  <button className="btn-primary" style={{ background: 'var(--success)' }} onClick={() => setIsPaymentModalOpen(true)}>
+                {canManageThisStaff && (
+                  <button className="btn-primary" style={{ background: 'var(--success)' }} onClick={() => { setNewTxn({ type: 'Expense', category: 'Salary', description: '', amount: '', date: getISTDateTimeLocalString() }); setIsPaymentModalOpen(true); }}>
                     <Plus size={16} /> Record Transaction
                   </button>
                 )}
@@ -466,7 +543,7 @@ const StaffProfile: React.FC = () => {
                     <th>Description</th>
                     <th style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>Credit (In)</th>
                     <th style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>Debit (Out)</th>
-                    {['Admin', 'Principal', 'Manager', 'Super Admin'].includes(role) && <th style={{ textAlign: 'center', whiteSpace: 'nowrap' }}>Actions</th>}
+                    {canManageThisStaff && <th style={{ textAlign: 'center', whiteSpace: 'nowrap' }}>Actions</th>}
                   </tr>
                 </thead>
                 <tbody>
@@ -490,7 +567,7 @@ const StaffProfile: React.FC = () => {
                       <td style={{ textAlign: 'right', color: 'var(--danger)', fontWeight: 600 }}>
                         {t.type === 'Expense' || t.type === 'Charge' ? `₹${(Number(t.amount) || 0).toLocaleString()}` : '-'}
                       </td>
-                      {['Admin', 'Principal', 'Manager', 'Super Admin'].includes(role) && (
+                      {canManageThisStaff && (
                         <td style={{ textAlign: 'center' }}>
                           <button className="icon-btn" onClick={() => { setDeleteTxnId(t.id || null); setIsDeleteTxnModalOpen(true); }} style={{ color: 'var(--danger)', background: 'transparent', border: 'none', cursor: 'pointer' }}>
                             <Trash2 size={16} />
@@ -525,7 +602,7 @@ const StaffProfile: React.FC = () => {
       </Modal>
 
       {/* Payment / Ledger Modal */}
-      <Modal isOpen={isPaymentModalOpen} onClose={() => setIsPaymentModalOpen(false)} title="Record Transaction">
+      <Modal isOpen={isPaymentModalOpen} onClose={() => { setIsPaymentModalOpen(false); setNewTxn({ type: 'Expense', category: 'Salary', description: '', amount: '', date: getISTDateTimeLocalString() }); }} title="Record Transaction">
         <form onSubmit={handleAddTransaction} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
           <div className="settings-grid" style={{ gap: '16px' }}>
             <div>
@@ -537,7 +614,18 @@ const StaffProfile: React.FC = () => {
             </div>
             <div>
               <label style={{ display: 'block', marginBottom: '8px' }}>Category</label>
-              <select className="glass-input" value={newTxn.category} onChange={e => setNewTxn({...newTxn, category: e.target.value})}>
+              <select
+                className="glass-input"
+                value={newTxn.category}
+                onChange={e => {
+                  const cat = e.target.value;
+                  setNewTxn(prev => ({
+                    ...prev,
+                    category: cat,
+                    type: cat === 'Deduction' ? 'Income' : (cat === 'Salary' || cat === 'Bonus') ? 'Expense' : prev.type
+                  }));
+                }}
+              >
                 <option value="Salary">Salary</option>
                 <option value="Bonus">Bonus</option>
                 <option value="Deduction">Deduction</option>
@@ -551,14 +639,14 @@ const StaffProfile: React.FC = () => {
           </div>
           <div>
             <label style={{ display: 'block', marginBottom: '8px' }}>Amount (₹)</label>
-            <input required type="number" min="1" className="glass-input" value={newTxn.amount} onChange={e => setNewTxn({...newTxn, amount: e.target.value})} placeholder="e.g. 15000" />
+            <input required type="number" min="0.01" step="0.01" className="glass-input" value={newTxn.amount} onChange={e => setNewTxn({...newTxn, amount: e.target.value})} placeholder="e.g. 15000" />
           </div>
           <div>
             <label style={{ display: 'block', marginBottom: '8px' }}>Date</label>
             <input required type="datetime-local" className="glass-input" value={newTxn.date} onChange={e => setNewTxn({...newTxn, date: e.target.value})} />
           </div>
           <div style={{ display: 'flex', gap: '12px', marginTop: '16px' }}>
-            <button type="button" className="btn-secondary" onClick={() => setIsPaymentModalOpen(false)}>Cancel</button>
+            <button type="button" className="btn-secondary" onClick={() => { setIsPaymentModalOpen(false); setNewTxn({ type: 'Expense', category: 'Salary', description: '', amount: '', date: getISTDateTimeLocalString() }); }}>Cancel</button>
             <button type="submit" disabled={isSubmittingTxn} className="btn-primary" style={{ background: 'var(--success)' }}>{isSubmittingTxn ? 'Saving...' : 'Record Entry'}</button>
           </div>
         </form>

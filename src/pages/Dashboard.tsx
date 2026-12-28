@@ -18,6 +18,7 @@ import {
 } from '../services/timetableService';
 import TeacherLectureModal from '../components/TeacherLectureModal';
 import { getStoredAuthUser } from '../services/authService';
+import { runAutomatedBilling } from '../services/billingService';
 import toast from 'react-hot-toast';
 
 const toLocalDateStr = (d: Date = new Date()) => {
@@ -54,7 +55,7 @@ const ChartCard = ({ title, icon: Icon, children, delay }: {title: string, icon:
     <h4 style={{ margin: '0 0 24px 0', color: 'var(--text-main)', fontSize: '1.1rem', display: 'flex', alignItems: 'center', gap: '8px' }}>
       <Icon size={18} color="var(--primary-color)"/> {title}
     </h4>
-    <div style={{ flex: 1, minHeight: '280px', width: '100%', position: 'relative' }}>
+    <div style={{ flex: 1, minHeight: '280px', height: '280px', width: '100%', position: 'relative' }}>
       {children}
     </div>
   </motion.div>
@@ -79,13 +80,31 @@ const Dashboard: React.FC = () => {
 
   const [timeRange, setTimeRange] = useState('30d');
 
+  const refreshDashboardAdminData = async () => {
+    try {
+      const [studentsData, txnsData] = await Promise.all([getStudents(), getTransactions()]);
+      setStudents(studentsData);
+      setTransactions(txnsData);
+    } catch { /* ignore */ }
+  };
+
   const handleToggleAutoFee = async () => {
     if (!settings) return;
     const prev = settings;
-    const updated = { ...settings, autoFeeEnabled: !(settings.autoFeeEnabled ?? false) };
+    const nextEnabled = !(settings.autoFeeEnabled ?? false);
+    const updated = { ...settings, autoFeeEnabled: nextEnabled };
     setSettings(updated);
     try {
       await saveSchoolSettings(updated);
+      if (nextEnabled) {
+        const billedCount = await runAutomatedBilling();
+        if (billedCount > 0) {
+          toast.success(`Auto Monthly Fee enabled & generated charges for ${billedCount} student(s).`);
+          await refreshDashboardAdminData();
+        } else {
+          toast.success('Auto Monthly Fee enabled.');
+        }
+      }
     } catch (err) {
       console.error('Failed to update auto fee setting:', err);
       setSettings(prev);
@@ -96,10 +115,20 @@ const Dashboard: React.FC = () => {
   const handleToggleAutoTransport = async () => {
     if (!settings) return;
     const prev = settings;
-    const updated = { ...settings, autoTransportFeeEnabled: !(settings.autoTransportFeeEnabled ?? false) };
+    const nextEnabled = !(settings.autoTransportFeeEnabled ?? false);
+    const updated = { ...settings, autoTransportFeeEnabled: nextEnabled };
     setSettings(updated);
     try {
       await saveSchoolSettings(updated);
+      if (nextEnabled) {
+        const billedCount = await runAutomatedBilling();
+        if (billedCount > 0) {
+          toast.success(`Auto Transport Fee enabled & generated charges for ${billedCount} student(s).`);
+          await refreshDashboardAdminData();
+        } else {
+          toast.success('Auto Transport Fee enabled.');
+        }
+      }
     } catch (err) {
       console.error('Failed to update auto transport setting:', err);
       setSettings(prev);
@@ -128,11 +157,16 @@ const Dashboard: React.FC = () => {
           setAllTimetables(ttData);
           setAllStructures(structData);
 
+          const activeSet = new Set(studentsData.filter(s => s.status !== 'Inactive' && s.id).map(s => s.id!));
+          const activeSessionStr = settingsData?.activeSession || '';
           const attendanceMap: Record<string, string> = {};
           dailyAtt.forEach(record => {
+            if (activeSessionStr && record.session && record.session !== activeSessionStr) return;
             if (record.records) {
               Object.entries(record.records).forEach(([studentId, status]) => {
-                attendanceMap[studentId] = status as string;
+                if (activeSet.size === 0 || activeSet.has(studentId)) {
+                  attendanceMap[studentId] = status as string;
+                }
               });
             }
           });
@@ -153,11 +187,16 @@ const Dashboard: React.FC = () => {
           setClasses(classesData);
           setSettings(settingsData);
 
+          const activeSet = new Set(studentsData.filter(s => s.status !== 'Inactive' && s.id).map(s => s.id!));
+          const activeSessionStr = settingsData?.activeSession || '';
           const attendanceMap: Record<string, string> = {};
           dailyAtt.forEach(record => {
+            if (activeSessionStr && record.session && record.session !== activeSessionStr) return;
             if (record.records) {
               Object.entries(record.records).forEach(([studentId, status]) => {
-                attendanceMap[studentId] = status as string;
+                if (activeSet.size === 0 || activeSet.has(studentId)) {
+                  attendanceMap[studentId] = status as string;
+                }
               });
             }
           });
@@ -170,23 +209,37 @@ const Dashboard: React.FC = () => {
       }
     };
     fetchData();
+    const handleBillingDone = () => {
+      if (!isTeacher) refreshDashboardAdminData();
+    };
+    window.addEventListener('billingCompleted', handleBillingDone);
+    return () => window.removeEventListener('billingCompleted', handleBillingDone);
   }, []);
 
   const analyticsData = useMemo(() => {
     if (isTeacher) return null;
 
     const now = new Date();
+    const endOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
     let cutoff = new Date(0);
-    if (timeRange === '7d') cutoff = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-    if (timeRange === '30d') cutoff = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-    if (timeRange === '2m') cutoff = new Date(now.getTime() - 60 * 24 * 60 * 60 * 1000);
-    if (timeRange === '3m') cutoff = new Date(now.getTime() - 90 * 24 * 60 * 60 * 1000);
-    if (timeRange === '6m') cutoff = new Date(now.getTime() - 180 * 24 * 60 * 60 * 1000);
-    if (timeRange === '1y') cutoff = new Date(now.getTime() - 365 * 24 * 60 * 60 * 1000);
+    if (timeRange === '7d') cutoff = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 7);
+    if (timeRange === '30d') cutoff = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 30);
+    if (timeRange === '2m') cutoff = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 60);
+    if (timeRange === '3m') cutoff = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 90);
+    if (timeRange === '6m') cutoff = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 180);
+    if (timeRange === '1y') cutoff = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 365);
 
     const round2 = (n: number) => Math.round(n * 100) / 100;
-    const filteredTxns = transactions.filter(t => parseLocalDateSafe(t.date) >= cutoff);
-    const filteredStudents = students.filter(s => s.createdAt ? parseLocalDateSafe(s.createdAt) >= cutoff : true);
+    const filteredTxns = transactions.filter(t => {
+      const d = parseLocalDateSafe(t.date);
+      return !isNaN(d.getTime()) && d >= cutoff && (timeRange === 'all' || d <= endOfToday);
+    });
+    const filteredStudents = students.filter(s => {
+      const admDateRaw = s.admissionDate || s.createdAt;
+      if (!admDateRaw) return timeRange === 'all';
+      const d = parseLocalDateSafe(admDateRaw);
+      return !isNaN(d.getTime()) && d >= cutoff && (timeRange === 'all' || d <= endOfToday);
+    });
     
     // Financial Metrics
     let totalIncome = 0;
@@ -246,21 +299,26 @@ const Dashboard: React.FC = () => {
     const classDistData = Array.from(classCountMap.entries()).map(([k, v]) => ({ name: k, Students: v })).sort((a, b) => b.Students - a.Students).slice(0, 8); // Top 8 classes
 
     // Attendance Analytics (Today)
-    let present = 0; let absent = 0; let halfday = 0;
-    Object.values(todayAttendance).forEach(status => {
+    let present = 0; let absent = 0; let halfday = 0; let holiday = 0;
+    const activeIds = new Set(activeStudents.map(s => s.id).filter(Boolean));
+    Object.entries(todayAttendance).forEach(([sid, status]) => {
+      if (!activeIds.has(sid)) return;
       if (status === 'Present') present++;
       if (status === 'Absent') absent++;
       if (status === 'Half Day') halfday++;
+      if (status === 'Holiday') holiday++;
     });
-    let unmarked = activeStudents.length - (present + absent + halfday);
+    let unmarked = activeStudents.length - (present + absent + halfday + holiday);
     if (unmarked < 0) unmarked = 0;
     
     const attendanceData = [
       { name: 'Present', value: present },
       { name: 'Absent', value: absent },
       { name: 'Half Day', value: halfday },
+      { name: 'Holiday', value: holiday },
       { name: 'Unmarked', value: unmarked }
     ].filter(d => d.value > 0);
+    const PIE_COLORS_ATT = ['#10b981', '#ef4444', '#f59e0b', '#3b82f6', '#9ca3af'];
 
     // Staff Roles
     const staffRoleMap = new Map();
@@ -273,7 +331,6 @@ const Dashboard: React.FC = () => {
     // Colors
     const PIE_COLORS_REV = ['#6366f1', '#10b981', '#f59e0b', '#ec4899'];
     const PIE_COLORS_GEN = ['#3b82f6', '#ec4899', '#8b5cf6'];
-    const PIE_COLORS_ATT = ['#10b981', '#ef4444', '#f59e0b', '#9ca3af'];
     const PIE_COLORS_STAFF = ['#8b5cf6', '#ec4899', '#f59e0b', '#10b981', '#3b82f6'];
 
     return { 
@@ -290,6 +347,10 @@ const Dashboard: React.FC = () => {
       const [y, m, d] = trimmed.split('-').map(Number);
       return new Date(y, m - 1, d);
     }
+    if (/^\d{2}-\d{2}-\d{4}$/.test(trimmed)) {
+      const [d, m, y] = trimmed.split('-').map(Number);
+      return new Date(y, m - 1, d);
+    }
     return new Date(trimmed);
   }
 
@@ -297,7 +358,11 @@ const Dashboard: React.FC = () => {
   const today = toLocalDateStr();
   const todaysCollection = Math.round(
     transactions
-      .filter(t => t.type === 'Income' && (t.date || '').startsWith(today))
+      .filter(t => {
+        if (t.type !== 'Income') return false;
+        const d = parseLocalDateSafe(t.date);
+        return !isNaN(d.getTime()) ? toLocalDateStr(d) === today : (t.date || '').startsWith(today);
+      })
       .reduce((sum, t) => sum + (Number(t.amount) || 0), 0) * 100
   ) / 100;
 
@@ -333,14 +398,19 @@ const Dashboard: React.FC = () => {
   // Teacher Logic
   const teacherFallback = useMemo(() => {
     if (!isTeacher) return { class: '', section: '' };
-    const myClassByMapping = classes.find(c => c.classTeacher === authUser.name);
-    const isValidAssigned = authUser.assignedClass && classes.some(c => c.className === authUser.assignedClass || c.id === authUser.assignedClass);
+    const normTeacher = String(authUser.name || '').trim().toLowerCase();
+    const assignedNorm = String(authUser.assignedClass || '').trim().toLowerCase();
+    const matchingClasses = classes.filter(c => String(c.classTeacher || '').trim().toLowerCase() === normTeacher);
+    const isValidAssigned = Boolean(assignedNorm && classes.some(c => c.className?.trim().toLowerCase() === assignedNorm || c.id === authUser.assignedClass));
+    const chosenClass = isValidAssigned
+      ? authUser.assignedClass
+      : (matchingClasses[0]?.className || authUser.assignedClass || '');
     return {
-      class: isValidAssigned ? authUser.assignedClass : (myClassByMapping?.className || authUser.assignedClass || ''),
-      section: authUser.assignedSection || (myClassByMapping?.sections?.[0] || '')
+      class: chosenClass,
+      section: authUser.assignedSection || (matchingClasses.length === 1 ? (matchingClasses[0]?.sections?.[0] || '') : '')
     };
   }, [classes, isTeacher, authUser.name, authUser.assignedClass, authUser.assignedSection]);
-  const myStudentsList = students.filter(s => (() => { const tfC = classes.find(c => c.id === teacherFallback.class || c.className === teacherFallback.class); return tfC ? (s.classId === tfC.id || (s.classId && s.classId.trim().toLowerCase() === tfC.className.trim().toLowerCase())) : false; })() && (!teacherFallback.section || s.sectionId === teacherFallback.section) && s.status !== 'Inactive');
+  const myStudentsList = students.filter(s => (() => { const tfC = classes.find(c => c.id === teacherFallback.class || c.className.trim().toLowerCase() === String(teacherFallback.class || '').trim().toLowerCase()); return tfC ? (s.classId === tfC.id || (s.classId && s.classId.trim().toLowerCase() === tfC.className.trim().toLowerCase())) : false; })() && (!teacherFallback.section || String(s.sectionId || '').trim().toLowerCase() === String(teacherFallback.section).trim().toLowerCase()) && s.status !== 'Inactive');
   const myStudentsCount = myStudentsList.length;
   const presentCount = myStudentsList.filter(s => s.id && todayAttendance[s.id] === 'Present').length;
   const absentCount = myStudentsList.filter(s => s.id && todayAttendance[s.id] === 'Absent').length;
@@ -349,12 +419,21 @@ const Dashboard: React.FC = () => {
   const todayDayName = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][new Date().getDay()];
   const todayLecturesCount = useMemo(() => {
     if (!isTeacher) return 0;
-    return allTimetables.filter(
-      (entry) =>
-        entry.day?.toLowerCase() === todayDayName.toLowerCase() &&
-        doesEntryMatchTeacher(entry, authUser.name || '', authUser.id)
-    ).length;
-  }, [isTeacher, allTimetables, todayDayName, authUser.name, authUser.id]);
+    return allTimetables.filter((entry) => {
+      if (entry.day?.toLowerCase() !== todayDayName.toLowerCase()) return false;
+      if (!doesEntryMatchTeacher(entry, authUser.name || '', authUser.id)) return false;
+      const struct = allStructures[entry.classId];
+      if (struct) {
+        const dayObj = struct.days?.find((d: any) =>
+          (typeof d === 'string' ? d : d?.name)?.toLowerCase() === todayDayName.toLowerCase()
+        );
+        if (dayObj && typeof dayObj === 'object' && dayObj.isHoliday) return false;
+        const slot = struct.periods?.[entry.periodIndex];
+        if (slot?.isBreak) return false;
+      }
+      return true;
+    }).length;
+  }, [isTeacher, allTimetables, allStructures, todayDayName, authUser.name, authUser.id]);
 
   if (isStudent && authUser.id) {
     return <Navigate to={`/student/${authUser.id}`} replace />;
@@ -396,7 +475,7 @@ const Dashboard: React.FC = () => {
         <div className="dashboard-grid" style={{ marginBottom: "40px" }}>
           <StatCard title="Total Students" value={loading ? "..." : students.filter(s => s.status !== 'Inactive').length.toString()} icon={Users} bgGradient="linear-gradient(135deg, #4f46e5 0%, #7c3aed 100%)" delay={0.1} />
           <StatCard title="Staff Members" value={loading ? "..." : staff.filter(s => s.status === 'Active').length.toString()} icon={Shield} bgGradient="linear-gradient(135deg, #db2777 0%, #e11d48 100%)" delay={0.2} />
-          <StatCard title="Today's Collection" value={`₹${todaysCollection.toLocaleString()}`} icon={IndianRupee} bgGradient="linear-gradient(135deg, #059669 0%, #10b981 100%)" delay={0.3} />
+          <StatCard title="Today's Collection" value={loading ? "..." : `₹${todaysCollection.toLocaleString()}`} icon={IndianRupee} bgGradient="linear-gradient(135deg, #059669 0%, #10b981 100%)" delay={0.3} />
           <StatCard title="Pending Dues" value={loading ? "..." : `₹${totalPendingDues.toLocaleString()}`} icon={TrendingUp} bgGradient="linear-gradient(135deg, #d97706 0%, #f59e0b 100%)" delay={0.4} />
         </div>
       )}
@@ -404,7 +483,7 @@ const Dashboard: React.FC = () => {
       {isTeacher ? (
         <motion.div initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} className="glass-panel" style={{ padding: '32px' }}>
           
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '24px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(300px, 100%), 1fr))', gap: '24px' }}>
             
             {/* Today's Attendance Metrics (Left Side) */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
@@ -493,7 +572,7 @@ const Dashboard: React.FC = () => {
                 <h3 style={{ margin: 0, fontSize: '1.4rem', color: 'var(--text-main)' }}>Demographics & Attendance</h3>
               </div>
               
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '24px', marginBottom: '40px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(280px, 100%), 1fr))', gap: '24px', marginBottom: '40px' }}>
                 <ChartCard title="Today's Attendance" icon={UserCheck} delay={0.6}>
                   {analyticsData.attendanceData.length > 0 ? (
                     <ResponsiveContainer width="100%" height="100%">
@@ -567,7 +646,7 @@ const Dashboard: React.FC = () => {
                 </div>
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '24px', marginBottom: '40px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(280px, 100%), 1fr))', gap: '24px', marginBottom: '40px' }}>
                 <ChartCard title="Income vs Expense Trend" icon={IndianRupee} delay={0.9}>
                   <ResponsiveContainer width="100%" height="100%">
                     <BarChart data={analyticsData.chartData} margin={{ top: 0, right: 0, left: -20, bottom: 0 }}>
@@ -598,7 +677,7 @@ const Dashboard: React.FC = () => {
               </div>
 
               {/* --- STAFF & ACTIVITIES SECTION --- */}
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '24px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(280px, 100%), 1fr))', gap: '24px' }}>
                 <div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '24px' }}>
                     <Shield size={24} color="var(--primary-color)" />

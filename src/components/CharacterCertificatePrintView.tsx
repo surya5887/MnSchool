@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { getSchoolSettings, type SchoolSettingsData } from '../services/settingsService';
 import type { StudentData } from '../services/studentService';
+import { formatDdMmYyyy, dobToWords } from '../utils/dateUtils';
 import { ArrowLeft, Printer } from 'lucide-react';
 
 interface CCProps {
@@ -19,22 +20,17 @@ const CharacterCertificatePrintView: React.FC<CCProps> = ({ student, className, 
           setFormData(prev => ({ ...prev, session: student.session || set.activeSession || prev.session }));
         }
       }
-    });
+    }).catch(() => {});
   }, []);
 
   const rawDob = student.dob || (student as any).dateOfBirth || '';
-  const formattedDob = (() => {
-    if (!rawDob) return '';
-    const p = rawDob.split('-');
-    if (p.length === 3 && parseInt(p[0], 10) > 1000) return `${p[2]}-${p[1]}-${p[0]}`;
-    return rawDob;
-  })();
+  const formattedDob = formatDdMmYyyy(rawDob);
 
   const [formData, setFormData] = useState({
     issueDate: new Date().toLocaleDateString('en-CA'),
     character: 'GOOD',
     session: student.session || (() => { try { return localStorage.getItem('activeSession') || ''; } catch { return ''; } })() || '2026-2027',
-    dobWords: '',
+    dobWords: dobToWords(rawDob),
     admissionNumber: student.admissionNo || (student as any).admissionNumber || '',
     place: 'CITY',
     studentName: `${student.firstName || ''} ${student.lastName || ''}`.trim(),
@@ -58,11 +54,11 @@ const CharacterCertificatePrintView: React.FC<CCProps> = ({ student, className, 
   return (
     <div className="preview-overlay" style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: '#e5e7eb', zIndex: 100000, overflowY: 'auto' }}>
       {/* Action Bar */}
-      <div className="no-print" style={{ display: 'flex', flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', maxWidth: '950px', margin: '20px auto 24px auto', background: 'white', padding: '16px 24px', borderRadius: '12px', boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1)' }}>
+      <div className="no-print" style={{ display: 'flex', flexDirection: 'row', flexWrap: 'wrap', gap: '12px', justifyContent: 'space-between', alignItems: 'center', maxWidth: '950px', margin: '20px auto 24px auto', background: 'white', padding: '16px 24px', borderRadius: '12px', boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1)' }}>
         <button onClick={onClose} style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '8px 16px', border: '1px solid #d1d5db', background: 'white', borderRadius: '8px', cursor: 'pointer', fontWeight: 600 }}>
           <ArrowLeft size={18} /> Back
         </button>
-        <div style={{ display: 'flex', gap: '16px', alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: '12px', alignItems: 'center', flexWrap: 'wrap' }}>
           <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
             <label style={{ fontSize: '0.9rem', fontWeight: 600 }}>Issue Date:</label>
             <input type="date" name="issueDate" value={formData.issueDate} onChange={handleChange} style={{ padding: '6px 12px', borderRadius: '6px', border: '1px solid #d1d5db', outline: 'none' }} />
@@ -80,7 +76,7 @@ const CharacterCertificatePrintView: React.FC<CCProps> = ({ student, className, 
               body, html { margin: 0 !important; padding: 0 !important; height: 100% !important; background: white !important; }
               @page { size: A4 portrait; margin: 0; }
               .preview-overlay { position: absolute !important; left: 0; top: 0; background: white !important; padding: 0 !important; width: 100vw !important; height: 100vh !important; }
-              .preview-overlay * { visibility: visible; }
+              .preview-overlay * { visibility: visible; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
               .no-print { display: none !important; }
               .tc-container, .cc-container, .bc-container { box-shadow: none !important; margin: 0 !important; width: 100vw !important; height: 100vh !important; max-height: 100vh !important; max-width: none !important; padding: 0 !important; box-sizing: border-box !important; border: 8px solid #1e3a8a !important; }
               .tc-inner-border { padding: 15px !important; border: 2px solid #b91c1c !important; margin: 4px !important; height: calc(100vh - 24px) !important; box-sizing: border-box !important; display: flex; flex-direction: column; }
@@ -161,13 +157,13 @@ const CharacterCertificatePrintView: React.FC<CCProps> = ({ student, className, 
       {/* A4 Print Area */}
       <div className="cc-container">
         <div className="cc-inner-border">
-          <img className="cc-watermark" src={settings?.logoUrl || "/images/logo_circular.png"} alt="Watermark" style={{ objectFit: "contain" }} />
+          <img className="cc-watermark" src={settings?.logoUrl || "/images/logo_circular.png"} alt="Watermark" style={{ objectFit: "contain" }} onError={(e) => { if (!e.currentTarget.src.endsWith('/images/logo_circular.png')) e.currentTarget.src = '/images/logo_circular.png'; }} />
           
           <div className="cc-content-z">
              {/* Header */}
              <div style={{ textAlign: 'center', marginBottom: '40px' }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '20px' }}>
-                       <img src={settings?.logoUrl || "/images/logo_circular.png"} style={{ width: '90px', height: '90px' }} alt="Logo" />
+                       <img src={settings?.logoUrl || "/images/logo_circular.png"} style={{ width: '90px', height: '90px', objectFit: 'contain' }} alt="Logo" onError={(e) => { if (!e.currentTarget.src.endsWith('/images/logo_circular.png')) e.currentTarget.src = '/images/logo_circular.png'; }} />
                        <div style={{ textAlign: 'left' }}>
                       <h1 style={{ margin: 0, color: '#b91c1c', fontSize: '26px', fontFamily: "'Arial Black', Impact, sans-serif", letterSpacing: '1px', textShadow: '1px 1px 0px rgba(0,0,0,0.1)' }}>{settings?.schoolName || 'M.N. PUBLIC SCHOOL'}</h1>
                           <p style={{ margin: '4px 0 0 0', fontWeight: 'bold', fontSize: '15px', color: '#1e3a8a' }}>{settings?.address ? settings.address.toUpperCase() : 'YOUR SCHOOL ADDRESS HERE'}</p>
@@ -193,7 +189,7 @@ const CharacterCertificatePrintView: React.FC<CCProps> = ({ student, className, 
                 </p>
                 <p style={{ margin: '0 0 12px 0' }}>
                    His/Her Date of Birth according to the Admission Register of the school is <input name="dobNum" value={formData.dobNum} onChange={handleChange} className="tc-dotted-input" style={{ width: '130px', border: 'none', borderBottom: '1.5px dotted #000', outline: 'none', background: 'transparent', fontWeight: 'bold', fontSize: '18px', padding: '0 4px', textAlign: 'center', fontFamily: 'inherit' }} placeholder="DD-MM-YYYY" /> 
-                   (in words: <input name="dobWords" value={formData.dobWords} onChange={handleChange} placeholder="e.g. Fifteenth of August Two Thousand and Ten" className="tc-dotted-input" style={{ width: '450px', border: 'none', borderBottom: '1.5px dotted #000', outline: 'none', background: 'transparent', fontWeight: 'bold', fontSize: '18px', padding: '0 4px', textAlign: 'left', fontFamily: 'inherit' }} />).
+                   (in words: <span contentEditable suppressContentEditableWarning onBlur={(e) => setFormData({...formData, dobWords: e.currentTarget.textContent || ""})} style={{ border: "none", borderBottom: "1.5px dotted #000", outline: "none", background: "transparent", fontWeight: "bold", fontFamily: "inherit", fontSize: "18px", padding: "0 6px", cursor: "text", display: "inline", wordBreak: "break-word" }}>{formData.dobWords || '___________________________'}</span>).
                 </p>
                 <p style={{ margin: '0 0 12px 0', textIndent: '0' }}>
                    He/She has passed / is studying in Class <strong><span contentEditable suppressContentEditableWarning onBlur={(e) => setFormData({...formData, className: e.currentTarget.textContent || ""})} style={{ border: "none", outline: "none", background: "transparent", fontWeight: "bold", fontFamily: "inherit", fontSize: "inherit", padding: 0, textAlign: "center", color: 'inherit' , cursor: "text"}}>{formData.className}</span></strong> during the academic session 

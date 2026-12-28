@@ -88,6 +88,9 @@ export function normalizePhoneDigits(rawInput: string): string {
   if (digits.startsWith('00')) {
     digits = digits.slice(2);
   }
+  if (digits.length === 13 && digits.startsWith('910')) {
+    digits = `91${digits.slice(3)}`;
+  }
   if (digits.length === 11 && digits.startsWith('0')) {
     digits = digits.slice(1);
   }
@@ -106,7 +109,29 @@ export function normalizePhoneDigits(rawInput: string): string {
   return digits;
 }
 
+const sessionQueues = new Map<string, Promise<any>>();
+
 export async function withWhatsAppSocket<T>(
+  fn: (sock: WASocket, state: any) => Promise<T>,
+  options: { timeoutMs?: number; sessionId?: string } = {}
+): Promise<T> {
+  const requestedId = typeof options.sessionId === 'string' && /^[a-zA-Z0-9_-]{3,32}$/.test(options.sessionId)
+    ? options.sessionId
+    : WA_SESSION_ID;
+  const sessionId = requestedId;
+  const prev = sessionQueues.get(sessionId) || Promise.resolve();
+  const runTask = () => withWhatsAppSocketInternal(fn, { ...options, sessionId });
+  const queued = prev.then(runTask, runTask);
+  sessionQueues.set(sessionId, queued.catch(() => {}));
+  return queued;
+}
+
+export async function deleteWhatsAppSession(sessionId = WA_SESSION_ID): Promise<void> {
+  const { clearSession } = await useFirebaseAuthState(sessionId);
+  await clearSession();
+}
+
+async function withWhatsAppSocketInternal<T>(
   fn: (sock: WASocket, state: any) => Promise<T>,
   options: { timeoutMs?: number; sessionId?: string } = {}
 ): Promise<T> {
@@ -131,6 +156,7 @@ export async function withWhatsAppSocket<T>(
   }
 
   const logger = createDiagnosticLogger(diagTrail);
+  let credsDirty = false;
 
   const openSingleSocket = async (remainingMs: number): Promise<WASocket> => {
     stage = 'creating_socket';
@@ -152,7 +178,10 @@ export async function withWhatsAppSocket<T>(
       browser: WA_BROWSER_DESC,
     });
 
-    sock.ev.on('creds.update', saveCreds);
+    sock.ev.on('creds.update', () => {
+      credsDirty = true;
+      saveCreds().catch(() => {});
+    });
 
     try {
       (sock.ws as any)?.on?.('open', () => {
@@ -200,7 +229,7 @@ export async function withWhatsAppSocket<T>(
         }
 
         if (qr) {
-          await clearSession();
+          // Only return SESSION_EXPIRED error; do NOT wipe Firestore blindly if another connection just raced
           finishErr(
             new WhatsAppSessionError(
               'WhatsApp session expired or unlinked on phone. Please re-link via QR in System Settings > WhatsApp API.',
@@ -221,7 +250,7 @@ export async function withWhatsAppSocket<T>(
           const statusCode = (lastDisconnect?.error as any)?.output?.statusCode;
           const errMsg = (lastDisconnect?.error as any)?.message || '';
 
-          if (statusCode === DisconnectReason.loggedOut || statusCode === 401 || statusCode === 403) {
+          if (statusCode === DisconnectReason.loggedOut || statusCode === 401) {
             await clearSession();
             finishErr(
               new WhatsAppSessionError(
@@ -229,6 +258,18 @@ export async function withWhatsAppSocket<T>(
                 401,
                 'SESSION_EXPIRED',
                 `closed_${statusCode}`
+              )
+            );
+            return;
+          }
+
+          if (statusCode === 403) {
+            finishErr(
+              new WhatsAppSessionError(
+                'WhatsApp temporarily rejected this session request (403). Verify Linked Devices on phone or retry.',
+                403,
+                'WHATSAPP_FORBIDDEN',
+                'closed_403'
               )
             );
             return;
@@ -304,7 +345,9 @@ export async function withWhatsAppSocket<T>(
 
     // Flush TCP buffer & wait for ALL Signal key + creds writes before serverless terminates
     await delay(900);
-    await saveCreds();
+    if (credsDirty) {
+      await saveCreds();
+    }
     await flush();
 
     return result;

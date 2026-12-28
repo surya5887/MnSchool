@@ -3,10 +3,16 @@ import { BufferJSON } from '@whiskeysockets/baileys';
 import { dbNode as db } from './firebase-node.js';
 import { useFirebaseAuthState } from './useFirebaseAuthState.js';
 import { WA_SESSION_ID, WhatsAppSessionError, withWhatsAppSocket } from './_waClient.js';
+import { verifyAdminOrSecurityPassword, verifyErpAdmin } from './_waAuth.js';
 
 export const maxDuration = 60;
 
 export default async function handler(req: any, res: any) {
+  const admin = await verifyErpAdmin(req, req.method !== 'GET');
+  if (!admin) {
+    return res.status(401).json({ error: 'Unauthorized: Admin login required.' });
+  }
+
   if (req.method === 'GET') {
     const verifyLive = req.query?.verify === 'true' || req.query?.verify === '1';
 
@@ -59,8 +65,8 @@ export default async function handler(req: any, res: any) {
   }
 
   if (req.method === 'DELETE' || (req.method === 'POST' && req.body?.action === 'disconnect')) {
-    const password = req.body?.password || req.query?.password;
-    if (password !== '790077Aa@') {
+    const password = String(req.body?.password || '');
+    if (!verifyAdminOrSecurityPassword(password, admin.passwordHash)) {
       return res.status(403).json({ error: 'Incorrect security password.' });
     }
 

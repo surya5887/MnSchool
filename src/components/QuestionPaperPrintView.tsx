@@ -38,6 +38,7 @@ const renderShape = (shape: any) => {
 };
 import type { QuestionPaperData } from '../services/examService';
 import BlockPrintRenderer from './BlockPrintRenderer';
+import { sanitizeHtml, htmlToPlainText } from '../utils/htmlSanitizer';
 
 interface QuestionPaperProps {
   paperData: QuestionPaperData;
@@ -57,35 +58,54 @@ const QuestionPaperPrintView: React.FC<QuestionPaperProps> = ({ paperData, onClo
       if (set) setSchoolSettings(set);
     }).catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (mode !== 'print') return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        window.print();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [mode]);
   
   // Find all unique Google fonts used in the paper
+  const SYSTEM_FONTS = new Set(['Arial', 'Helvetica', 'Times New Roman', 'Courier New', 'Verdana', 'Georgia', 'Palatino', 'Garamond', 'Bookman', 'Comic Sans MS', 'Trebuchet MS', 'Arial Black', 'Impact']);
   const usedFonts = new Set<string>();
+  const registerFont = (fontName?: string) => {
+    if (fontName && fontName !== 'inherit' && !SYSTEM_FONTS.has(fontName)) {
+      usedFonts.add(fontName);
+    }
+  };
+  registerFont((paperData as any).globalFontFamily);
+  registerFont(paperData.endTextFontFamily);
   if (paperData.sections) {
     paperData.sections.forEach(s => {
+      registerFont(s.sectionFontFamily);
       if (s.questions) {
-        s.questions.forEach(q => {
-          if (q.fontFamily && q.fontFamily !== 'inherit' && !['Arial', 'Helvetica', 'Times New Roman', 'Courier New', 'Verdana', 'Georgia', 'Palatino', 'Garamond', 'Bookman', 'Comic Sans MS', 'Trebuchet MS', 'Arial Black', 'Impact'].includes(q.fontFamily)) {
-            usedFonts.add(q.fontFamily);
-          }
-        });
+        s.questions.forEach(q => registerFont(q.fontFamily));
       }
     });
   }
-  const fontImports = Array.from(usedFonts).map(font => `@import url('https://fonts.googleapis.com/css2?family=${font.replace(/ /g, '+')}:wght@400;700&display=swap');`).join(' ');
+  const fontImports = Array.from(usedFonts).map(font => `@import url('https://fonts.googleapis.com/css2?family=${encodeURIComponent(font).replace(/%20/g, '+')}&display=swap');`).join(' ');
 
   const content = (
     <>
       <style>
         {`
           ${fontImports}
+          ${mode === 'print' ? `
           @media print {
-            .print-hide { display: none !important; }
+            #root { display: none !important; }
+            .print-hide, .no-print { display: none !important; }
             body, html { margin: 0 !important; padding: 0 !important; height: auto !important; background: white !important; }
             body * { visibility: hidden; }
-            .print-wrapper { position: absolute !important; left: 0 !important; top: 0 !important; margin: 0 !important; padding: 0 !important; overflow: visible !important; background: white !important; display: block !important; }
-            .print-wrapper * { visibility: visible; }
+            .paper-print-root { position: absolute !important; left: 0 !important; top: 0 !important; width: 100% !important; margin: 0 !important; padding: 0 !important; overflow: visible !important; background: white !important; display: block !important; }
+            .paper-print-root * { visibility: visible; }
             @page { 
-              margin: 15mm; 
+              margin: 10mm; 
               size: A4 portrait; 
               @bottom-center {
                 content: "Page " counter(page) " of " counter(pages);
@@ -96,17 +116,18 @@ const QuestionPaperPrintView: React.FC<QuestionPaperProps> = ({ paperData, onClo
             
             .paper-container {
               margin: 0 auto !important;
-              padding: 40px !important;
-              width: 800px !important;
-              max-width: 800px !important;
+              padding: 4mm !important;
+              width: 100% !important;
+              max-width: 100% !important;
               box-sizing: border-box !important;
-              page-break-after: always !important;
+              page-break-after: auto !important;
               height: auto !important;
-              min-height: 1130px !important;
+              min-height: auto !important;
               box-shadow: none !important;
               border: none !important;
             }
           }
+          ` : ''}
           
           @media screen {
             .paper-container {
@@ -221,30 +242,34 @@ const QuestionPaperPrintView: React.FC<QuestionPaperProps> = ({ paperData, onClo
           <hr style={{ border: 'none', borderTop: '2px solid #000', margin: '0 0 20px 0' }} />
 
                   {/* General Instructions */}
-          {paperData.generalInstructions && paperData.generalInstructions.length > 0 && (
-            <div 
-              style={{ 
-                marginBottom: '20px', 
-                cursor: isEditor ? 'pointer' : 'default',
-                outline: isEditor && selectedItem?.type === 'instructions' ? '2px solid #3b82f6' : 'none'
-              }}
-              onClick={(e) => {
-                if (isEditor) {
-                  e.stopPropagation();
-                  onItemClick?.({ type: 'instructions' } as any);
-                }
-              }}
-              onMouseEnter={(e: any) => { if (isEditor && selectedItem?.type !== 'instructions') e.currentTarget.style.outline = '2px dashed #cbd5e1'; }}
-              onMouseLeave={(e: any) => { if (isEditor && selectedItem?.type !== 'instructions') e.currentTarget.style.outline = 'none'; }}
-            >
-              <div style={{ fontWeight: 'bold', marginBottom: '8px' }}>General Instructions:</div>
-              <ul style={{ margin: 0, paddingLeft: '20px', lineHeight: '1.5' }}>
-                {paperData.generalInstructions.map((inst, idx) => (
-                  <li key={idx}>{inst}</li>
-                ))}
-              </ul>
-            </div>
-          )}
+          {(() => {
+            const validInstructions = (paperData.generalInstructions || []).filter(inst => inst && inst.trim() !== '');
+            if (validInstructions.length === 0) return null;
+            return (
+              <div 
+                style={{ 
+                  marginBottom: '20px', 
+                  cursor: isEditor ? 'pointer' : 'default',
+                  outline: isEditor && selectedItem?.type === 'instructions' ? '2px solid #3b82f6' : 'none'
+                }}
+                onClick={(e) => {
+                  if (isEditor) {
+                    e.stopPropagation();
+                    onItemClick?.({ type: 'instructions' } as any);
+                  }
+                }}
+                onMouseEnter={(e: any) => { if (isEditor && selectedItem?.type !== 'instructions') e.currentTarget.style.outline = '2px dashed #cbd5e1'; }}
+                onMouseLeave={(e: any) => { if (isEditor && selectedItem?.type !== 'instructions') e.currentTarget.style.outline = 'none'; }}
+              >
+                <div style={{ fontWeight: 'bold', marginBottom: '8px' }}>General Instructions:</div>
+                <ul style={{ margin: 0, paddingLeft: '20px', lineHeight: '1.5' }}>
+                  {validInstructions.map((inst, idx) => (
+                    <li key={idx}>{inst}</li>
+                  ))}
+                </ul>
+              </div>
+            );
+          })()}
 
         {/* Sections and Questions */}
         <div style={{ marginTop: '10px' }}>
@@ -342,7 +367,7 @@ const QuestionPaperPrintView: React.FC<QuestionPaperProps> = ({ paperData, onClo
                                       </React.Fragment>
                                     );
                                   })}
-                                
+                                <div style={{ clear: 'both' }} />
                               </div>
                             )}
 
@@ -363,7 +388,7 @@ const QuestionPaperPrintView: React.FC<QuestionPaperProps> = ({ paperData, onClo
                             )}
 
                             {q.blocks && q.blocks.length > 0 && (
-                              <BlockPrintRenderer blocks={q.blocks} />
+                              <BlockPrintRenderer blocks={q.blocks} hideMarks={true} />
                             )}
                           </>
                         );
@@ -388,26 +413,25 @@ const QuestionPaperPrintView: React.FC<QuestionPaperProps> = ({ paperData, onClo
                         return (
                           <tr key={qIdx} style={qStyle} {...qProps}>
                             <td colSpan={3} style={{ padding: '12px 0', fontWeight: 'bold' }}>
-                              <div dangerouslySetInnerHTML={{ __html: q.text.replace(/\n/g, '<br/>') }} />
+                              <div dangerouslySetInnerHTML={{ __html: sanitizeHtml(q.text).replace(/\n/g, '<br/>') }} />
                             </td>
                           </tr>
                         );
                       }
                       
-                      const currentQNum = qCounter++;
-                      const label = q.label !== undefined ? q.label : `Q${currentQNum}.`;
+                      const label = q.label !== undefined ? q.label : `Q${qCounter++}.`;
 
                       return (
                         <tr key={qIdx} style={qStyle} {...qProps}>
                           <td style={{ verticalAlign: 'top', width: '60px', padding: '8px 0', fontWeight: 'bold' }}>{label}</td>
-                          <td style={{ verticalAlign: 'top', padding: '8px 10px', textAlign: 'justify', whiteSpace: 'pre-wrap' }}>
+                          <td style={{ verticalAlign: 'top', padding: '8px 10px', textAlign: 'justify' }}>
                             {q.type === 'passage' ? (
                               <div style={{ border: '1px solid #000', padding: '12px', borderRadius: '4px', background: '#fdfdfd', marginBottom: '12px' }}>
-                                <div dangerouslySetInnerHTML={{ __html: q.text.replace(/\n/g, '<br/>') }} />
+                                <div dangerouslySetInnerHTML={{ __html: sanitizeHtml(q.text).replace(/\n/g, '<br/>') }} />
                               </div>
                             ) : (
-                              q.text?.trim() && !q.blocks?.some(b => b.type === 'kids_activity' && (b as any).instruction?.trim() === q.text?.trim()) ? (
-                                <div dangerouslySetInnerHTML={{ __html: q.text.replace(/\n/g, '<br/>') }} />
+                              htmlToPlainText(q.text).trim() && !q.blocks?.some(b => b.type === 'kids_activity' && (b as any).instruction?.trim() === htmlToPlainText(q.text).trim()) ? (
+                                <div dangerouslySetInnerHTML={{ __html: sanitizeHtml(q.text).replace(/\n/g, '<br/>') }} />
                               ) : null
                             )}
                             
@@ -431,7 +455,7 @@ const QuestionPaperPrintView: React.FC<QuestionPaperProps> = ({ paperData, onClo
                                     {q.fibStatements.map((stmt, stmtIdx) => (
                                       <div key={stmtIdx} style={{ display: 'flex', gap: '12px' }}>
                                         <span>{['(a)', '(b)', '(c)', '(d)', '(e)', '(f)', '(g)', '(h)', '(i)', '(j)', '(k)', '(l)', '(m)', '(n)', '(o)', '(p)', '(q)', '(r)', '(s)', '(t)', '(u)', '(v)', '(w)', '(x)', '(y)', '(z)'][stmtIdx] || `(${stmtIdx + 1})`}</span>
-                                        <span dangerouslySetInnerHTML={{ __html: stmt.replace(/\n/g, '<br/>') }} />
+                                        <span dangerouslySetInnerHTML={{ __html: sanitizeHtml(stmt).replace(/\n/g, '<br/>') }} />
                                       </div>
                                     ))}
                                   </div>
@@ -526,7 +550,7 @@ const QuestionPaperPrintView: React.FC<QuestionPaperProps> = ({ paperData, onClo
 
                             {q.type === 'tracing' && (
                               <div style={{ marginTop: '12px', display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: '0', borderTop: '1px solid #000', borderLeft: '1px solid #000' }}>
-                                {q.text.replace(/<[^>]*>?/gm, '').split('').filter(char => char.trim() !== '').map((char, cIdx) => (
+                                {htmlToPlainText(q.text).split('').filter(char => char.trim() !== '').map((char, cIdx) => (
                                   <div key={cIdx} style={{ 
                                     borderRight: '1px solid #000', 
                                     borderBottom: '1px solid #000', 
@@ -650,25 +674,55 @@ const QuestionPaperPrintView: React.FC<QuestionPaperProps> = ({ paperData, onClo
             </div>
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '30px' }}>
-            {[0, 1, 2, 3].map(colIdx => (
-              <div key={colIdx}>
-                {Array.from({ length: 15 }).map((_, rIdx) => {
-                  const qNum = colIdx * 15 + rIdx + 1;
-                  return (
-                    <div key={rIdx} style={{ display: 'flex', alignItems: 'center', marginBottom: '10px' }}>
-                      <div style={{ width: '30px', fontWeight: 'bold', fontSize: '13px' }}>{qNum}.</div>
-                      <div style={{ display: 'flex', gap: '8px' }}>
-                        {['A', 'B', 'C', 'D'].map(opt => (
-                          <div key={opt} style={{ width: '22px', height: '22px', borderRadius: '50%', border: '1px solid #000', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '10px', color: '#9ca3af' }}>{opt}</div>
-                        ))}
-                      </div>
-                    </div>
-                  );
-                })}
+          {(() => {
+            const allQuestions = (paperData.sections || []).flatMap(s => s.questions || []);
+            const objectiveQuestions = allQuestions.filter(
+              q => q.type === 'objective' || (q.blocks || []).some(b => b.type === 'mcq')
+            );
+            const totalNonInstruction = allQuestions.filter(q => q.type !== 'instruction').length;
+            const omrTotalQuestions = Math.max(
+              objectiveQuestions.length > 0 ? objectiveQuestions.length : totalNonInstruction,
+              10
+            );
+            const maxOptionCount = objectiveQuestions.reduce((max, q) => {
+              let qOpts = q.options?.length || 0;
+              if (q.blocks) {
+                q.blocks.forEach((b) => {
+                  if (b.type === 'mcq' && Array.isArray(b.options)) {
+                    qOpts = Math.max(qOpts, b.options.length);
+                  }
+                });
+              }
+              return Math.max(max, qOpts);
+            }, 4);
+            const clampedOptions = Math.min(8, Math.max(4, maxOptionCount));
+            const omrOptions = Array.from({ length: clampedOptions }, (_, idx) => String.fromCharCode(65 + idx));
+            const colCount = omrTotalQuestions <= 10 ? 1 : omrTotalQuestions <= 30 ? 2 : omrTotalQuestions <= 45 ? 3 : 4;
+            const rowsPerCol = Math.ceil(omrTotalQuestions / colCount);
+
+            return (
+              <div style={{ display: 'grid', gridTemplateColumns: `repeat(${colCount}, 1fr)`, gap: '24px' }}>
+                {Array.from({ length: colCount }).map((_, colIdx) => (
+                  <div key={colIdx}>
+                    {Array.from({ length: rowsPerCol }).map((__, rIdx) => {
+                      const qNum = colIdx * rowsPerCol + rIdx + 1;
+                      if (qNum > omrTotalQuestions) return null;
+                      return (
+                        <div key={rIdx} style={{ display: 'flex', alignItems: 'center', marginBottom: '10px' }}>
+                          <div style={{ width: '32px', fontWeight: 'bold', fontSize: '13px' }}>{qNum}.</div>
+                          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                            {omrOptions.map(opt => (
+                              <div key={opt} style={{ width: '22px', height: '22px', borderRadius: '50%', border: '1px solid #000', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '10px', color: '#9ca3af' }}>{opt}</div>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
+            );
+          })()}
 
           <div style={{ marginTop: '60px', display: 'flex', justifyContent: 'space-between', borderTop: '1px solid #000', paddingTop: '10px' }}>
             <div style={{ width: '200px', textAlign: 'center', borderTop: '1px dashed #666', paddingTop: '5px' }}>Signature of Candidate</div>
@@ -689,7 +743,7 @@ const QuestionPaperPrintView: React.FC<QuestionPaperProps> = ({ paperData, onClo
     }
 
   return createPortal(
-    <div className="print-wrapper" style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: '#e5e7eb', zIndex: 100000, overflowY: 'auto' }}>
+    <div className="print-wrapper paper-print-root" style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: '#e5e7eb', zIndex: 100000, overflowY: 'auto' }}>
       <div className="print-hide" style={{ background: 'white', padding: '16px 24px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1)', position: 'sticky', top: 0, zIndex: 10 }}>
         <button className="btn-secondary" onClick={onClose}>
           <ArrowLeft size={20} /> Back

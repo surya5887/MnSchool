@@ -47,6 +47,7 @@ const DEFAULT_MAX_STALE_MS = 12 * 60 * 60 * 1000; // 12 hours safety net
 let cachedSyncVersions: SyncVersionsMap | null = null;
 let cachedSyncVersionsAt = 0;
 let lastKnownServerTimeMs = 0;
+let cacheEpoch = 0;
 let syncVersionsInFlight: Promise<SyncVersionsMap> | null = null;
 let idbPromise: Promise<IDBDatabase | null> | null = null;
 
@@ -66,9 +67,16 @@ const openCacheDb = (): Promise<IDBDatabase | null> => {
         }
       };
       req.onsuccess = () => resolve(req.result);
-      req.onerror = () => resolve(null);
-      req.onblocked = () => resolve(null);
+      req.onerror = () => {
+        idbPromise = null;
+        resolve(null);
+      };
+      req.onblocked = () => {
+        idbPromise = null;
+        resolve(null);
+      };
     } catch {
+      idbPromise = null;
       resolve(null);
     }
   });
@@ -123,9 +131,12 @@ const deleteIdbRecord = async (key: string): Promise<void> => {
 };
 
 export const clearAllErpCache = async (): Promise<void> => {
+  cacheEpoch++;
   memCache.clear();
   cachedSyncVersions = null;
   cachedSyncVersionsAt = 0;
+  lastKnownServerTimeMs = 0;
+  inFlightRequests.clear();
   const database = await openCacheDb();
   if (!database) return;
   await new Promise<void>((resolve) => {
@@ -186,16 +197,18 @@ export const bumpSyncVersion = async (...domains: SyncDomain[]): Promise<number>
   for (const domain of domains) {
     patch[domain] = now;
   }
-  cachedSyncVersions = { ...(cachedSyncVersions || {}), ...(patch as SyncVersionsMap) };
-  cachedSyncVersionsAt = now;
 
   try {
-    patch.lastServerTime = serverTimestamp();
-    await setDoc(doc(db, 'schoolSettings', 'syncVersions'), patch, { merge: true });
-    if (lastKnownServerTimeMs > 0) {
-      lastKnownServerTimeMs = Math.max(lastKnownServerTimeMs, now);
-    }
+    await setDoc(
+      doc(db, 'schoolSettings', 'syncVersions'),
+      { ...patch, lastServerTime: serverTimestamp() },
+      { merge: true }
+    );
+    cachedSyncVersions = { ...(cachedSyncVersions || {}), ...(patch as SyncVersionsMap) };
+    cachedSyncVersionsAt = now;
   } catch (err) {
+    cachedSyncVersions = null;
+    cachedSyncVersionsAt = 0;
     console.warn('Failed to bump Firestore syncVersions:', err);
   }
   return now;
@@ -297,6 +310,7 @@ export const cachedFetch = async <T>(
   const inflight = inFlightRequests.get(inflightKey);
   if (inflight) return inflight as Promise<T>;
 
+  const startEpoch = cacheEpoch;
   const promise = (async () => {
     try {
       const versions = await getSyncVersions(forceRefresh);
@@ -304,6 +318,7 @@ export const cachedFetch = async <T>(
       const serverDelVer = options?.deleteDomain ? (versions[options.deleteDomain] ?? 0) : undefined;
       const result = await fetcher();
       const shouldCache =
+        startEpoch === cacheEpoch &&
         !(options?.skipEmptyArrayCache && Array.isArray(result) && result.length === 0);
       if (shouldCache) {
         await setCacheEntry(cacheKey, result, serverVer, {
@@ -372,6 +387,7 @@ export const deltaSyncSessionList = async <
   const inflight = inFlightRequests.get(inflightKey);
   if (inflight) return inflight as Promise<T[]>;
 
+  const startEpoch = cacheEpoch;
   const promise = (async () => {
     try {
       const canDeltaSync =
@@ -409,10 +425,12 @@ export const deltaSyncSessionList = async <
               }
             }
             const merged = Array.from(byId.values());
-            await setCacheEntry(cacheKey, merged, serverVer, {
-              deleteVersion: serverDelVer,
-              lastSyncAt: maxDocUpdatedAt,
-            });
+            if (startEpoch === cacheEpoch) {
+              await setCacheEntry(cacheKey, merged, serverVer, {
+                deleteVersion: serverDelVer,
+                lastSyncAt: maxDocUpdatedAt,
+              });
+            }
             return merged;
           }
         } catch (deltaErr) {
@@ -428,10 +446,12 @@ export const deltaSyncSessionList = async <
           syncCursor = item.updatedAt;
         }
       }
-      await setCacheEntry(cacheKey, fresh, serverVer, {
-        deleteVersion: serverDelVer,
-        lastSyncAt: syncCursor,
-      });
+      if (startEpoch === cacheEpoch) {
+        await setCacheEntry(cacheKey, fresh, serverVer, {
+          deleteVersion: serverDelVer,
+          lastSyncAt: syncCursor,
+        });
+      }
       return fresh;
     } finally {
       inFlightRequests.delete(inflightKey);

@@ -20,8 +20,12 @@ interface BlockCanvasProps {
 
 const BlockCanvas: React.FC<BlockCanvasProps> = ({ blocks, onChange, hideToolbar = false, onEditKidsBlock }) => {
   const addBlock = (type: PaperBlock['type']) => {
+    const uniqueId =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `blk_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
     const newBlock: any = {
-      id: Math.random().toString(36).substring(7),
+      id: uniqueId,
       type,
     };
 
@@ -110,7 +114,7 @@ const BlockCanvas: React.FC<BlockCanvasProps> = ({ blocks, onChange, hideToolbar
                   <input type="checkbox" checked={block.showMarks || false} onChange={(e) => updateBlock(block.id, { ...block, showMarks: e.target.checked })} /> Show Marks
                 </label>
                 {block.showMarks && (
-                  <input type="number" className="glass-input" style={{ width: '50px', padding: '4px' }} placeholder="E.g. 5" value={block.marks || ''} onChange={(e) => updateBlock(block.id, { ...block, marks: Number(e.target.value) })} />
+                  <input type="number" step="0.5" min="0" className="glass-input" style={{ width: '58px', padding: '4px' }} placeholder="E.g. 5" value={block.marks ?? ''} onChange={(e) => updateBlock(block.id, { ...block, marks: e.target.value === '' ? undefined : Number(e.target.value) })} />
                 )}
               </div>
 
@@ -167,9 +171,22 @@ const BlockCanvas: React.FC<BlockCanvasProps> = ({ blocks, onChange, hideToolbar
                 </div>
               );
             })()}
-            {['marks_box'].includes(block.type) && (
-              <div style={{ padding: '16px', textAlign: 'center', color: 'var(--text-muted)' }}>
-                {block.type} editor coming soon...
+            {block.type === 'marks_box' && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+                <label style={{ fontWeight: 600, fontSize: '0.9rem', color: 'var(--text-main)' }}>
+                  Marks Distribution Label:
+                </label>
+                <input
+                  type="text"
+                  className="glass-input"
+                  style={{ maxWidth: '220px' }}
+                  placeholder="e.g. [1x5=5] or (5 x 1 = 5)"
+                  value={(block as any).text || ''}
+                  onChange={(e) => updateBlock(block.id, { ...block, text: e.target.value } as any)}
+                />
+                <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+                  Printed right-aligned as a compact marks badge.
+                </span>
               </div>
             )}
           </div>
@@ -178,14 +195,15 @@ const BlockCanvas: React.FC<BlockCanvasProps> = ({ blocks, onChange, hideToolbar
 
       {!hideToolbar && (
       <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', marginTop: '16px', padding: '16px', border: '2px dashed var(--glass-border)', borderRadius: '12px', justifyContent: 'center' }}>
-        <button className="btn-secondary" onClick={() => addBlock('header')}>+ Header</button>
-        <button className="btn-secondary" onClick={() => addBlock('text')}>+ Text/Math</button>
-        <button className="btn-secondary" onClick={() => addBlock('mcq')}>+ MCQ</button>
-        <button className="btn-secondary" onClick={() => addBlock('match')}>+ Match</button>
-        <button className="btn-secondary" onClick={() => addBlock('table')}>+ Table/Grid</button>
-        <button className="btn-secondary" onClick={() => addBlock('image_group')}>+ Images</button>
-        <button className="btn-secondary" onClick={() => addBlock('word_bank')}>+ Word Bank</button>
-        <button className="btn-secondary" onClick={() => addBlock('split_column')}>+ Split Columns</button>
+        <button type="button" className="btn-secondary" onClick={() => addBlock('header')}>+ Header</button>
+        <button type="button" className="btn-secondary" onClick={() => addBlock('text')}>+ Text/Math</button>
+        <button type="button" className="btn-secondary" onClick={() => addBlock('mcq')}>+ MCQ</button>
+        <button type="button" className="btn-secondary" onClick={() => addBlock('match')}>+ Match</button>
+        <button type="button" className="btn-secondary" onClick={() => addBlock('table')}>+ Table/Grid</button>
+        <button type="button" className="btn-secondary" onClick={() => addBlock('image_group')}>+ Images</button>
+        <button type="button" className="btn-secondary" onClick={() => addBlock('word_bank')}>+ Word Bank</button>
+        <button type="button" className="btn-secondary" onClick={() => addBlock('marks_box')}>+ Marks Box</button>
+        <button type="button" className="btn-secondary" onClick={() => addBlock('split_column')}>+ Split Columns</button>
       </div>
       )}
     </div>

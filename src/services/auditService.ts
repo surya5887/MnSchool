@@ -20,6 +20,13 @@ let cachedAuditLogs: AuditLogData[] | null = null;
 let cachedAuditLimit = 0;
 let cachedAuditAt = 0;
 
+export const clearAuditCache = () => {
+  cachedAuditLogs = null;
+  cachedAuditLimit = 0;
+  cachedAuditAt = 0;
+  cachedIpInfo = '';
+};
+
 export interface AuditLogData {
   id?: string;
   user: string;
@@ -32,10 +39,18 @@ export interface AuditLogData {
 
 let cachedIpInfo = '';
 export const getClientInfo = async (): Promise<string> => {
-  if (cachedIpInfo) return cachedIpInfo;
+  const liveGps = (window as any).latestLocation || (() => {
+    try { return localStorage.getItem('mn_last_location'); } catch { return null; }
+  })();
+  if (liveGps) {
+    (window as any).latestLocation = liveGps;
+  }
+  if (cachedIpInfo && (!liveGps || cachedIpInfo.includes(String(liveGps)))) {
+    return cachedIpInfo;
+  }
   try {
     const sessionCached = sessionStorage.getItem('mn_client_info_cache');
-    if (sessionCached) {
+    if (sessionCached && (!liveGps || sessionCached.includes(String(liveGps)))) {
       cachedIpInfo = sessionCached;
       return sessionCached;
     }
@@ -115,9 +130,7 @@ export const getClientInfo = async (): Promise<string> => {
       try { sessionStorage.setItem('mn_client_info_cache', cachedIpInfo); } catch {}
       return cachedIpInfo;
     } catch {
-      cachedIpInfo = `${fullDevice} | Unknown Location`;
-      try { sessionStorage.setItem('mn_client_info_cache', cachedIpInfo); } catch {}
-      return cachedIpInfo;
+      return `${fullDevice} | Unknown Location`;
     }
   }
 };
@@ -203,7 +216,7 @@ export const getAuditLogs = async (maxLimit: number = 50, forceRefresh = false):
         query(collection(db, AUDIT_COLLECTION), orderBy('time', 'desc'), limit(1))
       );
       const topDocId = topSnap.docs[0]?.id;
-      if (!topDocId || topDocId === cachedAuditLogs[0]?.id) {
+      if (topDocId && topDocId === cachedAuditLogs[0]?.id) {
         cachedAuditAt = Date.now();
         return cachedAuditLogs.slice(0, maxLimit);
       }

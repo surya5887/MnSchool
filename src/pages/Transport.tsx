@@ -4,16 +4,21 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { Bus, MapPin, Users, Plus, AlertCircle, Trash2, Edit, Save, X, Phone, CheckCircle2, TrendingDown, IndianRupee, FileText, UserCircle2 } from 'lucide-react';
 import Modal from '../components/Modal';
 import { getVehicles, addVehicle, updateVehicle, deleteVehicle, logTransportExpense, type VehicleData } from '../services/transportService';
-import { getStudents, type StudentData } from '../services/studentService';
+import { getStudents, updateStudent, type StudentData } from '../services/studentService';
 import { getClasses, type ClassData } from '../services/classService';
 import { getTransactions, deleteTransaction, updateTransaction, type TransactionData } from '../services/financeService';
+import { pickStudentPhone } from '../lib/whatsappPhone';
 import toast from 'react-hot-toast';
+
+const normalizeRoute = (r?: string) => String(r || '').trim().toLowerCase();
 
 const Transport: React.FC = () => {
   const [vehicles, setVehicles] = useState<VehicleData[]>([]);
   const [students, setStudents] = useState<StudentData[]>([]);
+  const [allSessionStudents, setAllSessionStudents] = useState<StudentData[]>([]);
   const [classes, setClasses] = useState<ClassData[]>([]);
   const [transactions, setTransactions] = useState<TransactionData[]>([]);
+  const [ledgerSession, setLedgerSession] = useState<string>('');
   const [loading, setLoading] = useState(true);
   
   // Tabs
@@ -42,7 +47,8 @@ const Transport: React.FC = () => {
   const [isLoggingExpense, setIsLoggingExpense] = useState(false);
   const [isDeletingTxn, setIsDeletingTxn] = useState(false);
   const [isEditingTxn, setIsEditingTxn] = useState(false);
-  const [deletingVehicleId, setDeletingVehicleId] = useState<string | null>(null);
+  const [deletingVehicle, setDeletingVehicle] = useState<VehicleData | null>(null);
+  const [isDeletingVehicle, setIsDeletingVehicle] = useState(false);
 
   const handleDeleteTxn = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -98,26 +104,33 @@ const Transport: React.FC = () => {
   };
 
   const [expenseForm, setExpenseForm] = useState({
-    vehicleId: '', amount: '' as any, category: 'Transport Fuel' as 'Transport Fuel' | 'Transport Maintenance' | 'Driver Salary', description: ''
+    vehicleId: '',
+    amount: '' as any,
+    category: 'Transport Fuel' as 'Transport Fuel' | 'Transport Maintenance' | 'Driver Salary',
+    description: '',
+    date: new Date().toLocaleDateString('en-CA'),
   });
 
   const fetchData = async () => {
     setLoading(true);
     try {
-      const [v, s, c, t] = await Promise.all([
+      const [v, s, allS, c, t] = await Promise.all([
         getVehicles(),
         getStudents(),
+        getStudents({ session: 'ALL' }),
         getClasses(),
-        getTransactions({ type: 'Expense' })
+        getTransactions({ type: 'Expense', ...(ledgerSession === 'ALL' ? { session: 'ALL' } : {}) })
       ]);
       setVehicles(v);
       setStudents(s.filter(stu => stu.status === 'Active' || !stu.status));
+      setAllSessionStudents(allS);
       setClasses(c);
       
       const transportTxns = t.filter(txn => (txn.category || '').includes('Transport') || txn.category === 'Driver Salary');
       setTransactions(transportTxns);
     } catch (error) {
       console.error("Error fetching transport data", error);
+      toast.error('Failed to load transport fleet data.');
     } finally {
       setLoading(false);
     }
@@ -125,20 +138,55 @@ const Transport: React.FC = () => {
 
   useEffect(() => {
     fetchData();
-  }, []);
+  }, [ledgerSession]);
 
   const handleSaveVehicle = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSavingVehicle) return;
+    const cleanRoute = vehicleForm.route.trim();
+    const cleanVehNo = vehicleForm.vehicleNo.trim().toUpperCase();
+    const cleanDriver = vehicleForm.driverName.trim();
+    if (!cleanRoute || normalizeRoute(cleanRoute) === 'not required') {
+      toast.error('Please enter a valid route name (cannot be "Not Required").');
+      return;
+    }
+    if (!cleanVehNo) {
+      toast.error('Vehicle number is required.');
+      return;
+    }
+    const dupVeh = vehicles.find(
+      v => v.id !== editingId && (normalizeRoute(v.vehicleNo) === normalizeRoute(cleanVehNo) || normalizeRoute(v.route) === normalizeRoute(cleanRoute))
+    );
+    if (dupVeh) {
+      toast.error(
+        normalizeRoute(dupVeh.vehicleNo) === normalizeRoute(cleanVehNo)
+          ? `Vehicle "${cleanVehNo}" already exists.`
+          : `Route "${cleanRoute}" is already assigned to ${dupVeh.vehicleNo}.`
+      );
+      return;
+    }
     setIsSavingVehicle(true);
     try {
       const normalizedVehicle = {
         ...vehicleForm,
-        capacity: Math.max(0, Number(vehicleForm.capacity) || 0),
+        route: cleanRoute,
+        vehicleNo: cleanVehNo,
+        driverName: cleanDriver,
+        driverPhone: vehicleForm.driverPhone.trim(),
+        capacity: Math.max(1, Number(vehicleForm.capacity) || 1),
         monthlyFee: Math.max(0, Math.round((Number(vehicleForm.monthlyFee) || 0) * 100) / 100),
       };
       if (editingId) {
+        const prevVehicle = vehicles.find(v => v.id === editingId);
         await updateVehicle(editingId, normalizedVehicle);
+        if (prevVehicle && prevVehicle.route && normalizeRoute(prevVehicle.route) !== normalizeRoute(normalizedVehicle.route)) {
+          const affected = allSessionStudents.filter(s => s.id && normalizeRoute(s.transportRoute) === normalizeRoute(prevVehicle.route));
+          if (affected.length > 0) {
+            await Promise.all(
+              affected.map(s => updateStudent(s.id!, { transportRoute: normalizedVehicle.route }))
+            );
+          }
+        }
       } else {
         await addVehicle(normalizedVehicle);
       }
@@ -164,7 +212,14 @@ const Transport: React.FC = () => {
     if (!v) return toast.error('Selected vehicle not found');
     setIsLoggingExpense(true);
     try {
-      await logTransportExpense(v.id!, v.vehicleNo, Math.round(amt * 100) / 100, expenseForm.category, expenseForm.description, new Date().toLocaleDateString('en-CA'));
+      await logTransportExpense(
+        v.id!,
+        v.vehicleNo,
+        Math.round(amt * 100) / 100,
+        expenseForm.category,
+        expenseForm.description.trim(),
+        expenseForm.date || new Date().toLocaleDateString('en-CA')
+      );
       setIsExpenseModalOpen(false);
       toast.success('Expense logged successfully to Master Ledger!');
       fetchData();
@@ -176,27 +231,50 @@ const Transport: React.FC = () => {
     }
   };
 
-  const handleDelete = async (id: string) => {
-    if (deletingVehicleId === id) return;
-    if (window.confirm("Are you sure you want to delete this vehicle/route?")) {
-      setDeletingVehicleId(id);
-      try {
-        await deleteVehicle(id);
-        toast.success('Vehicle deleted');
-        fetchData();
-      } catch (err) {
-        console.error('Error deleting vehicle:', err);
-        toast.error('Failed to delete vehicle');
-      } finally {
-        setDeletingVehicleId(null);
+  const handleOpenDeleteVehicle = (vehicle: VehicleData) => {
+    setDeletingVehicle(vehicle);
+    setAdminPassword('');
+    setPasswordError('');
+  };
+
+  const confirmDeleteVehicle = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!deletingVehicle || !deletingVehicle.id || isDeletingVehicle) return;
+    const assignedCount = allSessionStudents.filter(
+      s => s.status !== 'Inactive' && normalizeRoute(s.transportRoute) === normalizeRoute(deletingVehicle.route)
+    ).length;
+    if (assignedCount > 0) {
+      setPasswordError(`Cannot delete: ${assignedCount} active student(s) are assigned to route "${deletingVehicle.route}". Unassign or move them first.`);
+      return;
+    }
+    setIsDeletingVehicle(true);
+    try {
+      const isValid = await verifyAdminPassword(adminPassword);
+      if (!isValid) {
+        setPasswordError('Incorrect admin password.');
+        return;
       }
+      await deleteVehicle(deletingVehicle.id);
+      toast.success('Vehicle deleted');
+      setDeletingVehicle(null);
+      setAdminPassword('');
+      setPasswordError('');
+      fetchData();
+    } catch (err) {
+      console.error('Error deleting vehicle:', err);
+      toast.error('Failed to delete vehicle');
+    } finally {
+      setIsDeletingVehicle(false);
     }
   };
 
-  const studentsOnTransport = useMemo(() => students.filter(s => s.transportRoute && s.transportRoute !== 'Not Required'), [students]);
+  const studentsOnTransport = useMemo(
+    () => students.filter(s => s.transportRoute && normalizeRoute(s.transportRoute) !== 'not required' && normalizeRoute(s.transportRoute) !== ''),
+    [students]
+  );
   const totalMonthlyRevenue = useMemo(() => {
     const sum = studentsOnTransport.reduce((acc, s) => {
-      const routeVehicle = vehicles.find(v => v.route === s.transportRoute);
+      const routeVehicle = vehicles.find(v => normalizeRoute(v.route) === normalizeRoute(s.transportRoute));
       return acc + (Number(routeVehicle?.monthlyFee) || 0);
     }, 0);
     return Math.round(sum * 100) / 100;
@@ -206,7 +284,7 @@ const Transport: React.FC = () => {
 
   return (
     <div style={{ animation: 'fadeIn 0.5s ease-in-out' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '24px' }}>
+      <div className="flex-responsive" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '24px', gap: '16px', flexWrap: 'wrap' }}>
         <div>
           <h1 className="page-title" style={{ display: 'flex', alignItems: 'center', gap: '12px', fontSize: '2.4rem' }}>
             <div style={{ background: 'linear-gradient(135deg, #a855f7 0%, #ec4899 100%)', padding: '12px', borderRadius: '16px', color: 'white', display: 'flex', boxShadow: '0 8px 15px rgba(236,72,153,0.3)' }}>
@@ -216,8 +294,8 @@ const Transport: React.FC = () => {
           </h1>
           <p className="page-subtitle" style={{ fontSize: '1.1rem', marginTop: '8px' }}>Manage school buses, assigned routes, fees, and expenditures.</p>
         </div>
-        <div style={{ display: 'flex', gap: '12px' }}>
-          <button className="btn-secondary hover-scale" onClick={() => { setExpenseForm({ vehicleId: '', amount: '' as any, category: 'Transport Fuel', description: '' }); setIsExpenseModalOpen(true); }} style={{ padding: '10px 20px', display: 'flex', alignItems: 'center', gap: '8px', background: 'var(--glass-bg)', borderRadius: '12px' }}>
+        <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
+          <button className="btn-secondary hover-scale" onClick={() => { setExpenseForm({ vehicleId: '', amount: '' as any, category: 'Transport Fuel', description: '', date: new Date().toLocaleDateString('en-CA') }); setIsExpenseModalOpen(true); }} style={{ padding: '10px 20px', display: 'flex', alignItems: 'center', gap: '8px', background: 'var(--glass-bg)', borderRadius: '12px' }}>
             <TrendingDown size={18} color="var(--danger)" /> Log Expense
           </button>
           <button className="btn-primary hover-scale" onClick={() => { setEditingId(null); setVehicleForm({ vehicleNo: '', route: '', driverName: '', driverPhone: '', capacity: '' as any, monthlyFee: '' as any, status: 'Running' }); setIsVehicleModalOpen(true); }} style={{ padding: '10px 20px', display: 'flex', alignItems: 'center', gap: '8px', borderRadius: '12px', background: 'linear-gradient(135deg, #3b82f6 0%, #6366f1 100%)', border: 'none' }}>
@@ -227,7 +305,7 @@ const Transport: React.FC = () => {
       </div>
 
       {/* KPI Cards */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '20px', marginBottom: '32px' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(240px, 100%), 1fr))', gap: '20px', marginBottom: '32px' }}>
         <div className="glass-panel" style={{ display: 'flex', alignItems: 'center', gap: '20px', borderLeft: '4px solid #3b82f6' }}>
           <div style={{ background: '#eff6ff', padding: '16px', borderRadius: '50%' }}><Bus size={28} color="#3b82f6" /></div>
           <div>
@@ -239,7 +317,7 @@ const Transport: React.FC = () => {
           <div style={{ background: '#ecfdf5', padding: '16px', borderRadius: '50%' }}><MapPin size={28} color="#10b981" /></div>
           <div>
             <div style={{ fontSize: '0.9rem', color: 'var(--text-muted)', fontWeight: 600 }}>Active Routes</div>
-            <div style={{ fontSize: '1.8rem', fontWeight: 700, color: 'var(--text-main)' }}>{new Set(vehicles.map(v => v.route)).size}</div>
+            <div style={{ fontSize: '1.8rem', fontWeight: 700, color: 'var(--text-main)' }}>{new Set(vehicles.map(v => normalizeRoute(v.route)).filter(Boolean)).size}</div>
           </div>
         </div>
         <div className="glass-panel" style={{ display: 'flex', alignItems: 'center', gap: '20px', borderLeft: '4px solid #f59e0b' }}>
@@ -275,13 +353,13 @@ const Transport: React.FC = () => {
       </div>
 
       {activeTab === 'fleet' ? (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(350px, 1fr))', gap: '24px' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(350px, 100%), 1fr))', gap: '24px' }}>
           {vehicles.length === 0 ? (
             <div className="glass-panel" style={{ gridColumn: '1 / -1', padding: '40px', textAlign: 'center', color: 'var(--text-muted)' }}>
               No vehicles added yet. Click "Add New Vehicle" to setup transport routes.
             </div>
           ) : vehicles.map(vehicle => {
-            const routeStudents = students.filter(s => s.transportRoute === vehicle.route);
+            const routeStudents = students.filter(s => normalizeRoute(s.transportRoute) === normalizeRoute(vehicle.route));
             const occupancyRatio = routeStudents.length / (vehicle.capacity || 1);
             
             return (
@@ -348,7 +426,7 @@ const Transport: React.FC = () => {
                     <button onClick={() => { setVehicleForm({ vehicleNo: vehicle.vehicleNo, route: vehicle.route, driverName: vehicle.driverName, driverPhone: vehicle.driverPhone, capacity: vehicle.capacity, monthlyFee: vehicle.monthlyFee, status: vehicle.status }); setEditingId(vehicle.id!); setIsVehicleModalOpen(true); }} className="btn-secondary" style={{ padding: '8px', borderRadius: '8px' }} title="Edit Vehicle">
                       <Edit size={16} />
                     </button>
-                    <button onClick={() => handleDelete(vehicle.id!)} disabled={deletingVehicleId === vehicle.id} className="btn-secondary" style={{ padding: '8px', borderRadius: '8px', color: 'var(--danger)', background: '#fee2e2', borderColor: '#fca5a5', opacity: deletingVehicleId === vehicle.id ? 0.6 : 1 }} title="Delete Vehicle">
+                    <button onClick={() => handleOpenDeleteVehicle(vehicle)} className="btn-secondary" style={{ padding: '8px', borderRadius: '8px', color: 'var(--danger)', background: '#fee2e2', borderColor: '#fca5a5' }} title="Delete Vehicle">
                       <Trash2 size={16} />
                     </button>
                   </div>
@@ -359,15 +437,26 @@ const Transport: React.FC = () => {
         </div>
       ) : (
         <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} className="glass-panel" style={{ padding: 0, overflow: 'hidden' }}>
-          <div style={{ padding: '24px', borderBottom: '1px solid var(--glass-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'rgba(255,255,255,0.4)' }}>
+          <div style={{ padding: '24px', borderBottom: '1px solid var(--glass-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'rgba(255,255,255,0.4)', flexWrap: 'wrap', gap: '12px' }}>
             <div>
               <h3 style={{ margin: 0, color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <TrendingDown size={20} color="#ef4444" /> Transport Ledger (Expenses)
               </h3>
               <p style={{ margin: '4px 0 0 0', fontSize: '0.9rem', color: 'var(--text-muted)' }}>All fuel, maintenance, and salary expenses linked to Master Ledger.</p>
             </div>
-            <div style={{ fontSize: '1.2rem', fontWeight: 700, color: '#ef4444' }}>
-              Total: ₹{(Math.round(transactions.reduce((acc, curr) => acc + (Number(curr.amount) || 0), 0) * 100) / 100).toLocaleString()}
+            <div style={{ display: 'flex', alignItems: 'center', gap: '16px', flexWrap: 'wrap' }}>
+              <select
+                className="glass-input"
+                style={{ width: 'auto', padding: '6px 12px', fontSize: '0.9rem' }}
+                value={ledgerSession}
+                onChange={(e) => setLedgerSession(e.target.value)}
+              >
+                <option value="">Active Session Only</option>
+                <option value="ALL">All Sessions</option>
+              </select>
+              <div style={{ fontSize: '1.2rem', fontWeight: 700, color: '#ef4444' }}>
+                Total: ₹{(Math.round(transactions.reduce((acc, curr) => acc + (Number(curr.amount) || 0), 0) * 100) / 100).toLocaleString()}
+              </div>
             </div>
           </div>
           <div style={{ overflowX: 'auto' }}>
@@ -450,10 +539,10 @@ const Transport: React.FC = () => {
                 <button onClick={() => setViewStudentsForRoute(null)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)' }}><X size={20} /></button>
               </div>
               <div style={{ overflowY: 'auto', padding: '16px 0', flex: 1 }}>
-                {students.filter(s => s.transportRoute === viewStudentsForRoute).length === 0 ? (
+                {students.filter(s => normalizeRoute(s.transportRoute) === normalizeRoute(viewStudentsForRoute)).length === 0 ? (
                   <div style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '24px' }}>No students assigned to this route.</div>
                 ) : (
-                  students.filter(s => s.transportRoute === viewStudentsForRoute).map((student, i) => (
+                  students.filter(s => normalizeRoute(s.transportRoute) === normalizeRoute(viewStudentsForRoute)).map((student, i) => (
                     <div key={student.id} style={{ padding: '16px 20px', borderBottom: '1px solid var(--glass-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
                         <div style={{ width: '32px', height: '32px', borderRadius: '50%', background: 'linear-gradient(135deg, #e0e7ff 0%, #c7d2fe 100%)', color: '#4f46e5', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 600, fontSize: '0.9rem' }}>
@@ -466,7 +555,7 @@ const Transport: React.FC = () => {
                       </div>
                       <div style={{ textAlign: 'right' }}>
                         <div style={{ fontSize: '0.85rem', color: 'var(--primary-color)', background: 'var(--glass-bg)', padding: '4px 8px', borderRadius: '12px', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                          <Phone size={12}/> {student.phone || student.parentPhone || 'N/A'}
+                          <Phone size={12}/> {pickStudentPhone(student) || 'N/A'}
                         </div>
                       </div>
                     </div>
@@ -491,7 +580,7 @@ const Transport: React.FC = () => {
             </div>
             <div>
               <label style={{ display: 'block', marginBottom: '8px', fontWeight: 600 }}>Max Capacity *</label>
-              <input type="number" value={vehicleForm.capacity} onChange={e => setVehicleForm({...vehicleForm, capacity: e.target.value === '' ? '' as any : Number(e.target.value)})} className="glass-input" required style={{ background: '#f8fafc' }} />
+              <input type="number" min="1" value={vehicleForm.capacity} onChange={e => setVehicleForm({...vehicleForm, capacity: e.target.value === '' ? '' as any : Math.max(1, Number(e.target.value))})} className="glass-input" required style={{ background: '#f8fafc' }} />
             </div>
             <div>
               <label style={{ display: 'block', marginBottom: '8px', fontWeight: 600 }}>Driver Name *</label>
@@ -503,7 +592,7 @@ const Transport: React.FC = () => {
             </div>
             <div>
               <label style={{ display: 'block', marginBottom: '8px', fontWeight: 600 }}>Monthly Fee (₹) *</label>
-              <input type="number" value={vehicleForm.monthlyFee} onChange={e => setVehicleForm({...vehicleForm, monthlyFee: e.target.value === '' ? '' as any : Number(e.target.value)})} className="glass-input" required placeholder="e.g. 1500" style={{ background: '#f8fafc' }} />
+              <input type="number" min="0" value={vehicleForm.monthlyFee} onChange={e => setVehicleForm({...vehicleForm, monthlyFee: e.target.value === '' ? '' as any : Math.max(0, Number(e.target.value))})} className="glass-input" required placeholder="e.g. 1500" style={{ background: '#f8fafc' }} />
             </div>
             <div>
               <label style={{ display: 'block', marginBottom: '8px', fontWeight: 600 }}>Status</label>
@@ -544,8 +633,12 @@ const Transport: React.FC = () => {
               <input type="number" value={expenseForm.amount} onChange={e => setExpenseForm({...expenseForm, amount: e.target.value === '' ? '' as any : Number(e.target.value)})} className="glass-input" required min="1" placeholder="e.g. 2000" style={{ background: '#f8fafc' }} />
             </div>
             <div>
-              <label style={{ display: 'block', marginBottom: '8px', fontWeight: 600 }}>Description</label>
+              <label style={{ display: 'block', marginBottom: '8px', fontWeight: 600 }}>Description *</label>
               <input type="text" value={expenseForm.description} onChange={e => setExpenseForm({...expenseForm, description: e.target.value})} className="glass-input" required placeholder="e.g. 50L Diesel / Tyre replacement" style={{ background: '#f8fafc' }} />
+            </div>
+            <div>
+              <label style={{ display: 'block', marginBottom: '8px', fontWeight: 600 }}>Date *</label>
+              <input type="date" value={expenseForm.date} onChange={e => setExpenseForm({...expenseForm, date: e.target.value})} className="glass-input" required style={{ background: '#f8fafc' }} />
             </div>
           </div>
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px' }}>
@@ -570,6 +663,36 @@ const Transport: React.FC = () => {
             <button type="submit" disabled={isDeletingTxn} className="btn-primary" style={{ background: 'var(--danger)', border: 'none' }}>{isDeletingTxn ? 'Deleting...' : 'Delete Entry'}</button>
           </div>
         </form>
+      </Modal>
+
+      <Modal isOpen={!!deletingVehicle} onClose={() => { setDeletingVehicle(null); setAdminPassword(''); setPasswordError(''); }} title={`Delete Vehicle ${deletingVehicle?.vehicleNo || ''}`}>
+        {deletingVehicle && (() => {
+          const assignedCount = allSessionStudents.filter(
+            s => s.status !== 'Inactive' && normalizeRoute(s.transportRoute) === normalizeRoute(deletingVehicle.route)
+          ).length;
+          return (
+            <form onSubmit={confirmDeleteVehicle}>
+              {assignedCount > 0 ? (
+                <div style={{ marginBottom: '16px', color: 'var(--danger)', background: '#fee2e2', padding: '12px', borderRadius: '8px', fontSize: '0.9rem', fontWeight: 500 }}>
+                  Blocked: <strong>{assignedCount}</strong> active student(s) are assigned to route &quot;{deletingVehicle.route}&quot;. Please change their route in Student Profile before deleting.
+                </div>
+              ) : (
+                <div style={{ marginBottom: '16px', color: 'var(--danger)', background: '#fee2e2', padding: '12px', borderRadius: '8px', fontSize: '0.9rem' }}>
+                  Warning: Permanently delete route <strong>{deletingVehicle.route}</strong> ({deletingVehicle.vehicleNo})?
+                </div>
+              )}
+              <div>
+                <label style={{ display: 'block', marginBottom: '8px', fontWeight: 600 }}>Admin Password *</label>
+                <input required disabled={assignedCount > 0} type="password" className="glass-input" value={adminPassword} onChange={e => setAdminPassword(e.target.value)} placeholder="Enter admin password" />
+                {passwordError && <p style={{ color: 'var(--danger)', fontSize: '0.8rem', marginTop: '4px' }}>{passwordError}</p>}
+              </div>
+              <div style={{ display: 'flex', gap: '12px', marginTop: '16px', justifyContent: 'flex-end' }}>
+                <button type="button" onClick={() => { setDeletingVehicle(null); setAdminPassword(''); setPasswordError(''); }} className="btn-secondary">Cancel</button>
+                <button type="submit" disabled={isDeletingVehicle || assignedCount > 0} className="btn-primary" style={{ background: 'var(--danger)', border: 'none', opacity: assignedCount > 0 ? 0.5 : 1 }}>{isDeletingVehicle ? 'Deleting...' : 'Delete Vehicle'}</button>
+              </div>
+            </form>
+          );
+        })()}
       </Modal>
 
       <Modal isOpen={isEditTxnModalOpen} onClose={() => { setIsEditTxnModalOpen(false); setEditTxnData(null); setAdminPassword(''); setPasswordError(''); }} title="Edit Transaction">

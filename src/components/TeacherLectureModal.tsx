@@ -68,13 +68,19 @@ export const TeacherLectureModal: React.FC<TeacherLectureModalProps> = ({
       if (!doesEntryMatchTeacher(entry, teacherName, teacherId, aliasFilter)) return;
 
       const cls = classMap.get(entry.classId);
-      const classLabel = cls
-        ? `${cls.className}${cls.sections?.length ? ` (${cls.sections.join(', ')})` : ''}`
-        : entry.classId;
+      if (!cls) return; // Ignore deleted / past-session classes not in active session
+      const classLabel = `${cls.className}${cls.sections?.length ? ` (${cls.sections.join(', ')})` : ''}`;
 
       const struct = structures[entry.classId];
+      if (struct?.days) {
+        const dayObj = struct.days.find((d: any) =>
+          (typeof d === 'string' ? d : d?.name)?.toLowerCase() === (entry.day || '').toLowerCase()
+        );
+        if (dayObj && typeof dayObj === 'object' && dayObj.isHoliday) return;
+      }
       const slots = struct?.periods || DEFAULT_LECTURE_SLOTS;
       const slotObj = slots[entry.periodIndex];
+      if (slotObj?.isBreak) return;
       const lectureLabel = formatLectureLabel(slotObj?.name || '', entry.periodIndex);
 
       if (entry.periodIndex > maxIdx) maxIdx = entry.periodIndex;
@@ -124,31 +130,48 @@ export const TeacherLectureModal: React.FC<TeacherLectureModalProps> = ({
         ? [todayName]
         : [selectedDay];
 
-  // Collect global lecture headers (using the first available class structure as reference timing, or fallback defaults)
-  const firstStructureSlots = Object.values(structures)[0]?.periods || DEFAULT_LECTURE_SLOTS;
+  // Collect global lecture headers aligned accurately across active class structures
+  const activeClassStructures = classes
+    .map((c) => (c.id ? structures[c.id] : undefined))
+    .filter((s): s is TimetableStructure => Boolean(s && Array.isArray(s.periods) && s.periods.length > 0));
   const nonBreakColumns: { index: number; label: string }[] = [];
   for (let i = 0; i <= maxLectureIndex; i++) {
-    const slot = firstStructureSlots[i];
-    if (slot?.isBreak) continue;
-    nonBreakColumns.push({
-      index: i,
-      label: formatLectureLabel(slot?.name || '', i),
-    });
-  }
+    const matchedAtIndex = allLectures.filter((l) => l.lectureIndex === i);
+    const activeSlotsAtIndex = activeClassStructures
+      .map((s) => s.periods[i])
+      .filter((p): p is { name: string; isBreak: boolean } => Boolean(p));
 
-  // Ensure any assigned lectureIndex that happened to sit on a slot index is included cleanly
-  allLectures.forEach((l) => {
-    if (!nonBreakColumns.some((c) => c.index === l.lectureIndex)) {
-      nonBreakColumns.push({
-        index: l.lectureIndex,
-        label: `Lecture ${l.lectureIndex + 1}`,
-      });
-    }
-  });
+    const hasNonBreakActiveSlot =
+      activeSlotsAtIndex.length > 0
+        ? activeSlotsAtIndex.some((p) => !p.isBreak)
+        : !DEFAULT_LECTURE_SLOTS[i]?.isBreak;
+
+    if (matchedAtIndex.length === 0 && !hasNonBreakActiveSlot) continue;
+
+    const distinctLabels = Array.from(
+      new Set(
+        matchedAtIndex.length > 0
+          ? matchedAtIndex.map((m) => m.lectureLabel)
+          : activeSlotsAtIndex
+              .filter((p) => !p.isBreak)
+              .map((p) => formatLectureLabel(p.name, i))
+      )
+    ).filter(Boolean);
+
+    const colLabel =
+      distinctLabels.length === 1
+        ? distinctLabels[0]
+        : distinctLabels.length > 1
+          ? `Lecture ${i + 1}`
+          : formatLectureLabel(DEFAULT_LECTURE_SLOTS[i]?.name || '', i);
+
+    nonBreakColumns.push({ index: i, label: colLabel });
+  }
   nonBreakColumns.sort((a, b) => a.index - b.index);
 
   return createPortal(
     <div
+      className="teacher-lecture-modal-backdrop"
       style={{
         position: 'fixed',
         inset: 0,
@@ -163,19 +186,45 @@ export const TeacherLectureModal: React.FC<TeacherLectureModalProps> = ({
     >
       <style>{`
         @media print {
-          body * { visibility: hidden !important; }
-          .teacher-lecture-print-root, .teacher-lecture-print-root * {
-            visibility: visible !important;
+          @page { size: A4 landscape; margin: 8mm; }
+          #root { display: none !important; }
+          .teacher-lecture-modal-backdrop {
+            position: static !important;
+            inset: auto !important;
+            display: block !important;
+            background: white !important;
+            backdrop-filter: none !important;
+            padding: 0 !important;
+            width: 100% !important;
+            height: auto !important;
           }
           .teacher-lecture-print-root {
-            position: fixed !important;
-            inset: 0 !important;
-            width: 100vw !important;
+            position: static !important;
+            width: 100% !important;
+            max-width: 100% !important;
+            max-height: none !important;
             height: auto !important;
             background: white !important;
             box-shadow: none !important;
             border-radius: 0 !important;
             overflow: visible !important;
+            -webkit-print-color-adjust: exact !important;
+            print-color-adjust: exact !important;
+          }
+          .teacher-lecture-print-scroll {
+            overflow: visible !important;
+            max-height: none !important;
+            background: white !important;
+            padding: 12px 0 !important;
+          }
+          .teacher-lecture-print-table {
+            min-width: 0 !important;
+            width: 100% !important;
+            table-layout: fixed;
+          }
+          .teacher-lecture-print-table tr {
+            break-inside: avoid;
+            page-break-inside: avoid;
           }
           .no-print { display: none !important; }
         }
@@ -263,7 +312,7 @@ export const TeacherLectureModal: React.FC<TeacherLectureModalProps> = ({
         </div>
 
         {/* Scrollable Content */}
-        <div style={{ padding: '22px 26px', overflowY: 'auto', flex: 1, display: 'flex', flexDirection: 'column', gap: '20px', background: '#f8fafc' }}>
+        <div className="teacher-lecture-print-scroll" style={{ padding: '22px 26px', overflowY: 'auto', flex: 1, display: 'flex', flexDirection: 'column', gap: '20px', background: '#f8fafc' }}>
           {/* Today's Lectures Quick Summary */}
           <div style={{ background: 'white', borderRadius: '16px', padding: '18px 20px', border: '1px solid #e2e8f0', boxShadow: '0 2px 8px rgba(0,0,0,0.03)' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px', flexWrap: 'wrap', gap: '8px' }}>
@@ -377,7 +426,7 @@ export const TeacherLectureModal: React.FC<TeacherLectureModalProps> = ({
                 </p>
               </div>
             ) : (
-              <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: '720px' }}>
+              <table className="teacher-lecture-print-table" style={{ width: '100%', borderCollapse: 'collapse', minWidth: '720px' }}>
                 <thead>
                   <tr>
                     <th style={{ padding: '10px 12px', background: '#f1f5f9', border: '1px solid #e2e8f0', textAlign: 'left', fontSize: '0.82rem', color: '#475569', width: '115px' }}>

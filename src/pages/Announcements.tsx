@@ -5,7 +5,7 @@ import { getSchoolSettings, saveSchoolSettings } from '../services/settingsServi
 import type { SchoolSettingsData } from '../services/settingsService';
 import { Megaphone, Users, Search, CheckSquare, Square, Send, Loader2, MessageSquare, AlertCircle, Settings2, Languages, ShieldCheck, Folder, Lock } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { parseWhatsAppApiResponse } from '../lib/whatsappPhone';
+import { getErpAuthHeaders, parseWhatsAppApiResponse } from '../lib/whatsappPhone';
 
 interface Group {
   id: string;
@@ -42,7 +42,9 @@ const Announcements: React.FC = () => {
     setLoading(true);
     setError('');
     try {
-      const response = await fetch('/api/whatsapp-groups');
+      const response = await fetch('/api/whatsapp-groups', {
+        headers: getErpAuthHeaders(),
+      });
       const data = await parseWhatsAppApiResponse(response);
       if (!response.ok) throw new Error(data.error || 'Failed to fetch groups');
       setGroups(data.groups || []);
@@ -62,12 +64,12 @@ useEffect(() => {
       setSettings(data);
       const schoolLabel = data?.schoolName || 'our school';
       const defaultTemplate = `Dear Parent,\nThis is a gentle reminder from ${schoolLabel} that Rs. {{due}} is currently outstanding for your ward {{name}}. Kindly clear the dues at the earliest.\nThank you.`;
-      if (data && data.feeReminderTemplate) {
+      if (data && typeof data.feeReminderTemplate === 'string') {
         setFeeTemplate(data.feeReminderTemplate);
       } else {
         setFeeTemplate(defaultTemplate);
       }
-      if (data && data.feeReceiptTemplate) {
+      if (data && typeof data.feeReceiptTemplate === 'string') {
         setReceiptTemplate(data.feeReceiptTemplate);
       } else {
         setReceiptTemplate(`Dear Parent,\nWe have received a fee payment of Rs. {{amount}} for your ward {{name}}.\nPlease find the attached receipt.\nThank you.\n${schoolLabel}`);
@@ -111,34 +113,42 @@ useEffect(() => {
 
   const handleMessageChange = async (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     const text = e.target.value;
-    const cursor = e.target.selectionStart;
+    const cursor = e.target.selectionStart ?? text.length;
     setMessage(text);
 
-    if (hindiEnabled && text.length > message.length && cursor === text.length) {
-      if (text.endsWith(' ') || text.endsWith('\n')) {
-        const words = text.split(/(\s+)/);
-        const lastWordIndex = words.length - 3; 
-        const lastWord = words[lastWordIndex];
-        
-        if (lastWord && /^[a-zA-Z]+$/.test(lastWord)) {
+    if (hindiEnabled && text.length > message.length && cursor > 0) {
+      const charBefore = text[cursor - 1];
+      if (charBefore === ' ' || charBefore === '\n') {
+        const beforeCursor = text.slice(0, cursor - 1);
+        const match = beforeCursor.match(/([a-zA-Z]+)([^a-zA-Z\s]*)$/);
+        if (match && match[1]) {
+          const latinWord = match[1];
+          const wordStart = (match.index ?? 0);
           try {
-            const res = await fetch(`https://inputtools.google.com/request?text=${encodeURIComponent(lastWord)}&itc=hi-t-i0-und&num=1`);
+            const res = await fetch(`https://inputtools.google.com/request?text=${encodeURIComponent(latinWord)}&itc=hi-t-i0-und&num=1`);
+            if (!res.ok) return;
             const rawRes = await res.text();
             const data = JSON.parse(rawRes);
-            if (textareaRef.current && textareaRef.current.value !== text) {
-              return;
-            }
-            if (data[0] === 'SUCCESS' && data[1][0][1][0]) {
-              words[lastWordIndex] = data[1][0][1][0];
-              const newText = words.join('');
-              setMessage(newText);
-              
-              setTimeout(() => {
-                if (textareaRef.current) {
-                  const newCursorPos = cursor + (newText.length - text.length);
-                  textareaRef.current.setSelectionRange(newCursorPos, newCursorPos);
+            if (data[0] === 'SUCCESS' && data[1]?.[0]?.[1]?.[0]) {
+              const hindiWord = data[1][0][1][0];
+              setMessage((current) => {
+                // Only replace the specific span if untouched around that token
+                if (current.slice(wordStart, wordStart + latinWord.length) !== latinWord) {
+                  return current;
                 }
-              }, 0);
+                const updated =
+                  current.slice(0, wordStart) +
+                  hindiWord +
+                  current.slice(wordStart + latinWord.length);
+                const delta = hindiWord.length - latinWord.length;
+                setTimeout(() => {
+                  if (textareaRef.current) {
+                    const pos = Math.max(0, cursor + delta);
+                    textareaRef.current.setSelectionRange(pos, pos);
+                  }
+                }, 0);
+                return updated;
+              });
             }
           } catch (e) {
             console.error("Transliteration failed", e);
@@ -160,7 +170,7 @@ useEffect(() => {
       try {
         const response = await fetch('/api/whatsapp-broadcast', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: getErpAuthHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({
             groupJids: selectedGroups,
             message: message.trim()
@@ -177,7 +187,14 @@ useEffect(() => {
       }
 
       if (data.errors && data.errors.length > 0 && data.sent > 0) {
-        toast.success(`Delivered to ${data.sent}/${data.total} groups (${data.errors.length} failed).`, { id: loadingToast, duration: 5000 });
+        const failedJids = selectedGroups.filter((jid) =>
+          (data.errors as string[]).some((errLine) => errLine.startsWith(`${jid}:`))
+        );
+        setSelectedGroups(failedJids);
+        toast.error(
+          `Partially delivered (${data.sent}/${data.total}). Message kept for failed groups (${data.errors.length} failed).`,
+          { id: loadingToast, duration: 6000 }
+        );
       } else if (!data.sent) {
         throw new Error(data.errors?.[0] || 'Could not deliver message to any selected group.');
       } else {
@@ -188,10 +205,9 @@ useEffect(() => {
           </div>,
           { id: loadingToast, duration: 5000 }
         );
+        setMessage('');
+        setSelectedGroups([]);
       }
-      
-      setMessage('');
-      setSelectedGroups([]);
     } catch (error: any) {
       toast.error(`Error: ${error.message}`, { id: loadingToast });
     } finally {

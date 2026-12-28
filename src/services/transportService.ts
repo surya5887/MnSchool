@@ -2,6 +2,7 @@ import { collection, addDoc, getDocs, query, doc, updateDoc, deleteDoc } from 'f
 import { db } from '../lib/firebase';
 import { addTransaction, type TransactionData } from './financeService';
 import { bumpSyncVersion, cachedFetch, invalidateCacheKey } from '../lib/erpCache';
+import { autoLog } from './auditService';
 
 const TRANSPORT_COLLECTION = 'transport_vehicles';
 const VEHICLES_CACHE_KEY = 'vehicles:all';
@@ -34,6 +35,7 @@ export const addVehicle = async (data: Omit<VehicleData, 'id'>) => {
     const docRef = await addDoc(collection(db, TRANSPORT_COLLECTION), cleanVehicleWrite(data));
     await invalidateCacheKey(VEHICLES_CACHE_KEY);
     await bumpSyncVersion('transport');
+    await autoLog(`Added transport vehicle ${data.vehicleNo} (${data.route})`).catch(() => {});
     return docRef.id;
   } catch (error) {
     console.error("Error adding vehicle: ", error);
@@ -47,6 +49,7 @@ export const updateVehicle = async (id: string, data: Partial<VehicleData>) => {
     await updateDoc(docRef, cleanVehicleWrite(data) as any);
     await invalidateCacheKey(VEHICLES_CACHE_KEY);
     await bumpSyncVersion('transport');
+    await autoLog(`Updated transport vehicle ${data.vehicleNo || id}`).catch(() => {});
   } catch (error) {
     console.error("Error updating vehicle: ", error);
     throw error;
@@ -59,6 +62,7 @@ export const deleteVehicle = async (id: string) => {
     await deleteDoc(docRef);
     await invalidateCacheKey(VEHICLES_CACHE_KEY);
     await bumpSyncVersion('transport');
+    await autoLog(`Deleted transport vehicle #${id.slice(-6)}`).catch(() => {});
   } catch (error) {
     console.error("Error deleting vehicle: ", error);
     throw error;

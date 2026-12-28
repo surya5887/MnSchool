@@ -1,4 +1,4 @@
-import { collection, addDoc, getDocs, query, where, updateDoc, doc, deleteDoc } from 'firebase/firestore';
+import { collection, addDoc, getDocs, query, where, updateDoc, doc, setDoc, deleteDoc, writeBatch } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { bumpSyncVersion, cachedFetch, invalidateCachePrefix } from '../lib/erpCache';
 
@@ -55,6 +55,7 @@ export const doesEntryMatchTeacher = (
   aliasFilter?: string
 ): boolean => {
   if (teacherId && entry.teacherId && entry.teacherId === teacherId) return true;
+  if (teacherId && entry.teacherId && entry.teacherId !== teacherId) return false;
 
   const entryRaw = (entry.teacher || '').trim();
   if (!entryRaw) return false;
@@ -89,17 +90,23 @@ export const doesEntryMatchTeacher = (
     if (entryNoSpace === initials) return true;
   }
 
-  // Match distinct first/full name if at least 4 chars or multi-word overlap
-  if (entryClean.length >= 4 && targetClean.includes(entryClean)) return true;
+  // Match distinct first/full name if not a common prefix (at least 4 chars)
+  if (entryClean.length >= 4 && !COMMON_NAME_PREFIXES.has(entryClean) && targetClean.includes(entryClean)) return true;
   if (entryWordsOverlap(entryClean, targetWords)) return true;
 
   return false;
 };
 
+const COMMON_NAME_PREFIXES = new Set([
+  'mohd', 'md', 'muhammad', 'mohammad', 'shri', 'smt', 'kumari', 'kumar', 'singh', 'khan'
+]);
+
 const entryWordsOverlap = (entryClean: string, targetWords: string[]): boolean => {
   const entryWords = entryClean.split(' ').filter(Boolean);
   if (entryWords.length === 1 && targetWords.length >= 1) {
-    return entryWords[0].length >= 3 && entryWords[0] === targetWords[0];
+    const token = entryWords[0];
+    if (COMMON_NAME_PREFIXES.has(token)) return false;
+    return token.length >= 3 && token === targetWords[0];
   }
   return false;
 };
@@ -124,7 +131,8 @@ export const assignPeriod = async (data: Omit<TimetableEntry, 'id'>) => {
       const docRef = doc(db, TIMETABLE_COLLECTION, existingDoc.id);
       await updateDoc(docRef, payload);
     } else {
-      await addDoc(collection(db, TIMETABLE_COLLECTION), {
+      const deterministicId = `${data.classId}_${data.day}_${data.periodIndex}`.replace(/[^a-zA-Z0-9_-]/g, '_');
+      await setDoc(doc(db, TIMETABLE_COLLECTION, deterministicId), {
         classId: data.classId,
         day: data.day,
         periodIndex: data.periodIndex,
@@ -136,6 +144,53 @@ export const assignPeriod = async (data: Omit<TimetableEntry, 'id'>) => {
   } catch (error) {
     console.error("Error assigning lecture: ", error);
     throw error;
+  }
+};
+
+export const deleteAndShiftTimetablePeriod = async (
+  classId: string,
+  periodIdxToRemove: number
+): Promise<void> => {
+  const q = query(collection(db, TIMETABLE_COLLECTION), where("classId", "==", classId));
+  const snap = await getDocs(q as any);
+  const batch = writeBatch(db);
+  let opCount = 0;
+  (snap.docs as any[]).forEach((d) => {
+    const pIdx = Number(d.data()?.periodIndex);
+    if (pIdx === periodIdxToRemove) {
+      batch.delete(doc(db, TIMETABLE_COLLECTION, d.id));
+      opCount++;
+    } else if (pIdx > periodIdxToRemove) {
+      batch.update(doc(db, TIMETABLE_COLLECTION, d.id), { periodIndex: pIdx - 1 });
+      opCount++;
+    }
+  });
+  if (opCount > 0) {
+    await batch.commit();
+    await invalidateCachePrefix('timetables:');
+    await bumpSyncVersion('timetables');
+  }
+};
+
+export const renameTimetableDayBatch = async (
+  classId: string,
+  oldDayName: string,
+  newDayName: string
+): Promise<void> => {
+  const q = query(collection(db, TIMETABLE_COLLECTION), where("classId", "==", classId));
+  const snap = await getDocs(q as any);
+  const batch = writeBatch(db);
+  let opCount = 0;
+  (snap.docs as any[]).forEach((d) => {
+    if (d.data()?.day === oldDayName) {
+      batch.update(doc(db, TIMETABLE_COLLECTION, d.id), { day: newDayName });
+      opCount++;
+    }
+  });
+  if (opCount > 0) {
+    await batch.commit();
+    await invalidateCachePrefix('timetables:');
+    await bumpSyncVersion('timetables');
   }
 };
 

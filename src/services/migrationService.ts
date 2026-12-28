@@ -1,4 +1,4 @@
-import { collection, getDocs, doc, writeBatch } from 'firebase/firestore';
+import { collection, getDocs, doc, writeBatch, serverTimestamp } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { bumpSyncVersion } from '../lib/erpCache';
 import { getSchoolSettings, resolveActiveSession, saveSchoolSettings } from './settingsService';
@@ -34,19 +34,24 @@ export const migrateMissingSessions = async (): Promise<number> => {
       for (let i = 0; i < docsNeedingUpdate.length; i += CHUNK) {
         const batch = writeBatch(db);
         docsNeedingUpdate.slice(i, i + CHUNK).forEach((d) => {
-          batch.update(doc(db, colName, d.id), { session: activeSession });
+          const patch: Record<string, any> = { session: activeSession };
+          if (colName === 'students' || colName === 'transactions') {
+            patch.updatedAt = Date.now();
+            patch.serverUpdatedAt = serverTimestamp();
+          }
+          batch.update(doc(db, colName, d.id), patch);
           updatedCount++;
         });
         await batch.commit();
       }
     }
 
-    safeStorageSet('session_migration_v1_done', 'true');
-    await saveSchoolSettings({ sessionMigrationDone: true }).catch(() => {});
-
     if (updatedCount > 0) {
       await bumpSyncVersion('students', 'classes', 'transactions');
     }
+
+    await saveSchoolSettings({ sessionMigrationDone: true });
+    safeStorageSet('session_migration_v1_done', 'true');
 
     return updatedCount;
   } catch (error) {

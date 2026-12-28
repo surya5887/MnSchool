@@ -8,6 +8,8 @@ import {
   deleteExamSchedule,
   type ExamScheduleData
 } from '../services/examService';
+import { resolveActiveSession } from '../services/settingsService';
+import { resolveClassSubjects } from '../utils/subjectUtils';
 
 const PRESET_EXAM_TERMS = [
   'Unit Test 1',
@@ -20,9 +22,18 @@ const PRESET_EXAM_TERMS = [
 
 const CUSTOM_TERM_VALUE = '__CUSTOM__';
 
+const safeParseMasterRow = (rawSubject: string): { classes?: string[]; subjects?: Record<string, string> } => {
+  try {
+    const parsed = JSON.parse(rawSubject || '{}');
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+};
+
 interface Props {
   examTerm: string;
-  allClasses: { className: string }[];
+  allClasses: { className: string; subjects?: unknown }[];
   onBack: () => void;
   onPreview: (data: ExamScheduleData) => void;
   onTermChange?: (newTerm: string) => void;
@@ -38,6 +49,8 @@ const MasterScheduleConfig: React.FC<Props> = ({ examTerm, allClasses, onBack, o
   const [masterClasses, setMasterClasses] = useState<string[]>([]);
   const [rows, setRows] = useState<{ date: string; subjects: Record<string, string> }[]>([]);
   const [isSaving, setIsSaving] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [activeSessionName, setActiveSessionName] = useState('2026-2027');
 
   // Flexible Print Header, Timing, Fee Due & Rules options
   const [showPrintOptions, setShowPrintOptions] = useState(false);
@@ -75,35 +88,42 @@ const MasterScheduleConfig: React.FC<Props> = ({ examTerm, allClasses, onBack, o
     return Array.from(set);
   }, [savedSchedules, examTerm]);
 
-  const effectiveTerm = isCustomTerm ? customTermName.trim() : selectedTerm;
-  const activeSavedSchedule = savedSchedules.find(s => s.examTerm === effectiveTerm);
+  const subjectSuggestions = useMemo(() => {
+    const set = new Set<string>([
+      'English', 'Hindi', 'Maths', 'Science', 'S.ST.', 'E.V.S.', 'Urdu',
+      'G.K.', 'Drawing', 'Computer', 'Oral', 'Writing', 'Phonics', 'N/A',
+    ]);
+    allClasses.forEach(c => {
+      resolveClassSubjects(c.subjects, []).forEach(sub => set.add(sub.toUpperCase()));
+    });
+    return Array.from(set);
+  }, [allClasses]);
 
-  const applyScheduleToEditor = (termName: string, list: ExamScheduleData[]) => {
-    const termSched = list.find(s => s.examTerm === termName);
+  const effectiveTerm = isCustomTerm ? customTermName.trim() : selectedTerm;
+  const normalizedEffectiveTerm = effectiveTerm.toLowerCase();
+  const activeSavedSchedule = savedSchedules.find(
+    s => (s.examTerm || '').trim().toLowerCase() === normalizedEffectiveTerm
+  );
+
+  const sessionStartYear = (activeSessionName || '').split('-')[0] || String(new Date().getFullYear());
+
+  const applyScheduleToEditor = (termName: string, list: ExamScheduleData[], sessYear = sessionStartYear) => {
+    const targetLower = (termName || '').trim().toLowerCase();
+    const termSched = list.find(s => (s.examTerm || '').trim().toLowerCase() === targetLower);
     if (termSched) {
       if (termSched.schedule && termSched.schedule.length > 0) {
-        try {
-          const firstRow = JSON.parse(termSched.schedule[0].subject);
-          const parsedClasses = Array.from(new Set((firstRow.classes || []) as string[]));
-          setMasterClasses(parsedClasses.length > 0 ? parsedClasses : uniqueClassNames);
+        const firstRow = safeParseMasterRow(termSched.schedule[0].subject);
+        const parsedClasses = Array.from(new Set((firstRow.classes || []) as string[]));
+        setMasterClasses(parsedClasses.length > 0 ? parsedClasses : uniqueClassNames);
 
-          const loadedRows = termSched.schedule.map(item => {
-            try {
-              const parsed = JSON.parse(item.subject);
-              return {
-                date: item.date || '',
-                subjects: parsed.subjects || {}
-              };
-            } catch {
-              return { date: item.date || '', subjects: {} };
-            }
-          });
-          setRows(loadedRows);
-        } catch (e) {
-          console.error("Failed to parse master schedule", e);
-          setMasterClasses(uniqueClassNames);
-          setRows([{ date: '', subjects: {} }]);
-        }
+        const loadedRows = termSched.schedule.map(item => {
+          const parsed = safeParseMasterRow(item.subject);
+          return {
+            date: item.date || '',
+            subjects: parsed.subjects || {}
+          };
+        });
+        setRows(loadedRows);
       } else {
         setMasterClasses(uniqueClassNames);
         setRows([{ date: '', subjects: {} }]);
@@ -114,7 +134,7 @@ const MasterScheduleConfig: React.FC<Props> = ({ examTerm, allClasses, onBack, o
       setFeeDueText(
         termSched.feeDueText !== undefined
           ? termSched.feeDueText
-          : (termName.toLowerCase().includes('half yearly') ? `SEP ${new Date().getFullYear()}` : '')
+          : (termName.toLowerCase().includes('half yearly') ? `SEP ${sessYear}` : '')
       );
 
       if ((termSched.engRules && termSched.engRules.length > 0) || (termSched.hinRules && termSched.hinRules.length > 0)) {
@@ -131,7 +151,7 @@ const MasterScheduleConfig: React.FC<Props> = ({ examTerm, allClasses, onBack, o
       setRows([{ date: '', subjects: {} }]);
       setCustomHeading('');
       setExamTiming('8:00 am to 11:00 am');
-      setFeeDueText(termName.toLowerCase().includes('half yearly') ? `SEP ${new Date().getFullYear()}` : '');
+      setFeeDueText(termName.toLowerCase().includes('half yearly') ? `SEP ${sessYear}` : '');
       setCustomRulesEnabled(false);
       setEngRulesText('');
       setHinRulesText('');
@@ -141,12 +161,18 @@ const MasterScheduleConfig: React.FC<Props> = ({ examTerm, allClasses, onBack, o
   useEffect(() => {
     const loadMaster = async () => {
       try {
-        const existing = await getExamSchedulesByClass('MASTER');
+        const [existing, activeSess] = await Promise.all([
+          getExamSchedulesByClass('MASTER'),
+          resolveActiveSession(),
+        ]);
+        const resolvedSess = activeSess || '2026-2027';
+        const yr = resolvedSess.split('-')[0] || String(new Date().getFullYear());
+        setActiveSessionName(resolvedSess);
         setSavedSchedules(existing);
         const initialTerm = examTerm?.trim() || 'Half Yearly Exam';
         setSelectedTerm(initialTerm);
         setIsCustomTerm(false);
-        applyScheduleToEditor(initialTerm, existing);
+        applyScheduleToEditor(initialTerm, existing, yr);
       } catch (err) {
         console.error("Error loading master schedules:", err);
         setMasterClasses(uniqueClassNames);
@@ -175,26 +201,18 @@ const MasterScheduleConfig: React.FC<Props> = ({ examTerm, allClasses, onBack, o
 
   const handleCopyFromSchedule = (sourceTerm: string) => {
     if (!sourceTerm) return;
-    const source = savedSchedules.find(s => s.examTerm === sourceTerm);
+    const source = savedSchedules.find(s => (s.examTerm || '').trim().toLowerCase() === sourceTerm.trim().toLowerCase());
     if (!source || !source.schedule) return;
-    try {
-      const firstRow = source.schedule.length > 0 ? JSON.parse(source.schedule[0].subject) : { classes: uniqueClassNames };
-      const parsedClasses = Array.from(new Set((firstRow.classes || []) as string[]));
-      setMasterClasses(parsedClasses.length > 0 ? parsedClasses : uniqueClassNames);
-      const copiedRows = source.schedule.map(item => {
-        try {
-          const parsed = JSON.parse(item.subject);
-          return { date: item.date || '', subjects: { ...(parsed.subjects || {}) } };
-        } catch {
-          return { date: item.date || '', subjects: {} };
-        }
-      });
-      if (copiedRows.length > 0) setRows(copiedRows);
-      if (source.examTiming) setExamTiming(source.examTiming);
-      toast.success(`Copied layout & subjects from "${sourceTerm}"`);
-    } catch {
-      toast.error('Failed to copy schedule layout.');
-    }
+    const firstRow = source.schedule.length > 0 ? safeParseMasterRow(source.schedule[0].subject) : { classes: uniqueClassNames };
+    const parsedClasses = Array.from(new Set((firstRow.classes || []) as string[]));
+    setMasterClasses(parsedClasses.length > 0 ? parsedClasses : uniqueClassNames);
+    const copiedRows = source.schedule.map(item => {
+      const parsed = safeParseMasterRow(item.subject);
+      return { date: item.date || '', subjects: { ...(parsed.subjects || {}) } };
+    });
+    if (copiedRows.length > 0) setRows(copiedRows);
+    if (source.examTiming) setExamTiming(source.examTiming);
+    toast.success(`Copied layout & subjects from "${sourceTerm}"`);
   };
 
   const toggleClass = (cName: string) => {
@@ -250,8 +268,29 @@ const MasterScheduleConfig: React.FC<Props> = ({ examTerm, allClasses, onBack, o
       toast.error('Please select or enter an Exam Term name first.');
       return null;
     }
+    if (masterClasses.length === 0) {
+      toast.error('Please select at least one class to include.');
+      return null;
+    }
+    if (rows.length === 0) {
+      toast.error('Please add at least one exam date row.');
+      return null;
+    }
+    const seenDates = new Set<string>();
+    for (let idx = 0; idx < rows.length; idx++) {
+      const d = (rows[idx].date || '').trim();
+      if (!d) {
+        toast.error(`Row #${idx + 1} is missing an exam date.`);
+        return null;
+      }
+      if (seenDates.has(d)) {
+        toast.error(`Duplicate exam date detected: ${d}. Each row must have a unique date.`);
+        return null;
+      }
+      seenDates.add(d);
+    }
     const schedule = rows.map(r => ({
-      date: r.date,
+      date: r.date.trim(),
       startTime: '',
       endTime: '',
       subject: JSON.stringify({
@@ -263,6 +302,7 @@ const MasterScheduleConfig: React.FC<Props> = ({ examTerm, allClasses, onBack, o
     return {
       classId: 'MASTER',
       examTerm: effectiveTerm,
+      session: activeSessionName,
       schedule,
       customHeading: customHeading.trim(),
       examTiming: examTiming.trim() || '8:00 am to 11:00 am',
@@ -276,7 +316,8 @@ const MasterScheduleConfig: React.FC<Props> = ({ examTerm, allClasses, onBack, o
     const savedId = await saveExamSchedule(data);
     const savedRecord: ExamScheduleData = { ...data, id: savedId };
     setSavedSchedules(prev => {
-      const idx = prev.findIndex(s => s.examTerm === data.examTerm);
+      const targetLower = data.examTerm.trim().toLowerCase();
+      const idx = prev.findIndex(s => (s.examTerm || '').trim().toLowerCase() === targetLower);
       if (idx >= 0) {
         const updated = [...prev];
         updated[idx] = savedRecord;
@@ -305,6 +346,12 @@ const MasterScheduleConfig: React.FC<Props> = ({ examTerm, allClasses, onBack, o
     }
   };
 
+  const handlePreviewUnsaved = () => {
+    const data = buildScheduleData();
+    if (!data) return;
+    onPreview(data);
+  };
+
   const handlePreviewClick = async () => {
     const data = buildScheduleData();
     if (!data) return;
@@ -321,8 +368,9 @@ const MasterScheduleConfig: React.FC<Props> = ({ examTerm, allClasses, onBack, o
   };
 
   const handleDeleteCurrentTerm = async () => {
-    if (!activeSavedSchedule?.id) return;
+    if (isDeleting || isSaving || !activeSavedSchedule?.id) return;
     if (!window.confirm(`Delete saved Master Date Sheet for "${activeSavedSchedule.examTerm}"?`)) return;
+    setIsDeleting(true);
     try {
       await deleteExamSchedule(activeSavedSchedule.id);
       const updated = savedSchedules.filter(s => s.id !== activeSavedSchedule.id);
@@ -332,6 +380,8 @@ const MasterScheduleConfig: React.FC<Props> = ({ examTerm, allClasses, onBack, o
     } catch (err) {
       console.error(err);
       toast.error('Failed to delete date sheet.');
+    } finally {
+      setIsDeleting(false);
     }
   };
 
@@ -428,11 +478,12 @@ const MasterScheduleConfig: React.FC<Props> = ({ examTerm, allClasses, onBack, o
             <div>
               <button
                 className="btn-secondary"
+                disabled={isDeleting || isSaving}
                 onClick={handleDeleteCurrentTerm}
-                style={{ color: 'var(--danger)', borderColor: 'rgba(239, 68, 68, 0.3)', padding: '10px 14px' }}
+                style={{ color: 'var(--danger)', borderColor: 'rgba(239, 68, 68, 0.3)', padding: '10px 14px', opacity: isDeleting ? 0.6 : 1 }}
                 title="Delete this saved date sheet"
               >
-                <Trash2 size={16} /> Delete Saved
+                <Trash2 size={16} /> {isDeleting ? 'Deleting...' : 'Delete Saved'}
               </button>
             </div>
           )}
@@ -609,7 +660,7 @@ const MasterScheduleConfig: React.FC<Props> = ({ examTerm, allClasses, onBack, o
                 </td>
                 {masterClasses.map(c => (
                   <td key={c} style={{ padding: '8px', borderBottom: '1px solid #eee', verticalAlign: 'top' }}>
-                    <input type="text" className="glass-input" style={{ width: '100%', margin: 0, textAlign: 'center' }} placeholder="Subject" value={row.subjects[c] || ''} onChange={e => updateSubject(i, c, e.target.value)} />
+                    <input type="text" list="master-schedule-subjects" className="glass-input" style={{ width: '100%', margin: 0, textAlign: 'center' }} placeholder="Subject" value={row.subjects[c] || ''} onChange={e => updateSubject(i, c, e.target.value)} />
                   </td>
                 ))}
                 <td style={{ padding: '8px', borderBottom: '1px solid #eee', textAlign: 'center' }}>
@@ -619,6 +670,11 @@ const MasterScheduleConfig: React.FC<Props> = ({ examTerm, allClasses, onBack, o
             ))}
           </tbody>
         </table>
+        <datalist id="master-schedule-subjects">
+          {subjectSuggestions.map(sub => (
+            <option key={sub} value={sub} />
+          ))}
+        </datalist>
         
         <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', marginTop: '16px' }}>
           <button className="btn-secondary" onClick={addRow}>
@@ -631,11 +687,14 @@ const MasterScheduleConfig: React.FC<Props> = ({ examTerm, allClasses, onBack, o
       </div>
 
       <div style={{ display: 'flex', gap: '16px', marginTop: '24px', flexWrap: 'wrap' }}>
-        <button className="btn-primary" onClick={handleSave} disabled={isSaving}>
+        <button className="btn-primary" onClick={handleSave} disabled={isSaving || isDeleting}>
           <Save size={20} /> {isSaving ? 'Saving...' : 'Save Master Schedule'}
         </button>
-        <button className="btn-secondary" onClick={handlePreviewClick} disabled={isSaving}>
-          <Printer size={20} /> Preview & Print
+        <button className="btn-secondary" onClick={handlePreviewClick} disabled={isSaving || isDeleting}>
+          <Printer size={20} /> Save &amp; Preview
+        </button>
+        <button className="btn-secondary" onClick={handlePreviewUnsaved} disabled={isSaving || isDeleting}>
+          <Printer size={20} /> Preview Unsaved
         </button>
       </div>
     </motion.div>

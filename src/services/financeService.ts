@@ -76,43 +76,56 @@ const getNextReceiptNumber = async (session: string): Promise<number> => {
   } catch { /* ignore */ }
 
   // Skip pre-flight getDoc read once we know this session's atomic counter doc exists
+  const readSeedMaxFromFirestore = async (): Promise<number> => {
+    let maxNo = 0;
+    const q = query(
+      collection(db, TRANSACTIONS_COLLECTION),
+      where("session", "==", session)
+    );
+    const snapshot = await getDocs(q);
+    snapshot.forEach((d) => {
+      const row = d.data();
+      if (row.type === 'Income' && row.category === 'Fee Collection') {
+        const rNo = Number(row.receiptNo) || 0;
+        if (rNo > maxNo) maxNo = rNo;
+      }
+    });
+    return maxNo;
+  };
+
   let seedMax = 0;
   if (!isAlreadySeeded) {
     const snap = await getDoc(counterRef);
     if (snap.exists()) {
       try { localStorage.setItem(seededStorageKey, 'true'); } catch { /* ignore */ }
     } else {
-      const cached = await getCacheEntry<TransactionData[]>(getTxnSessionKey(session));
-      if (cached && Array.isArray(cached.value)) {
-        cached.value.forEach((t) => {
-          if (t.type === 'Income' && t.category === 'Fee Collection' && (t.receiptNo || 0) > seedMax) {
-            seedMax = t.receiptNo || 0;
-          }
-        });
-      } else {
-        const q = query(
-          collection(db, TRANSACTIONS_COLLECTION),
-          where("session", "==", session)
-        );
-        const snapshot = await getDocs(q);
-        snapshot.forEach((d) => {
-          const row = d.data();
-          if (row.type === 'Income' && row.category === 'Fee Collection') {
-            const rNo = row.receiptNo || 0;
-            if (rNo > seedMax) seedMax = rNo;
-          }
-        });
-      }
+      seedMax = await readSeedMaxFromFirestore();
     }
   }
 
-  const nextNo = await runTransaction(db, async (tx) => {
+  let nextNo = await runTransaction(db, async (tx) => {
     const cSnap = await tx.get(counterRef);
+    if (!cSnap.exists() && isAlreadySeeded) {
+      return -1;
+    }
     const current = cSnap.exists() ? Number(cSnap.data()?.lastReceiptNo || 0) : seedMax;
     const next = current + 1;
     tx.set(counterRef, { lastReceiptNo: next, session, updatedAt: Date.now() }, { merge: true });
     return next;
   });
+
+  if (nextNo === -1) {
+    try { localStorage.removeItem(seededStorageKey); } catch { /* ignore */ }
+    seedMax = await readSeedMaxFromFirestore();
+    nextNo = await runTransaction(db, async (tx) => {
+      const cSnap = await tx.get(counterRef);
+      const current = cSnap.exists() ? Number(cSnap.data()?.lastReceiptNo || 0) : seedMax;
+      const next = current + 1;
+      tx.set(counterRef, { lastReceiptNo: next, session, updatedAt: Date.now() }, { merge: true });
+      return next;
+    });
+    try { localStorage.setItem(seededStorageKey, 'true'); } catch { /* ignore */ }
+  }
   try { localStorage.setItem(seededStorageKey, 'true'); } catch { /* ignore */ }
   return nextNo;
 };
@@ -178,49 +191,55 @@ export const batchAddTransactions = async (items: TransactionData[]): Promise<st
   const createdList: TransactionData[] = [];
   const CHUNK = 400;
 
-  for (let i = 0; i < items.length; i += CHUNK) {
-    const slice = items.slice(i, i + CHUNK);
-    const batch = writeBatch(db);
-    for (const item of slice) {
-      const ref = doc(collection(db, TRANSACTIONS_COLLECTION));
-      const resolvedSess = item.session || activeSession || '';
-      const payload: TransactionData = {
-        ...item,
-        createdAt: item.createdAt || nowIso,
-        updatedAt: nowMs,
-        ...(resolvedSess ? { session: resolvedSess } : {}),
-      };
-      const cleanWrite = cleanTxnPayload(payload);
-      batch.set(ref, {
-        ...cleanWrite,
-        serverUpdatedAt: serverTimestamp(),
-      } as any);
-      createdList.push({ ...cleanWrite, id: ref.id } as TransactionData);
-    }
-    await batch.commit();
-  }
-
-  const newVer = await bumpSyncVersion('transactions');
-  const uniqueSessions = new Set(createdList.map((c) => c.session || ''));
-  if (uniqueSessions.size === 1) {
-    const sessionKey = getTxnSessionKey(createdList[0]?.session || activeSession || null);
-    await patchCachedArray<TransactionData>(
-      sessionKey,
-      'transactions',
-      newVer,
-      (list) => [...createdList, ...list],
-      undefined,
-      {
-        expectedVersion: prevVersions.transactions ?? 0,
-        expectedDeleteVersion: prevVersions.transactionsDelete ?? 0,
+  try {
+    for (let i = 0; i < items.length; i += CHUNK) {
+      const slice = items.slice(i, i + CHUNK);
+      const batch = writeBatch(db);
+      const sliceCreated: TransactionData[] = [];
+      for (const item of slice) {
+        const ref = doc(collection(db, TRANSACTIONS_COLLECTION));
+        const resolvedSess = item.session || activeSession || '';
+        const payload: TransactionData = {
+          ...item,
+          createdAt: item.createdAt || nowIso,
+          updatedAt: nowMs,
+          ...(resolvedSess ? { session: resolvedSess } : {}),
+        };
+        const cleanWrite = cleanTxnPayload(payload);
+        batch.set(ref, {
+          ...cleanWrite,
+          serverUpdatedAt: serverTimestamp(),
+        } as any);
+        sliceCreated.push({ ...cleanWrite, id: ref.id } as TransactionData);
       }
-    );
-    await invalidateCachePrefix('transactions:ALL');
-  } else {
-    await invalidateCachePrefix('transactions:');
+      await batch.commit();
+      createdList.push(...sliceCreated);
+    }
+    return createdList.map((c) => c.id!).filter(Boolean);
+  } finally {
+    if (createdList.length > 0) {
+      const newVer = await bumpSyncVersion('transactions').catch(() => 0);
+      const uniqueSessions = new Set(createdList.map((c) => c.session || ''));
+      if (uniqueSessions.size === 1 && newVer > 0) {
+        const sessionKey = getTxnSessionKey(createdList[0]?.session || activeSession || null);
+        await patchCachedArray<TransactionData>(
+          sessionKey,
+          'transactions',
+          newVer,
+          (list) => [...createdList, ...list],
+          undefined,
+          {
+            expectedVersion: prevVersions.transactions ?? 0,
+            expectedDeleteVersion: prevVersions.transactionsDelete ?? 0,
+          }
+        ).catch(() => {});
+        await invalidateCachePrefix('transactions:ALL').catch(() => {});
+      } else {
+        await invalidateCachePrefix('transactions:').catch(() => {});
+      }
+      await invalidateCachePrefix('txn_entity:').catch(() => {});
+    }
   }
-  await invalidateCachePrefix('txn_entity:');
-  return createdList.map((c) => c.id!).filter(Boolean);
 };
 
 export const updateTransaction = async (id: string, updateData: Partial<TransactionData>) => {
@@ -244,7 +263,8 @@ export const updateTransaction = async (id: string, updateData: Partial<Transact
       cached &&
       cached.version === (prevVersions.transactions ?? 0) &&
       (cached.deleteVersion ?? 0) === (prevVersions.transactionsDelete ?? 0);
-    if (cacheSynced && cached.value.some((t) => t.id === id)) {
+    const movedToDifferentSession = Boolean(payload.session && activeSession && payload.session !== activeSession);
+    if (!movedToDifferentSession && cacheSynced && cached.value.some((t) => t.id === id)) {
       await patchCachedArray<TransactionData>(
         sessionKey,
         'transactions',
@@ -256,6 +276,7 @@ export const updateTransaction = async (id: string, updateData: Partial<Transact
       await invalidateCachePrefix('transactions:');
     }
     await invalidateCachePrefix('txn_entity:');
+    await autoLog(`Edited transaction #${id.slice(-6)} (${payload.category || payload.description || 'Updated'})`).catch(() => {});
   } catch (error) {
     console.error("Error updating transaction: ", error);
     throw error;
@@ -287,6 +308,7 @@ export const deleteTransaction = async (id: string) => {
       await invalidateCachePrefix('transactions:');
     }
     await invalidateCachePrefix('txn_entity:');
+    await autoLog(`Deleted transaction #${id.slice(-6)}`).catch(() => {});
   } catch (error) {
     console.error("Error deleting transaction: ", error);
     throw error;
@@ -326,6 +348,7 @@ export const deleteTransactionsBatch = async (ids: string[]) => {
       await invalidateCachePrefix('transactions:');
     }
     await invalidateCachePrefix('txn_entity:');
+    await autoLog(`Bulk deleted ${ids.length} ledger transactions`).catch(() => {});
   } catch (error) {
     console.error("Error batch deleting transactions: ", error);
     throw error;
@@ -344,12 +367,18 @@ const filterAndSortTxns = (
   if (filters?.session && filters.session !== 'ALL') {
     result = result.filter((t) => t.session === filters.session);
   }
-  return [...result].sort((a, b) => parseTxnMs(b.date) - parseTxnMs(a.date));
+  return [...result].sort((a, b) => {
+    const diff = parseTxnMs(b.date) - parseTxnMs(a.date);
+    if (diff !== 0) return diff;
+    const cDiff = parseTxnMs(b.createdAt) - parseTxnMs(a.createdAt);
+    if (cDiff !== 0) return cDiff;
+    return (b.updatedAt || 0) - (a.updatedAt || 0);
+  });
 };
 
 export const getTransactions = async (
   filters?: {
-    type?: 'Income' | 'Expense' | 'Charge';
+    type?: 'Income' | 'Expense' | 'Charge' | 'Discount';
     category?: string;
     studentId?: string;
     staffId?: string;
@@ -362,6 +391,14 @@ export const getTransactions = async (
     const targetSession = requestedAllSessions
       ? null
       : filters?.session || (await resolveActiveSession());
+
+    const normalizeTxnDoc = (d: any): TransactionData => {
+      const raw = d.data() as Record<string, any>;
+      const serverMs = raw.serverUpdatedAt?.toMillis?.() ?? raw.updatedAt ?? 0;
+      const copy = { ...raw };
+      delete copy.serverUpdatedAt;
+      return { id: d.id, ...copy, updatedAt: serverMs } as unknown as TransactionData;
+    };
 
     // Targeted per-student or per-staff lookup:
     // 1. If session list is already cached & synced, slice locally at 0 reads!
@@ -393,9 +430,7 @@ export const getTransactions = async (
             ? query(baseCol, where("studentId", "==", filters.studentId))
             : query(baseCol, where("staffId", "==", filters.staffId!));
           const snap = await getDocs(q);
-          return snap.docs.map(
-            (d) => ({ id: d.id, ...(d.data() as object) } as unknown as TransactionData)
-          );
+          return snap.docs.map(normalizeTxnDoc);
         },
         { forceRefresh, deleteDomain: 'transactionsDelete' }
       );
@@ -405,14 +440,6 @@ export const getTransactions = async (
         session: requestedAllSessions ? 'ALL' : targetSession || undefined,
       });
     }
-
-const normalizeTxnDoc = (d: any): TransactionData => {
-  const raw = d.data() as Record<string, any>;
-  const serverMs = raw.serverUpdatedAt?.toMillis?.() ?? raw.updatedAt ?? 0;
-  const copy = { ...raw };
-  delete copy.serverUpdatedAt;
-  return { id: d.id, ...copy, updatedAt: serverMs } as unknown as TransactionData;
-};
 
     // Session-level delta-synced collection
     const sessionTxns = await deltaSyncSessionList<TransactionData>({

@@ -3,7 +3,7 @@ import { db } from '../lib/firebase';
 import bcrypt from 'bcryptjs';
 import { getSchoolSettings, saveSchoolSettings } from './settingsService';
 import { bumpSyncVersion, invalidateCacheKey } from '../lib/erpCache';
-import { deleteStaff, getStaff } from './staffService';
+import { getStaffIncludingSuperAdmin } from './staffService';
 
 const safeStorageGet = (key: string): string | null => {
   try { return localStorage.getItem(key); } catch { return null; }
@@ -93,6 +93,8 @@ export const createDefaultAdminIfNeeded = async () => {
     }
 
     safeStorageSet('default_admins_seeded_v1', 'true');
+    await invalidateCacheKey('staff:all').catch(() => {});
+    await bumpSyncVersion('staff').catch(() => {});
     await saveSchoolSettings({ adminsSeeded: true }).catch(() => {});
   } catch (error) {
     console.error('Error creating default admins', error);
@@ -101,30 +103,21 @@ export const createDefaultAdminIfNeeded = async () => {
 
 
 export const getAllAdmins = async () => {
-  const allStaff = await getStaff();
-  const admins = allStaff.filter((a) => ['Admin', 'Principal', 'Manager'].includes(a.role));
-  
+  const allStaff = await getStaffIncludingSuperAdmin();
+  const admins = allStaff.filter((a) => ['Super Admin', 'Admin', 'Principal', 'Manager'].includes(a.role));
+
   const uniqueEmails = new Set<string>();
   const uniqueAdmins = [];
-  
+
   for (const admin of admins) {
     const normEmail = (admin.email || '').trim().toLowerCase();
     if (normEmail && uniqueEmails.has(normEmail)) {
-      // Duplicate found in database! Let's delete it cleanly and sync cache.
-      try {
-        if (admin.id) {
-          await deleteStaff(admin.id);
-          console.log(`Deleted duplicate admin for ${normEmail}`);
-        }
-      } catch(e) {
-        console.error("Could not delete duplicate", e);
-      }
-    } else {
-      if (normEmail) uniqueEmails.add(normEmail);
-      uniqueAdmins.push(admin);
+      continue;
     }
+    if (normEmail) uniqueEmails.add(normEmail);
+    uniqueAdmins.push(admin);
   }
-  
+
   return uniqueAdmins;
 };
 
@@ -147,13 +140,20 @@ export const setupInitialProfiles = async () => {
     return;
   }
   const snap = await getDocs(collection(db, 'staff'));
+  let updatedAny = false;
   for (const d of snap.docs) {
     const data = d.data();
     if (data.role === 'Principal' && data.name === 'Principal / Admin') {
-      await updateDoc(doc(db, 'staff', d.id), { name: 'Mohd Arif' });
+      await updateDoc(doc(db, 'staff', d.id), { name: 'Mohd Arif', updatedAt: Date.now() });
+      updatedAny = true;
     } else if (data.role === 'Manager' && data.name === 'Manager') {
-      await updateDoc(doc(db, 'staff', d.id), { name: 'Mufti Shariq' });
+      await updateDoc(doc(db, 'staff', d.id), { name: 'Mufti Shariq', updatedAt: Date.now() });
+      updatedAny = true;
     }
+  }
+  if (updatedAny) {
+    await invalidateCacheKey('staff:all').catch(() => {});
+    await bumpSyncVersion('staff').catch(() => {});
   }
   safeStorageSet('profiles_setup', 'true');
 };

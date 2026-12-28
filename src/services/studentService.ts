@@ -25,6 +25,7 @@ import {
   patchCachedArray,
 } from '../lib/erpCache';
 import { resolveActiveSession } from './settingsService';
+import { getClassById } from './classService';
 
 const STUDENTS_COLLECTION = 'students';
 const getStudentsCacheKey = (session: string | null) => `students:${session || 'ALL'}`;
@@ -46,6 +47,22 @@ export interface SessionHistoryEntry {
   outcome: 'Promoted' | 'Graduated' | 'Left';
   recordedAt: string;
 }
+
+export interface IssuedDocumentRecord {
+  key: string;
+  label: string;
+  issued: boolean;
+  issuedDate?: string;
+  remarks?: string;
+  updatedBy?: string;
+}
+
+export const DEFAULT_ISSUED_DOCUMENT_ITEMS: ReadonlyArray<{ key: string; label: string }> = [
+  { key: 'result', label: 'Result / Report Card' },
+  { key: 'tc', label: 'Transfer Certificate (TC)' },
+  { key: 'cc', label: 'Character Certificate (CC)' },
+  { key: 'bc', label: 'Birth Certificate (School Record - BC)' },
+];
 
 export interface StudentData {
   id?: string;
@@ -70,9 +87,12 @@ export interface StudentData {
   assignedFeeGroups?: string[];
   photoUrl?: string;
   documents?: { name: string; url: string }[];
+  issuedDocuments?: IssuedDocumentRecord[];
   status?: 'Active' | 'Inactive';
-  alumniStatus?: 'Graduated' | 'Left';
+  alumniStatus?: 'Graduated' | 'Left' | '';
   leftSession?: string;
+  leftDate?: string;
+  leavingReason?: string;
   sessionHistory?: SessionHistoryEntry[];
   createdAt?: string;
   updatedAt?: number;
@@ -89,6 +109,8 @@ export interface StudentData {
   previousPaidAmount?: number;
   previousSession?: string;
   billedMonths?: string[];
+  billedTuitionMonths?: string[];
+  billedTransportMonths?: string[];
   lateFeesApplied?: string[];
   session?: string;
   caste?: string;
@@ -138,6 +160,48 @@ export const addStudent = async (studentData: StudentData) => {
       payload.session = activeSession;
     }
 
+    // Check duplicate admissionNo & rollNumber in same session before saving
+    const existingSessionStudents = await getStudents({ session: payload.session });
+    const trimmedAdm = (payload.admissionNo || '').trim();
+    if (trimmedAdm) {
+      const dupAdm = existingSessionStudents.find(
+        (s) => (s.admissionNo || '').trim().toLowerCase() === trimmedAdm.toLowerCase()
+      );
+      if (dupAdm) {
+        throw new Error(`Admission Number "${trimmedAdm}" is already assigned to ${dupAdm.firstName} ${dupAdm.lastName || ''}.`);
+      }
+      payload.admissionNo = trimmedAdm;
+    } else {
+      const yr = String(payload.session || new Date().getFullYear()).slice(0, 4);
+      const usedNums = new Set(existingSessionStudents.map((s) => (s.admissionNo || '').trim().toLowerCase()));
+      let seq = existingSessionStudents.length + 1;
+      let generatedAdm = `MNPS-${yr}-${String(seq).padStart(4, '0')}`;
+      while (usedNums.has(generatedAdm.toLowerCase())) {
+        seq++;
+        generatedAdm = `MNPS-${yr}-${String(seq).padStart(4, '0')}`;
+      }
+      payload.admissionNo = generatedAdm;
+    }
+
+    const trimmedRoll = String(payload.rollNumber ?? '').trim();
+    if (trimmedRoll && payload.classId) {
+      const secNorm = String(payload.sectionId ?? '').trim().toLowerCase();
+      const dupRoll = existingSessionStudents.find(
+        (s) =>
+          s.status !== 'Inactive' &&
+          s.classId === payload.classId &&
+          (!secNorm || String(s.sectionId ?? '').trim().toLowerCase() === secNorm) &&
+          String(s.rollNumber ?? '').trim().toLowerCase() === trimmedRoll.toLowerCase()
+      );
+      if (dupRoll) {
+        throw new Error(`Roll Number "${trimmedRoll}" is already assigned to ${dupRoll.firstName} ${dupRoll.lastName || ''} in this class/section.`);
+      }
+      const parsedRoll = Number(trimmedRoll);
+      if (Number.isFinite(parsedRoll)) {
+        payload.rollNumber = parsedRoll;
+      }
+    }
+
     const prevVersions = await getSyncVersions();
     const sanitizedPayload = cleanStudentWrite(payload);
     const docRef = await addDoc(collection(db, STUDENTS_COLLECTION), {
@@ -184,7 +248,10 @@ export const getStudents = async (
   forceRefresh = false
 ): Promise<StudentData[]> => {
   try {
-    const activeSession = filters?.session || (await resolveActiveSession());
+    const activeSession =
+      filters?.session === 'ALL'
+        ? null
+        : filters?.session || (await resolveActiveSession());
 
     const sessionStudents = await deltaSyncSessionList<StudentData>({
       cacheKey: getStudentsCacheKey(activeSession),
@@ -273,12 +340,14 @@ export const getStudentById = async (id: string, forceRefresh = false): Promise<
 
 export const updateStudent = async (id: string, updateData: Partial<StudentData>) => {
   try {
-    const payload = {
+    const payload: Partial<StudentData> = {
       ...updateData,
       ...(typeof updateData.email === 'string' ? { email: updateData.email.trim().toLowerCase() } : {}),
       updatedAt: Date.now()
     };
-    if (payload.password && !payload.password.startsWith('$2a$') && !payload.password.startsWith('$2b$')) {
+    if (payload.password === '') {
+      delete payload.password;
+    } else if (payload.password && !payload.password.startsWith('$2a$') && !payload.password.startsWith('$2b$')) {
       payload.password = bcrypt.hashSync(payload.password, 10);
     }
     const prevVersions = await getSyncVersions();
@@ -313,6 +382,10 @@ export const updateStudent = async (id: string, updateData: Partial<StudentData>
 
 export const deleteStudent = async (id: string) => {
   try {
+    const loanSnap = await getDocs(query(collection(db, 'library_circulation'), where('memberId', '==', id)));
+    if (loanSnap.docs.some((d) => d.data()?.memberType === 'Internal' && d.data()?.status !== 'Returned')) {
+      throw new Error('Cannot delete student: an unreturned library book is currently issued to this student.');
+    }
     const versions = await getSyncVersions();
     await deleteDoc(doc(db, STUDENTS_COLLECTION, id));
     const newDelVer = await bumpSyncVersion('studentsDelete');
@@ -344,6 +417,13 @@ export const deleteStudent = async (id: string) => {
 export const deleteStudentsBatch = async (ids: string[]) => {
   if (ids.length === 0) return;
   try {
+    for (let i = 0; i < ids.length; i += 30) {
+      const slice = ids.slice(i, i + 30);
+      const loanSnap = await getDocs(query(collection(db, 'library_circulation'), where('memberId', 'in', slice)));
+      if (loanSnap.docs.some((d) => d.data()?.memberType === 'Internal' && d.data()?.status !== 'Returned')) {
+        throw new Error('Cannot delete selected students: at least one student still has an unreturned library book.');
+      }
+    }
     const versions = await getSyncVersions();
     const CHUNK = 400;
     for (let i = 0; i < ids.length; i += CHUNK) {
@@ -470,28 +550,54 @@ export const promoteAndRolloverSession = async (params: SessionRolloverParams): 
 
   let classesCreated = 0;
   if (!srcClassSnap.empty) {
+    const existingTargetDocs = new Map<string, { id: string; sections: string[] }>();
+    tgtClassSnap.docs.forEach((d) => {
+      const dData = d.data();
+      const cName = String(dData.className || '').trim().toLowerCase();
+      if (cName && !existingTargetDocs.has(cName)) {
+        const secs = Array.isArray(dData.sections) ? dData.sections.map((s: any) => String(s || '').trim()).filter(Boolean) : [];
+        existingTargetDocs.set(cName, { id: d.id, sections: secs });
+      }
+    });
+
     const classBatch = writeBatch(db);
+    let classBatchOps = 0;
     srcClassSnap.docs.forEach((d) => {
       const cData = d.data();
       const cName = String(cData.className || '').trim();
       const cLower = cName.toLowerCase();
-      const secs = Array.isArray(cData.sections) ? cData.sections : (cData.sections ? [String(cData.sections)] : []);
+      const secs = Array.isArray(cData.sections) ? cData.sections.map((s: any) => String(s || '').trim()).filter(Boolean) : (cData.sections ? [String(cData.sections).trim()] : []);
       const firstSec = String(secs[0] || '').trim().toLowerCase();
       const exactKey = firstSec ? `${cLower}__${firstSec}` : cLower;
-      if (!targetClassMap.has(exactKey) && (!firstSec || !targetClassMap.has(cLower))) {
-        const newRef = doc(collection(db, 'school_classes'));
-        classBatch.set(newRef, { ...cData, session: targetSession });
-        if (cLower) {
-          if (!targetClassMap.has(cLower)) targetClassMap.set(cLower, newRef.id);
-          secs.forEach((sec: any) => {
-            const sLower = String(sec || '').trim().toLowerCase();
-            if (sLower) targetClassMap.set(`${cLower}__${sLower}`, newRef.id);
+      if (!targetClassMap.has(exactKey)) {
+        const existingTarget = existingTargetDocs.get(cLower);
+        if (existingTarget) {
+          const mergedSecs = Array.from(new Set([...existingTarget.sections, ...secs]));
+          if (mergedSecs.length > existingTarget.sections.length) {
+            classBatch.update(doc(db, 'school_classes', existingTarget.id), { sections: mergedSecs });
+            existingTarget.sections = mergedSecs;
+            classBatchOps++;
+          }
+          secs.forEach((sec) => {
+            targetClassMap.set(`${cLower}__${sec.toLowerCase()}`, existingTarget.id);
           });
+        } else {
+          const newRef = doc(collection(db, 'school_classes'));
+          classBatch.set(newRef, { ...cData, session: targetSession });
+          classBatchOps++;
+          if (cLower) {
+            if (!targetClassMap.has(cLower)) targetClassMap.set(cLower, newRef.id);
+            existingTargetDocs.set(cLower, { id: newRef.id, sections: secs });
+            secs.forEach((sec) => {
+              const sLower = sec.toLowerCase();
+              if (sLower) targetClassMap.set(`${cLower}__${sLower}`, newRef.id);
+            });
+          }
+          classesCreated++;
         }
-        classesCreated++;
       }
     });
-    if (classesCreated > 0) {
+    if (classBatchOps > 0) {
       await classBatch.commit();
     }
   }
@@ -592,7 +698,8 @@ export const promoteAndRolloverSession = async (params: SessionRolloverParams): 
       targetClassMap.get(mappedLower) ||
       mappedTargetName ||
       s.classId;
-    const unpaid = carryForwardDues ? Math.round(dueByStudent.get(sDoc.id) || 0) : 0;
+    const isSettled = (s as any).settledForSession === sourceSession;
+    const unpaid = carryForwardDues && !isSettled ? Math.round((dueByStudent.get(sDoc.id) || 0) * 100) / 100 : 0;
 
     ops.push({
       type: 'updateStudent',
@@ -602,6 +709,9 @@ export const promoteAndRolloverSession = async (params: SessionRolloverParams): 
         classId: nextClassId,
         previousSession: sourceSession,
         billedMonths: [],
+        billedTuitionMonths: [],
+        billedTransportMonths: [],
+        lateFeesApplied: [],
         sessionHistory: nextHistory,
         updatedAt: nowMs,
         serverUpdatedAt: serverTimestamp(),
@@ -628,6 +738,23 @@ export const promoteAndRolloverSession = async (params: SessionRolloverParams): 
         },
       });
       duesCarriedCount++;
+    } else if (unpaid < 0) {
+      ops.push({
+        type: 'addTxn',
+        ref: doc(collection(db, 'transactions')),
+        data: {
+          type: 'Discount',
+          category: 'Advance Balance Carryforward',
+          amount: Math.abs(unpaid),
+          date: nowIso,
+          description: `Opening Advance Balance carried from Session ${sourceSession}`,
+          studentId: sDoc.id,
+          session: targetSession,
+          createdAt: nowIso,
+          updatedAt: nowMs,
+          serverUpdatedAt: serverTimestamp(),
+        },
+      });
     }
   }
 
@@ -653,4 +780,85 @@ export const promoteAndRolloverSession = async (params: SessionRolloverParams): 
   );
 
   return { classesCreated, promotedCount, graduatedCount, duesCarriedCount };
+};
+
+/**
+ * Cleanly restores an archived/left student into the active session.
+ */
+export const restoreStudentToActiveSession = async (student: StudentData): Promise<void> => {
+  if (!student.id) throw new Error('Missing student ID');
+  const activeSession = (await resolveActiveSession()) || '2026-2027';
+  let resolvedClassId = student.classId;
+
+  // Map historical classId cleanly if it belonged to an older session
+  let lastHistClass = student.sessionHistory?.[student.sessionHistory.length - 1]?.className;
+  if (!lastHistClass && student.classId) {
+    const oldCls = await getClassById(student.classId).catch(() => null);
+    if (oldCls?.className) lastHistClass = oldCls.className;
+  }
+  const activeClsSnap = await getDocs(
+    query(collection(db, 'school_classes'), where('session', '==', activeSession))
+  );
+  if (!activeClsSnap.empty) {
+    const exactIdMatch = activeClsSnap.docs.find((d) => d.id === student.classId);
+    if (!exactIdMatch) {
+      const targetName = (lastHistClass || student.classId || '').trim().toLowerCase();
+      const targetSec = (student.sectionId || '').trim().toLowerCase();
+      const byNameAndSec = activeClsSnap.docs.find((d) => {
+        const dData = d.data();
+        const secs = Array.isArray(dData.sections) ? dData.sections : [];
+        return (
+          String(dData.className || '').trim().toLowerCase() === targetName &&
+          (!targetSec || secs.some((s: any) => String(s).trim().toLowerCase() === targetSec))
+        );
+      });
+      const byNameOnly = activeClsSnap.docs.find(
+        (d) => String(d.data().className || '').trim().toLowerCase() === targetName
+      );
+      if (byNameAndSec) resolvedClassId = byNameAndSec.id;
+      else if (byNameOnly) resolvedClassId = byNameOnly.id;
+    }
+  }
+
+  await updateStudent(student.id, {
+    status: 'Active',
+    alumniStatus: '',
+    leftSession: '',
+    leftDate: '',
+    leavingReason: '',
+    session: activeSession,
+    classId: resolvedClassId,
+  });
+  await autoLog(`Restored student ${student.firstName} ${student.lastName || ''} to Session ${activeSession}`);
+};
+
+/**
+ * Explicitly marks a student as Left School mid-session (Naam Katwaya) or Course Completed (Graduated),
+ * keeping full history while stopping future active-session billing/rolls.
+ */
+export const markStudentStatusOutcome = async (
+  student: StudentData,
+  outcome: 'Left' | 'Graduated',
+  opts: { leftSession?: string; leftDate?: string; leavingReason?: string } = {}
+): Promise<Partial<StudentData>> => {
+  if (!student.id) throw new Error('Missing student ID');
+  const activeSession = opts.leftSession || student.session || (await resolveActiveSession()) || '2026-2027';
+  const todayStr = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  const leftDate = opts.leftDate || todayStr;
+  const leavingReason =
+    (opts.leavingReason || '').trim() ||
+    (outcome === 'Left' ? 'Left School Mid-Session (Naam Katwaya)' : 'Course Completed / Passed');
+  const patch: Partial<StudentData> = {
+    status: 'Inactive',
+    alumniStatus: outcome,
+    leftSession: activeSession,
+    leftDate,
+    leavingReason,
+  };
+  await updateStudent(student.id, patch);
+  const label = outcome === 'Left' ? 'Left School (Naam Katwaya)' : 'Course Completed (Graduated)';
+  await autoLog(
+    `Marked student ${student.firstName} ${student.lastName || ''} as ${label} (${activeSession})`
+  ).catch(() => {});
+  return patch;
 };

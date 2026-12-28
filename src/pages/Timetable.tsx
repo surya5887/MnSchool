@@ -1,13 +1,16 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { motion } from 'framer-motion';
 import {
   getTimetable,
   assignPeriod,
   removePeriod,
+  deleteAndShiftTimetablePeriod,
+  renameTimetableDayBatch,
   getTimetableStructure,
   saveTimetableStructure,
   getAllTimetables,
   getAllTimetableStructures,
+  doesEntryMatchTeacher,
   formatLectureLabel,
   DEFAULT_TIMETABLE_DAYS,
   DEFAULT_LECTURE_SLOTS,
@@ -20,6 +23,7 @@ import { getSchoolSettings } from '../services/settingsService';
 import { getStaff, type StaffData } from '../services/staffService';
 import { getStoredAuthUser } from '../services/authService';
 import TeacherLectureModal from '../components/TeacherLectureModal';
+import toast from 'react-hot-toast';
 import { Plus, Clock, Printer } from 'lucide-react';
 import Modal from '../components/Modal';
 import './Timetable.css';
@@ -27,6 +31,7 @@ import './Timetable.css';
 const Timetable: React.FC = () => {
   const authUser = getStoredAuthUser(true);
   const role = authUser.role || '';
+  const isAdmin = ['Admin', 'Principal', 'Manager', 'Super Admin'].includes(role);
     const [schoolName, setSchoolName] = useState('School ERP');
   useEffect(() => {
     getSchoolSettings().then(s => {
@@ -63,14 +68,17 @@ const Timetable: React.FC = () => {
   const [editingDayIndex, setEditingDayIndex] = useState<number | null>(null);
   const [periodFormData, setPeriodFormData] = useState({ name: '', isBreak: false });
   const [dayFormData, setDayFormData] = useState({ name: '', isHoliday: false });
+  const timetableReqRef = useRef(0);
 
   const fetchTimetableAndStructure = async (cid: string) => {
     if (!cid) return;
+    const reqId = ++timetableReqRef.current;
     try {
       const [data, structure] = await Promise.all([
         getTimetable(cid),
         getTimetableStructure(cid)
       ]);
+      if (reqId !== timetableReqRef.current) return;
       setTimetable(data);
       if (structure) {
         // Map string days to object for backward compatibility
@@ -85,24 +93,45 @@ const Timetable: React.FC = () => {
         setPeriods(DEFAULT_LECTURE_SLOTS);
       }
     } catch (error) {
-      console.error("Error fetching timetable data", error);
+      if (reqId === timetableReqRef.current) console.error("Error fetching timetable data", error);
     }
   };
 
   useEffect(() => {
+    let isMounted = true;
     const initData = async () => {
       try {
         const [classData, staffData] = await Promise.all([
           getClasses(),
-          role === 'Student' ? Promise.resolve([] as StaffData[]) : getStaff(),
+          isAdmin ? getStaff() : Promise.resolve([] as StaffData[]),
         ]);
+        if (!isMounted) return;
         setClasses(classData);
         setStaffList(staffData.filter(s => s.status === 'Active'));
         if (role === 'Teacher') {
           Promise.all([getAllTimetables(), getAllTimetableStructures()]).then(([tt, st]) => {
+            if (!isMounted) return;
             setAllTimetables(tt);
             setAllStructures(st);
           }).catch(() => {});
+        }
+        if (role === 'Student' && authUser.id) {
+          const studentInfo = await getStudentById(authUser.id);
+          if (!isMounted) return;
+          if (studentInfo) {
+            let effectiveClasses = classData;
+            if (studentInfo.session && (!studentInfo.classId || !classData.some(c => c.id === studentInfo.classId || c.className === studentInfo.classId))) {
+              effectiveClasses = await getClasses(studentInfo.session).catch(() => classData);
+              if (!isMounted) return;
+              if (effectiveClasses.length > 0) setClasses(effectiveClasses);
+            }
+            const matchedClass = effectiveClasses.find(c => c.id === studentInfo.classId || c.className === studentInfo.classId);
+            if (matchedClass?.id) {
+              setClassFilter(matchedClass.id);
+              fetchTimetableAndStructure(matchedClass.id);
+            }
+            return;
+          }
         }
         if (classData.length > 0) {
           let defaultClass = classData[0].id || '';
@@ -112,25 +141,18 @@ const Timetable: React.FC = () => {
               ? classData.find(c => c.className === authUser.assignedClass || c.id === authUser.assignedClass)
               : undefined;
             defaultClass = assignedClassDoc?.id || myClassByMapping?.id || '';
-          } else if (role === 'Student' && authUser.id) {
-            const studentInfo = await getStudentById(authUser.id);
-            if (studentInfo && studentInfo.classId) {
-              const matchedClass = classData.find(c => c.id === studentInfo.classId || c.className === studentInfo.classId);
-              if (matchedClass) {
-                defaultClass = matchedClass.id || '';
-              }
-            }
           }
-          if (defaultClass) {
+          if (defaultClass && isMounted) {
             setClassFilter(defaultClass);
             fetchTimetableAndStructure(defaultClass);
           }
         }
       } catch (error) {
-        console.error("Error fetching classes", error);
+        if (isMounted) console.error("Error fetching classes", error);
       }
     };
     initData();
+    return () => { isMounted = false; };
   }, []);
 
   const handleClassChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
@@ -141,34 +163,75 @@ const Timetable: React.FC = () => {
 
   const handleAssign = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isSavingTimetable) return;
+    if (!isAdmin || isSavingTimetable) return;
     setIsSavingTimetable(true);
     try {
+      const targetPeriodIdx = Number(assignment.periodIndex);
+      if (assignment.teacher.trim() || assignment.teacherId) {
+        const [everyoneTimetables, allStructs] = await Promise.all([
+          getAllTimetables().catch(() => [] as TimetableEntry[]),
+          getAllTimetableStructures().catch(() => ({} as Record<string, TimetableStructure>))
+        ]);
+        const clash = everyoneTimetables.find(t => {
+          if (t.classId === classFilter) return false;
+          if (t.day?.toLowerCase() !== assignment.day.toLowerCase()) return false;
+          if (Number(t.periodIndex) !== targetPeriodIdx) return false;
+          if (!doesEntryMatchTeacher(t, assignment.teacher.trim(), assignment.teacherId || undefined)) return false;
+
+          // Ignore inactive / deleted / past-session classes
+          const clashCls = classes.find(c => c.id === t.classId);
+          if (!clashCls) return false;
+
+          // Ignore if that class has marked that day Holiday or that slot Break
+          const st = allStructs[t.classId];
+          if (st?.days) {
+            const dObj = st.days.find((d: any) => (typeof d === 'string' ? d : d?.name)?.toLowerCase() === (t.day || '').toLowerCase());
+            if (dObj && typeof dObj === 'object' && dObj.isHoliday) return false;
+          }
+          const slots = st?.periods || DEFAULT_LECTURE_SLOTS;
+          if (slots[targetPeriodIdx]?.isBreak) return false;
+
+          return true;
+        });
+        if (clash) {
+          const clashCls = classes.find(c => c.id === clash.classId);
+          const clashLabel = clashCls ? `${clashCls.className}${clashCls.sections?.length ? ` (${clashCls.sections.join(', ')})` : ''}` : clash.classId;
+          const proceed = window.confirm(
+            `Schedule Conflict: "${assignment.teacher}" is already assigned to "${clashLabel}" (${clash.subject}) for Lecture ${targetPeriodIdx + 1} on ${assignment.day}.\n\nAssign here anyway?`
+          );
+          if (!proceed) {
+            setIsSavingTimetable(false);
+            return;
+          }
+        }
+      }
       await assignPeriod({
         classId: classFilter,
         ...assignment,
-        periodIndex: Number(assignment.periodIndex)
+        periodIndex: targetPeriodIdx
       });
       setIsModalOpen(false);
+      toast.success('Lecture assigned');
       fetchTimetableAndStructure(classFilter);
     } catch (error) {
       console.error("Error assigning period", error);
-      alert('Failed to assign lecture. Please try again.');
+      toast.error('Failed to assign lecture. Please try again.');
     } finally {
       setIsSavingTimetable(false);
     }
   };
 
   const handleClearPeriod = async () => {
-    if (isSavingTimetable) return;
+    if (!isAdmin || isSavingTimetable) return;
     setIsSavingTimetable(true);
     try {
       await removePeriod(classFilter, assignment.day, assignment.periodIndex);
       setIsModalOpen(false);
+      toast.success('Lecture cleared');
       fetchTimetableAndStructure(classFilter);
     } catch (error) {
       console.error("Error clearing period", error);
-      alert('Failed to clear lecture. Please try again.');
+      toast.error('Failed to clear lecture. Please try again.');
     } finally {
       setIsSavingTimetable(false);
     }
@@ -180,28 +243,28 @@ const Timetable: React.FC = () => {
       return true;
     } catch (error) {
       console.error("Error saving structure", error);
-      alert('Failed to save timetable structure. Please try again.');
+      toast.error('Failed to save timetable structure. Please try again.');
       return false;
     }
   };
 
   // --- Lecture Management ---
   const handleAddPeriod = () => {
-    if (role === 'Student') return;
+    if (!isAdmin) return;
     setEditingPeriodIndex(null);
     setPeriodFormData({ name: `Lecture ${periods.length + 1}`, isBreak: false });
     setEditPeriodModalOpen(true);
   };
 
   const handleEditPeriod = (index: number) => {
-    if (role === 'Student') return;
+    if (!isAdmin) return;
     setEditingPeriodIndex(index);
     setPeriodFormData(periods[index]);
     setEditPeriodModalOpen(true);
   };
 
   const handleSavePeriod = async (e: React.FormEvent) => {
-    if (role === 'Student') return;
+    if (!isAdmin) return;
     e.preventDefault();
     if (isSavingTimetable) return;
     const newPeriods = [...periods];
@@ -223,16 +286,19 @@ const Timetable: React.FC = () => {
   };
 
   const handleDeletePeriod = async () => {
-    if (role === 'Student') return;
+    if (!isAdmin) return;
     if (editingPeriodIndex === null || isSavingTimetable) return;
-    if (window.confirm("Delete this lecture? Assigned teachers in this column will be orphaned.")) {
-      const newPeriods = periods.filter((_, i) => i !== editingPeriodIndex);
+    if (window.confirm("Delete this lecture? Assigned classes in this lecture slot will be removed and later slots shifted.")) {
+      const targetIdx = editingPeriodIndex;
+      const newPeriods = periods.filter((_, i) => i !== targetIdx);
       setIsSavingTimetable(true);
       try {
         const ok = await saveStructure(days, newPeriods);
         if (ok) {
+          await deleteAndShiftTimetablePeriod(classFilter, targetIdx);
           setPeriods(newPeriods);
           setEditPeriodModalOpen(false);
+          fetchTimetableAndStructure(classFilter);
         }
       } finally {
         setIsSavingTimetable(false);
@@ -242,33 +308,48 @@ const Timetable: React.FC = () => {
 
   // --- Day Management ---
   const handleAddDay = () => {
-    if (role === 'Student') return;
+    if (!isAdmin) return;
     setEditingDayIndex(null);
     setDayFormData({ name: 'New Day', isHoliday: false });
     setEditDayModalOpen(true);
   };
 
   const handleEditDay = (index: number) => {
-    if (role === 'Student') return;
+    if (!isAdmin) return;
     setEditingDayIndex(index);
     setDayFormData(days[index]);
     setEditDayModalOpen(true);
   };
 
   const handleSaveDay = async (e: React.FormEvent) => {
-    if (role === 'Student') return;
+    if (!isAdmin) return;
     e.preventDefault();
     if (isSavingTimetable) return;
+    const cleanName = dayFormData.name.trim();
+    if (!cleanName) {
+      toast.error('Please enter a day name.');
+      return;
+    }
+    if (days.some((d, idx) => idx !== editingDayIndex && d.name.trim().toLowerCase() === cleanName.toLowerCase())) {
+      toast.error(`Day "${cleanName}" already exists.`);
+      return;
+    }
+    const oldDayName = editingDayIndex !== null ? days[editingDayIndex]?.name : '';
+    const updatedDay = { ...dayFormData, name: cleanName };
     const newDays = [...days];
     if (editingDayIndex !== null) {
-      newDays[editingDayIndex] = dayFormData;
+      newDays[editingDayIndex] = updatedDay;
     } else {
-      newDays.push(dayFormData);
+      newDays.push(updatedDay);
     }
     setIsSavingTimetable(true);
     try {
       const ok = await saveStructure(newDays, periods);
       if (ok) {
+        if (oldDayName && oldDayName !== cleanName) {
+          await renameTimetableDayBatch(classFilter, oldDayName, cleanName);
+          fetchTimetableAndStructure(classFilter);
+        }
         setDays(newDays);
         setEditDayModalOpen(false);
       }
@@ -278,16 +359,22 @@ const Timetable: React.FC = () => {
   };
 
   const handleDeleteDay = async () => {
-    if (role === 'Student') return;
+    if (!isAdmin) return;
     if (editingDayIndex === null || isSavingTimetable) return;
-    if (window.confirm("Delete this day? Assignments for this day will be orphaned.")) {
+    if (window.confirm("Delete this day? Assignments for this day will also be removed.")) {
+      const deletedDayName = days[editingDayIndex]?.name;
       const newDays = days.filter((_, i) => i !== editingDayIndex);
       setIsSavingTimetable(true);
       try {
         const ok = await saveStructure(newDays, periods);
         if (ok) {
+          if (deletedDayName) {
+            const orphaned = timetable.filter(t => t.day === deletedDayName);
+            await Promise.all(orphaned.map(t => removePeriod(classFilter, t.day, t.periodIndex)));
+          }
           setDays(newDays);
           setEditDayModalOpen(false);
+          fetchTimetableAndStructure(classFilter);
         }
       } finally {
         setIsSavingTimetable(false);
@@ -296,7 +383,7 @@ const Timetable: React.FC = () => {
   };
 
   const handleCellClick = (day: string, periodIndex: number, existingEntry: TimetableEntry | undefined) => {
-    if (role === 'Student') return;
+    if (!isAdmin) return;
     const matchedStaff = existingEntry
       ? staffList.find(s => (existingEntry.teacherId && s.id === existingEntry.teacherId) || s.name.toLowerCase() === (existingEntry.teacher || '').trim().toLowerCase())
       : undefined;
@@ -314,7 +401,7 @@ const Timetable: React.FC = () => {
 
   return (
     <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="timetable-print-wrapper">
-              <style dangerouslySetInnerHTML={{
+              {!showMyLecturesModal && <style dangerouslySetInnerHTML={{
           __html: `
           @media print {
             @page { size: landscape; margin: 5mm; }
@@ -395,8 +482,8 @@ const Timetable: React.FC = () => {
                 print-color-adjust: exact !important;
             }
           }
-        `}} />
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '32px' }}>
+        `}} />}
+        <div className="no-print" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '32px' }}>
         <div className="no-print">
           <h1 className="page-title"><Clock size={28} style={{ display: 'inline', verticalAlign: 'middle', marginRight: '8px' }} /> Class Timetable</h1>
           <p className="page-subtitle">Visually manage and print daily schedules for teachers and students.</p>
@@ -450,22 +537,22 @@ const Timetable: React.FC = () => {
         <h2 style={{ fontSize: "1.4rem", fontWeight: "bold", margin: 0, color: "#333", textTransform: "uppercase", borderBottom: "2px solid #ccc", display: "inline-block", paddingBottom: "4px" }}>Class: {(() => { const c = classes.find(cls => cls.id === classFilter); return c ? (c.className + (c.sections?.[0] ? " - " + c.sections[0] : "")) : (authUser.assignedClass || "All"); })()} - Time Table</h2>
       </div>
       <div className="glass-panel print-grid-wrapper" style={{ padding: '24px', overflowX: 'auto' }}>
-        <div className="timetable-grid" style={{ display: 'grid', gridTemplateColumns: `100px repeat(${periods.length}, 1fr) 60px`, gap: '8px', minWidth: '800px' }}>
+        <div className="timetable-grid" style={{ display: 'grid', gridTemplateColumns: `100px repeat(${periods.length}, 1fr)${isAdmin ? ' 60px' : ''}`, gap: '8px', minWidth: '800px' }}>
 
           {/* Header Row */}
           <div style={{ fontWeight: 600, color: 'var(--text-muted)', padding: '12px', textAlign: 'center' }}>Day</div>
           {periods.map((p, i) => (
             <div
               key={i}
-              onClick={() => handleEditPeriod(i)}
+              onClick={() => isAdmin && handleEditPeriod(i)}
               className="timetable-header-cell"
-              style={{ background: p.isBreak ? 'transparent' : 'rgba(99, 102, 241, 0.1)', color: p.isBreak ? 'var(--text-muted)' : 'var(--primary)', fontWeight: 600, padding: '12px', textAlign: 'center', borderRadius: '8px', cursor: 'pointer', transition: 'var(--transition)' }}
-              title="Click to Edit Lecture"
+              style={{ background: p.isBreak ? 'transparent' : 'rgba(99, 102, 241, 0.1)', color: p.isBreak ? 'var(--text-muted)' : 'var(--primary)', fontWeight: 600, padding: '12px', textAlign: 'center', borderRadius: '8px', cursor: isAdmin ? 'pointer' : 'default', transition: 'var(--transition)' }}
+              title={isAdmin ? "Click to Edit Lecture" : undefined}
             >
               {formatLectureLabel(p.name, i)}
             </div>
           ))}
-          {role !== 'Student' && (
+          {isAdmin && (
             <div
               onClick={handleAddPeriod}
               className="timetable-add-cell"
@@ -481,15 +568,15 @@ const Timetable: React.FC = () => {
             <React.Fragment key={day.name}>
               <div
                 className="timetable-header-cell"
-                style={{ fontWeight: 600, padding: '12px', display: 'flex', alignItems: 'center', justifyContent: 'center', background: day.isHoliday ? '#fecaca' : 'white', borderRadius: '8px', border: '1px solid var(--glass-border)', boxShadow: '0 2px 4px rgba(0,0,0,0.02)', cursor: 'pointer' }}
-                onClick={() => handleEditDay(dIndex)}
-                title={day.isHoliday ? "Holiday" : "Edit Day"}
+                style={{ fontWeight: 600, padding: '12px', display: 'flex', alignItems: 'center', justifyContent: 'center', background: day.isHoliday ? '#fecaca' : 'white', borderRadius: '8px', border: '1px solid var(--glass-border)', boxShadow: '0 2px 4px rgba(0,0,0,0.02)', cursor: isAdmin ? 'pointer' : 'default' }}
+                onClick={() => isAdmin && handleEditDay(dIndex)}
+                title={isAdmin ? (day.isHoliday ? "Holiday" : "Edit Day") : undefined}
               >
                 {day.name} {day.isHoliday ? '(Holiday)' : ''}
               </div>
 
               {day.isHoliday ? (
-                <div className="glass-card holiday-cell" style={{ gridColumn: `span ${periods.length + (role === 'Student' ? 0 : 1)}`, padding: '12px', display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(239, 68, 68, 0.1)', color: '#ef4444', fontWeight: 700, borderRadius: '8px', border: '1px dashed #ef4444' }}>
+                <div className="glass-card holiday-cell" style={{ gridColumn: `span ${periods.length + (isAdmin ? 1 : 0)}`, padding: '12px', display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(239, 68, 68, 0.1)', color: '#ef4444', fontWeight: 700, borderRadius: '8px', border: '1px dashed #ef4444' }}>
                   DAY OFF / HOLIDAY
                 </div>
               ) : (
@@ -504,18 +591,18 @@ const Timetable: React.FC = () => {
                       <div
                         key={`${day.name}-${i}`}
                         className="glass-card timetable-cell"
-                        style={{ padding: '12px', textAlign: 'center', position: 'relative', border: '1px solid var(--glass-border)', cursor: role === 'Student' ? 'default' : 'pointer', transition: 'var(--transition)' }}
-                        onClick={() => handleCellClick(day.name, i, entry)}
+                        style={{ padding: '12px', textAlign: 'center', position: 'relative', border: '1px solid var(--glass-border)', cursor: isAdmin ? 'pointer' : 'default', transition: 'var(--transition)' }}
+                        onClick={() => isAdmin && handleCellClick(day.name, i, entry)}
                       >
                         <div style={{ fontWeight: 700, fontSize: '0.95rem', color: entry ? 'var(--text-main)' : 'var(--text-muted)' }}>
                           {entry ? entry.subject : 'Free'}
                         </div>
                         {entry && <div style={{ fontSize: '0.75rem', color: 'var(--primary)', fontWeight: 600, marginTop: '4px' }}>{entry.teacher}</div>}
-                        {role !== 'Student' && <div className="assign-hint">Assign</div>}
+                        {isAdmin && <div className="assign-hint">Assign</div>}
                       </div>
                     );
                   })}
-                  {role !== 'Student' && (
+                  {isAdmin && (
                     <div className="timetable-add-cell" style={{ background: 'transparent' }}></div>
                   )}
                 </>
@@ -524,19 +611,20 @@ const Timetable: React.FC = () => {
           ))}
 
           {/* Add Day Row */}
-          {role !== 'Student' && (
-            <div
-              onClick={handleAddDay}
-              className="timetable-add-cell"
-              style={{ fontWeight: 600, padding: '12px', display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(255,255,255,0.3)', borderRadius: '8px', cursor: 'pointer', color: 'var(--text-muted)' }}
-              title="Add Day"
-            >
-              <Plus size={20} />
-            </div>
+          {isAdmin && (
+            <>
+              <div
+                onClick={handleAddDay}
+                className="timetable-add-cell no-print"
+                style={{ fontWeight: 600, padding: '12px', display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(255,255,255,0.3)', borderRadius: '8px', cursor: 'pointer', color: 'var(--text-muted)' }}
+                title="Add Day"
+              >
+                <Plus size={20} />
+              </div>
+              {periods.map((_, i) => <div key={`empty-${i}`} className="no-print"></div>)}
+              <div className="no-print"></div>
+            </>
           )}
-          {/* Fill the rest of the bottom row with empty space */}
-          {periods.map((_, i) => <div key={`empty-${i}`}></div>)}
-          <div></div>
         </div>
       </div>
 

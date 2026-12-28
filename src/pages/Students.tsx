@@ -2,8 +2,9 @@ import { verifyAdminPassword, getStoredAuthUser } from '../services/authService'
 import React, { useState, useEffect, useMemo } from 'react';
 import { motion } from 'framer-motion';
 import { Link, useNavigate } from 'react-router-dom';
-import { Search, Plus, Trash2, Eye, Download, Archive } from 'lucide-react';
-import { getStudents, getAlumniStudents, deleteStudentsBatch, type StudentData } from '../services/studentService';
+import { Search, Plus, Trash2, Eye, Download, Archive, RotateCcw } from 'lucide-react';
+import { getStudents, getAlumniStudents, deleteStudentsBatch, restoreStudentToActiveSession, type StudentData } from '../services/studentService';
+import toast from 'react-hot-toast';
 import { exportToCSV } from '../utils/exportUtils';
 import { pickStudentPhone } from '../lib/whatsappPhone';
 import { getClasses, addClass, type ClassData, getSequenceIndex } from '../services/classService';
@@ -73,27 +74,39 @@ const Students: React.FC = () => {
   const handleAddClass = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isAddingClass || !newClassData.className || !newClassData.sections) return;
+    const trimmedClassName = newClassData.className.trim().toUpperCase();
+    const sectionsArray = Array.from(new Set(newClassData.sections.split(',').map(s => s.trim().toUpperCase()).filter(s => s)));
+    const targetSections = sectionsArray.length > 0 ? sectionsArray : ['A'];
+
+    const duplicate = classes.find(
+      c =>
+        c.className?.trim().toLowerCase() === trimmedClassName.toLowerCase() &&
+        (c.sections || []).some(sec => targetSections.includes(String(sec).trim().toUpperCase()))
+    );
+    if (duplicate) {
+      toast.error(`Class "${trimmedClassName}" with overlapping section already exists.`);
+      return;
+    }
+
     setIsAddingClass(true);
     try {
-      const trimmedClassName = newClassData.className.trim().toUpperCase();
-      const sectionsArray = Array.from(new Set(newClassData.sections.split(',').map(s => s.trim().toUpperCase()).filter(s => s)));
       const seqOrder = getSequenceIndex(trimmedClassName);
-      const classId = await addClass({
+      await addClass({
         className: trimmedClassName,
         order: seqOrder !== 999 ? seqOrder + 1 : classes.length + 1,
-        sections: sectionsArray.length > 0 ? sectionsArray : ['A'],
+        sections: targetSections,
         subjects: [],
         classTeacher: '',
         monthlyBaseFee: Math.max(0, Number(newClassData.feeAmount) || 0),
         fees: [{ feeName: newClassData.feeName || 'Monthly Tuition', amount: Math.max(0, Number(newClassData.feeAmount) || 0) }]
       });
-      console.log('Added class with ID:', classId);
+      toast.success(`Class "${trimmedClassName}" added!`);
       setClassModalOpen(false);
       setNewClassData({ className: '', sections: '', feeName: 'Monthly Tuition', feeAmount: '' });
       fetchData();
     } catch (error) {
       console.error("Error adding class", error);
-      alert('Failed to add class. Please try again.');
+      toast.error('Failed to add class. Please try again.');
     } finally {
       setIsAddingClass(false);
     }
@@ -152,11 +165,13 @@ const Students: React.FC = () => {
 
   const teacherFallback = useMemo(() => {
     if (role !== 'Teacher') return { class: '', section: '' };
-    const myClassByMapping = classes.find(c => c.classTeacher === authUser.name);
-    const isValidAssigned = authUser.assignedClass && classes.some(c => c.className === authUser.assignedClass);
+    const normTeacher = String(authUser.name || '').trim().toLowerCase();
+    const assignedNorm = String(authUser.assignedClass || '').trim().toLowerCase();
+    const matchingClasses = classes.filter(c => String(c.classTeacher || '').trim().toLowerCase() === normTeacher);
+    const isValidAssigned = Boolean(assignedNorm && classes.some(c => c.className?.trim().toLowerCase() === assignedNorm || c.id === authUser.assignedClass));
     return {
-      class: isValidAssigned ? authUser.assignedClass : (myClassByMapping?.className || authUser.assignedClass || ''),
-      section: authUser.assignedSection || (myClassByMapping?.sections?.[0] || '')
+      class: isValidAssigned ? authUser.assignedClass : (matchingClasses[0]?.className || authUser.assignedClass || ''),
+      section: authUser.assignedSection || (matchingClasses.length === 1 ? (matchingClasses[0]?.sections?.[0] || '') : '')
     };
   }, [classes, role, authUser]);
 
@@ -164,9 +179,11 @@ const Students: React.FC = () => {
     return students.filter(student => {
       // Role Restriction
       if (role === 'Teacher') {
-          if (teacherFallback.class) { const tfC = classes.find(c => c.id === teacherFallback.class || c.className === teacherFallback.class); if (!tfC || (student.classId !== tfC.id && (!student.classId || !tfC.className || student.classId.trim().toLowerCase() !== tfC.className.trim().toLowerCase()))) return false; }
+          if (!teacherFallback.class) return false;
+          const tfC = classes.find(c => c.id === teacherFallback.class || c.className === teacherFallback.class);
+          if (!tfC || (student.classId !== tfC.id && (!student.classId || !tfC.className || student.classId.trim().toLowerCase() !== tfC.className.trim().toLowerCase()))) return false;
           if (teacherFallback.section && (student.sectionId || '').trim().toLowerCase() !== (teacherFallback.section || '').trim().toLowerCase()) return false;
-        }
+      }
       
       const searchLower = searchTerm.toLowerCase();
       const matchesSearch = 
@@ -185,7 +202,7 @@ const Students: React.FC = () => {
         (lastHistClass && lastHistClass.trim().toLowerCase() === selectedClass.trim().toLowerCase())
       );
     })();
-      const matchesSection = (selectedSection === 'All' || !selectedSection) || student.sectionId === selectedSection;
+      const matchesSection = (selectedSection === 'All' || !selectedSection) || (student.sectionId || '').trim().toLowerCase() === selectedSection.trim().toLowerCase();
       
       return matchesSearch && matchesClass && matchesSection;
     }).sort((a, b) => {
@@ -277,7 +294,7 @@ const Students: React.FC = () => {
             <button onClick={handleExport} className="btn-secondary" style={{ height: '48px', padding: '0 24px' }}>
               <Download size={20} /> Export
             </button>
-            <div style={{ flex: 1, minWidth: '300px', position: 'relative' }}>
+            <div style={{ flex: 1, minWidth: 'min(260px, 100%)', position: 'relative' }}>
             <Search size={20} style={{ position: 'absolute', left: '16px', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }} />
             <input 
               type="text" 
@@ -433,6 +450,26 @@ const Students: React.FC = () => {
                   
                   {['Admin', 'Principal', 'Manager', 'Super Admin'].includes(role) && (
                     <div style={{ display: 'flex', gap: '6px' }}>
+                      {viewMode === 'alumni_archive' && (
+                        <button
+                          type="button"
+                          title="Restore Student to Active Session"
+                          onClick={async () => {
+                            if (!window.confirm(`Restore ${student.firstName} ${student.lastName || ''} to Active Session?`)) return;
+                            try {
+                              await restoreStudentToActiveSession(student);
+                              toast.success(`${student.firstName} restored to Active Session!`);
+                              fetchData();
+                            } catch (err) {
+                              console.error(err);
+                              toast.error('Failed to restore student.');
+                            }
+                          }}
+                          style={{ width: '32px', height: '32px', display: 'flex', justifyContent: 'center', alignItems: 'center', background: '#ecfdf5', border: '1px solid #a7f3d0', borderRadius: '8px', color: '#059669', cursor: 'pointer', transition: 'all 0.2s', boxShadow: '0 1px 2px rgba(0,0,0,0.05)' }}
+                        >
+                          <RotateCcw size={15} />
+                        </button>
+                      )}
                       <Link to={`/student/${student.id}`} style={{ width: '32px', height: '32px', display: 'flex', justifyContent: 'center', alignItems: 'center', background: 'white', border: '1px solid #e2e8f0', borderRadius: '8px', color: '#3b82f6', transition: 'all 0.2s', boxShadow: '0 1px 2px rgba(0,0,0,0.05)' }}>
                         <Eye size={16} />
                       </Link>

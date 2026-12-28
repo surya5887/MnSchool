@@ -1,4 +1,5 @@
 import { verifyAdminPassword } from '../services/authService';
+import toast from 'react-hot-toast';
 import React, { useState, useEffect } from 'react';
 import Loader from '../components/Loader';
 import { motion } from 'framer-motion';
@@ -6,6 +7,7 @@ import { Download, TrendingUp, TrendingDown, BookOpen, Plus, Trash2, Edit } from
 import { getTransactions, addTransaction, deleteTransaction, deleteTransactionsBatch, updateTransaction, type TransactionData } from '../services/financeService';
 import { getStudents, type StudentData } from '../services/studentService';
 import { getClasses, type ClassData } from '../services/classService';
+import { getStaffIncludingSuperAdmin, type StaffData } from '../services/staffService';
 import { getSchoolSettings, resolveActiveSession } from '../services/settingsService';
 import Modal from '../components/Modal';
 
@@ -53,6 +55,17 @@ const formatLedgerDate = (rawDate?: string): string => {
   return new Date(ts).toLocaleString([], { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 };
 
+const toISTDateTimeInput = (rawDate?: string): string => {
+  if (!rawDate) return getISTDateTimeLocalString();
+  const s = String(rawDate).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return `${s}T12:00`;
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(s)) return s;
+  const d = new Date(s);
+  if (isNaN(d.getTime())) return getISTDateTimeLocalString();
+  const ist = new Date(d.toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
+  return `${ist.getFullYear()}-${String(ist.getMonth() + 1).padStart(2, '0')}-${String(ist.getDate()).padStart(2, '0')}T${String(ist.getHours()).padStart(2, '0')}:${String(ist.getMinutes()).padStart(2, '0')}`;
+};
+
 const readActiveSessionSafe = (): string => {
   try {
     return localStorage.getItem('activeSession') || '';
@@ -70,13 +83,14 @@ const MasterLedger: React.FC = () => {
   const [transactions, setTransactions] = useState<TransactionData[]>([]);
   const [students, setStudents] = useState<StudentData[]>([]);
   const [classes, setClasses] = useState<ClassData[]>([]);
+  const [staffList, setStaffList] = useState<StaffData[]>([]);
   const [loading, setLoading] = useState(true);
   const [filterMonth, setFilterMonth] = useState('All');
   
   // Date and Stats State
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
-  const [statsPeriod, setStatsPeriod] = useState('30'); // '30', '60', '90', '180', '365'
+  const [statsPeriod, setStatsPeriod] = useState('filtered'); // 'filtered', '30', '60', '90', '180', '365', 'all'
 
   // Add Entry State
   const [isAddEntryOpen, setIsAddEntryOpen] = useState(false);
@@ -85,6 +99,7 @@ const MasterLedger: React.FC = () => {
     amount: '',
     description: '',
     category: 'General',
+    paymentMethod: 'Cash',
     date: getISTDateTimeLocalString()
   });
 
@@ -102,7 +117,7 @@ const MasterLedger: React.FC = () => {
 
   // Export State
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
-  const [exportOption, setExportOption] = useState('30');
+  const [exportOption, setExportOption] = useState('current');
   const [exportStartDate, setExportStartDate] = useState('');
   const [exportEndDate, setExportEndDate] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -123,15 +138,17 @@ const MasterLedger: React.FC = () => {
         return;
       }
 
-      const [data, stData, clData] = await Promise.all([
+      const [data, stData, clData, staffData] = await Promise.all([
         getTransactions({ session: targetSession }),
-        getStudents({ session: targetSession }),
-        getClasses(targetSession)
+        getStudents({ session: 'ALL' }),
+        getClasses(targetSession === 'ALL' ? 'ALL' : targetSession),
+        getStaffIncludingSuperAdmin().catch(() => [] as StaffData[]),
       ]);
       const sorted = [...data].sort((a, b) => (parseLedgerTime(a.date) || 0) - (parseLedgerTime(b.date) || 0));
       setTransactions(sorted);
       setStudents(stData);
       setClasses(clData);
+      setStaffList(staffData);
       setLoading(false);
     } catch (error) {
       console.error('Error fetching transactions', error);
@@ -145,6 +162,9 @@ const MasterLedger: React.FC = () => {
 
   const getExtendedDescription = (row: TransactionData) => {
     let desc = row.description;
+    if (row.receiptNo) {
+      desc = `[Rcpt #${row.receiptNo}] ${desc}`;
+    }
     if (row.studentId) {
       const student = students.find(s => s.id === row.studentId);
       if (student) {
@@ -152,8 +172,13 @@ const MasterLedger: React.FC = () => {
         const className = studentClass ? studentClass.className : student.classId;
         const section = student.sectionId ? `-${student.sectionId}` : '';
         const rollNo = student.rollNumber ? ` (Roll: ${student.rollNumber})` : '';
-        desc = `${desc} - ${student.firstName} ${student.lastName} [${className}${section}]${rollNo}`;
+        desc = `${desc} - ${student.firstName} ${student.lastName || ''} [${className}${section}]${rollNo}`;
+      } else {
+        desc = `${desc} - [Deleted Student: ${row.studentId.slice(-6)}]`;
       }
+    } else if (row.staffId) {
+      const staffMember = staffList.find(st => st.id === row.staffId);
+      desc = staffMember ? `${desc} - ${staffMember.name} (${staffMember.role})` : `${desc} - [Staff: ${row.staffId.slice(-6)}]`;
     }
     return desc;
   };
@@ -163,7 +188,7 @@ const MasterLedger: React.FC = () => {
     if (isSubmitting || !newEntry.description.trim()) return;
     const amt = Number(newEntry.amount);
     if (!(amt > 0)) {
-      alert('Please enter a valid amount greater than 0.');
+      toast.error('Please enter a valid amount greater than 0.');
       return;
     }
     setIsSubmitting(true);
@@ -172,16 +197,18 @@ const MasterLedger: React.FC = () => {
         type: newEntry.type as 'Income' | 'Expense',
         amount: Math.round(amt * 100) / 100,
         description: newEntry.description.trim(),
-        category: newEntry.category,
+        category: newEntry.category.trim() || 'General',
+        paymentMethod: newEntry.paymentMethod || 'Cash',
         date: newEntry.date,
-        session: session
+        session: session === 'ALL' ? undefined : session
       });
       setIsAddEntryOpen(false);
-      setNewEntry({ type: 'Expense', amount: '', description: '', category: 'General', date: getISTDateTimeLocalString() });
+      setNewEntry({ type: 'Expense', amount: '', description: '', category: 'General', paymentMethod: 'Cash', date: getISTDateTimeLocalString() });
+      toast.success('Entry added to Master Ledger');
       fetchData();
     } catch (err) {
       console.error('Error adding entry', err);
-      alert('Failed to add entry. Please try again.');
+      toast.error('Failed to add entry. Please try again.');
     } finally {
       setIsSubmitting(false);
     }
@@ -255,6 +282,8 @@ const MasterLedger: React.FC = () => {
       await updateTransaction(editTxnData.id, {
         amount: Math.round(amt * 100) / 100,
         description: editTxnData.description,
+        category: editTxnData.category,
+        paymentMethod: editTxnData.paymentMethod,
         date: editTxnData.date,
         type: editTxnData.type,
       });
@@ -272,78 +301,17 @@ const MasterLedger: React.FC = () => {
   };
 
   const safeCsvCell = (raw: string): string => {
-    const val = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+    const str = String(raw ?? '');
+    const trimmed = str.trim();
+    const isNegNum = /^-\d+(\.\d+)?$/.test(trimmed);
+    const val = /^[\t\r=@+]/.test(str) || /^[=@+]/.test(trimmed) || (trimmed.startsWith('-') && !isNegNum) ? `'${str}` : str;
     return `"${val.replace(/"/g, '""')}"`;
   };
 
-  const handleExportData = () => {
-    let filtered = transactions;
-    
-    if (exportOption === 'custom') {
-      if (exportStartDate && exportEndDate) {
-        const start = parseLocalDayBoundary(exportStartDate, false);
-        const end = parseLocalDayBoundary(exportEndDate, true);
-        filtered = filtered.filter(t => {
-          const dt = parseLedgerTime(t.date);
-          return !isNaN(dt) && dt >= start && dt <= end;
-        });
-      }
-    } else {
-      const days = parseInt(exportOption, 10);
-      const threshold = new Date();
-      threshold.setDate(threshold.getDate() - days);
-      threshold.setHours(0, 0, 0, 0);
-      const thresholdTime = threshold.getTime();
-      filtered = filtered.filter(t => {
-        const dt = parseLedgerTime(t.date);
-        return !isNaN(dt) && dt >= thresholdTime;
-      });
-    }
-
-    if (filtered.length === 0) {
-      alert("No data found for the selected date range.");
-      return;
-    }
-
-    // Generate CSV
-    const headers = ["Date", "Time", "Type", "Category", "Description", "Credit (In)", "Debit (Out)"];
-    const rows = filtered.map(t => {
-      const isDateOnly = /^\d{4}-\d{2}-\d{2}$/.test(String(t.date || '').trim());
-      const ts = parseLedgerTime(t.date);
-      const validDate = !isNaN(ts);
-      const dateObj = validDate ? new Date(ts) : null;
-      const dateStr = dateObj ? dateObj.toLocaleDateString('en-GB') : (t.date || 'N/A');
-      const timeStr = dateObj && !isDateOnly ? dateObj.toLocaleTimeString('en-US', {hour: '2-digit', minute:'2-digit'}) : '-';
-      const amtNum = Number(t.amount) || 0;
-      const credit = t.type === 'Income' || t.type === 'Discount' ? amtNum : 0;
-      const debit = t.type === 'Expense' || t.type === 'Charge' ? amtNum : 0;
-      
-      const extDesc = getExtendedDescription(t);
-      const desc = extDesc ? safeCsvCell(extDesc) : "";
-      const cat = t.category ? safeCsvCell(t.category) : "";
-      
-      return [dateStr, timeStr, t.type, cat, desc, credit, debit].join(",");
-    });
-    
-    const csvContent = "\uFEFF" + [headers.join(","), ...rows].join("\n");
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    
-    const link = document.createElement("a");
-    link.setAttribute("href", url);
-    link.setAttribute("download", `Master_Ledger_${exportOption === 'custom' ? 'Custom' : `Last_${exportOption}_Days`}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    setIsExportModalOpen(false);
-  };
-
-  // Process data for rendering
   const round2 = (n: number) => Math.round(n * 100) / 100;
   const processedData = transactions.map(t => {
     const rawAmt = Number(t.amount) || 0;
-    const amt = round2(t.type === 'Income' || t.type === 'Discount' ? rawAmt : -rawAmt);
+    const amt = round2(rawAmt);
     return {
       ...t,
       amtValue: amt,
@@ -356,9 +324,9 @@ const MasterLedger: React.FC = () => {
   
   let displayedRows = processedData.slice().reverse();
 
-  if (startDate && endDate) {
-    const startT = parseLocalDayBoundary(startDate, false);
-    const endT = parseLocalDayBoundary(endDate, true);
+  if (startDate || endDate) {
+    const startT = startDate ? parseLocalDayBoundary(startDate, false) : -Infinity;
+    const endT = endDate ? parseLocalDayBoundary(endDate, true) : Infinity;
     displayedRows = displayedRows.filter(t => {
       const dt = parseLedgerTime(t.date);
       return !isNaN(dt) && dt >= startT && dt <= endT;
@@ -367,22 +335,101 @@ const MasterLedger: React.FC = () => {
     displayedRows = displayedRows.filter(t => (t.date || '').startsWith(filterMonth));
   }
 
-  // Stats Calculations
-  const periodDays = parseInt(statsPeriod, 10);
-  const thresholdDate = new Date();
-  thresholdDate.setDate(thresholdDate.getDate() - periodDays);
-  thresholdDate.setHours(0, 0, 0, 0);
-  const thresholdTime = thresholdDate.getTime();
+  const handleExportData = () => {
+    let filtered: TransactionData[] = displayedRows;
 
-  const recentTransactions = transactions.filter(t => {
-    const dt = parseLedgerTime(t.date);
-    return !isNaN(dt) && dt >= thresholdTime;
-  });
-  const totalCredit = round2(recentTransactions.filter(t => t.type === 'Income').reduce((sum, t) => sum + (Number(t.amount) || 0), 0));
-  const totalDebit = round2(recentTransactions.filter(t => t.type === 'Expense' || t.type === 'Charge').reduce((sum, t) => sum + (Number(t.amount) || 0), 0));
+    if (exportOption === 'custom') {
+      filtered = transactions;
+      if (exportStartDate || exportEndDate) {
+        const start = exportStartDate ? parseLocalDayBoundary(exportStartDate, false) : -Infinity;
+        const end = exportEndDate ? parseLocalDayBoundary(exportEndDate, true) : Infinity;
+        filtered = filtered.filter(t => {
+          const dt = parseLedgerTime(t.date);
+          return !isNaN(dt) && dt >= start && dt <= end;
+        });
+      }
+    } else if (exportOption !== 'current') {
+      filtered = transactions;
+      const days = parseInt(exportOption, 10);
+      const threshold = new Date();
+      threshold.setDate(threshold.getDate() - days);
+      threshold.setHours(0, 0, 0, 0);
+      const thresholdTime = threshold.getTime();
+      filtered = filtered.filter(t => {
+        const dt = parseLedgerTime(t.date);
+        return !isNaN(dt) && dt >= thresholdTime;
+      });
+    }
+
+    if (filtered.length === 0) {
+      toast.error("No data found for the selected range/view.");
+      return;
+    }
+
+    // Generate CSV
+    const headers = ["Date", "Time", "Type", "Category", "Method", "Receipt No", "Description", "Credit (In)", "Debit (Out)", "Billed / Waiver"];
+    const rows = filtered.map(t => {
+      const isDateOnly = /^\d{4}-\d{2}-\d{2}$/.test(String(t.date || '').trim());
+      const ts = parseLedgerTime(t.date);
+      const validDate = !isNaN(ts);
+      const dateObj = validDate ? new Date(ts) : null;
+      const dateStr = dateObj ? dateObj.toLocaleDateString('en-GB') : (t.date || 'N/A');
+      const timeStr = dateObj && !isDateOnly ? dateObj.toLocaleTimeString('en-US', {hour: '2-digit', minute:'2-digit'}) : '-';
+      const amtNum = round2(Number(t.amount) || 0);
+      const credit = t.type === 'Income' ? amtNum : 0;
+      const debit = t.type === 'Expense' ? amtNum : 0;
+      const memo = t.type === 'Charge' ? `Fee Billed: ${amtNum}` : t.type === 'Discount' ? `Waiver: ${amtNum}` : '';
+      const extDesc = getExtendedDescription(t);
+      
+      return [
+        safeCsvCell(dateStr),
+        safeCsvCell(timeStr),
+        safeCsvCell(t.type),
+        safeCsvCell(t.category || ''),
+        safeCsvCell(t.paymentMethod || ''),
+        safeCsvCell(t.receiptNo ? `#${t.receiptNo}` : ''),
+        safeCsvCell(extDesc),
+        credit,
+        debit,
+        safeCsvCell(memo),
+      ].join(",");
+    });
+    
+    const csvContent = "\uFEFF" + [headers.join(","), ...rows].join("\n");
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    
+    const link = document.createElement("a");
+    link.setAttribute("href", url);
+    link.setAttribute("download", `Master_Ledger_${exportOption === 'custom' ? 'Custom' : exportOption === 'current' ? 'Filtered' : `Last_${exportOption}_Days`}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setIsExportModalOpen(false);
+  };
+
+  // Stats Calculations (Cash Accounting: Income in, Expense out; Charges/Discounts are non-cash ledger memos)
+  const statsTransactions = (() => {
+    if (statsPeriod === 'filtered') return displayedRows;
+    if (statsPeriod === 'all') return transactions;
+    const periodDays = parseInt(statsPeriod, 10) || 30;
+    const thresholdDate = new Date();
+    thresholdDate.setDate(thresholdDate.getDate() - periodDays);
+    thresholdDate.setHours(0, 0, 0, 0);
+    const thresholdTime = thresholdDate.getTime();
+    return transactions.filter(t => {
+      const dt = parseLedgerTime(t.date);
+      return !isNaN(dt) && dt >= thresholdTime;
+    });
+  })();
+  const totalCredit = round2(statsTransactions.filter(t => t.type === 'Income').reduce((sum, t) => sum + (Number(t.amount) || 0), 0));
+  const totalDebit = round2(statsTransactions.filter(t => t.type === 'Expense').reduce((sum, t) => sum + (Number(t.amount) || 0), 0));
   const netBalance = round2(totalCredit - totalDebit);
 
-  const periodLabel = statsPeriod === '30' ? 'Last 30 Days' : 
+  const periodLabel = statsPeriod === 'filtered' ? 'Filtered View' :
+                      statsPeriod === 'all' ? 'All Session' :
+                      statsPeriod === '30' ? 'Last 30 Days' : 
                       statsPeriod === '60' ? 'Last 2 Months' :
                       statsPeriod === '90' ? 'Last 3 Months' :
                       statsPeriod === '180' ? 'Last 6 Months' : 'Last 1 Year';
@@ -400,6 +447,7 @@ const MasterLedger: React.FC = () => {
             {academicSessions.map(s => (
               <option key={s} value={s}>Session: {s}</option>
             ))}
+            <option value="ALL">All Sessions</option>
           </select>
           <button className="btn-secondary" onClick={() => setIsExportModalOpen(true)}>
             <Download size={18} /> Export Excel
@@ -411,6 +459,8 @@ const MasterLedger: React.FC = () => {
       <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '12px', alignItems: 'center', gap: '12px' }}>
         <span style={{ fontSize: '0.9rem', color: 'var(--text-muted)' }}>Stats Period:</span>
         <select className="glass-input" style={{ width: 'auto', padding: '6px 12px' }} value={statsPeriod} onChange={(e) => setStatsPeriod(e.target.value)}>
+          <option value="filtered">Current Filtered View</option>
+          <option value="all">Full Session</option>
           <option value="30">Last 30 Days</option>
           <option value="60">Last 2 Months</option>
           <option value="90">Last 3 Months</option>
@@ -459,6 +509,7 @@ const MasterLedger: React.FC = () => {
                     setFilterMonth(e.target.value);
                     setStartDate('');
                     setEndDate('');
+                    setSelectedIds([]);
                   }}
                 >
                   <option value="All">All Months</option>
@@ -481,7 +532,7 @@ const MasterLedger: React.FC = () => {
                className="glass-input" 
                style={{ width: 'auto', padding: '6px 12px', margin: 0 }} 
                value={startDate} 
-               onChange={e => { setStartDate(e.target.value); setFilterMonth('All'); }} 
+               onChange={e => { setStartDate(e.target.value); setFilterMonth('All'); setSelectedIds([]); }} 
              />
              <span style={{ color: 'var(--text-muted)' }}>to</span>
              <input 
@@ -489,7 +540,7 @@ const MasterLedger: React.FC = () => {
                className="glass-input" 
                style={{ width: 'auto', padding: '6px 12px', margin: 0 }} 
                value={endDate} 
-               onChange={e => { setEndDate(e.target.value); setFilterMonth('All'); }} 
+               onChange={e => { setEndDate(e.target.value); setFilterMonth('All'); setSelectedIds([]); }} 
              />
              
                {selectedIds.length > 0 && (
@@ -535,7 +586,9 @@ const MasterLedger: React.FC = () => {
               </tr>
             </thead>
             <tbody>
-              {loading ? <Loader message="Loading ledger..." /> : displayedRows.length === 0 ? (
+              {loading ? (
+                <tr><td colSpan={6}><Loader message="Loading ledger..." /></td></tr>
+              ) : displayedRows.length === 0 ? (
                 <tr>
                   <td colSpan={6} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '24px' }}>No records found.</td>
                 </tr>
@@ -559,7 +612,19 @@ const MasterLedger: React.FC = () => {
                     {formatLedgerDate(row.date)}
                   </td>
                   <td style={{ fontWeight: 500 }}>
-                    <div style={{ whiteSpace: 'normal', wordBreak: 'break-word' }}>{row.description}</div>
+                    <div style={{ whiteSpace: 'normal', wordBreak: 'break-word' }}>
+                      {row.description}
+                      {row.receiptNo && (
+                        <span style={{ marginLeft: '8px', fontSize: '0.72rem', background: '#ecfdf5', color: '#047857', padding: '2px 7px', borderRadius: '6px', fontWeight: 700 }}>
+                          Rcpt #{row.receiptNo}
+                        </span>
+                      )}
+                      {row.category && (
+                        <span style={{ marginLeft: '6px', fontSize: '0.72rem', background: '#f1f5f9', color: '#475569', padding: '2px 7px', borderRadius: '6px', fontWeight: 600 }}>
+                          {row.category}
+                        </span>
+                      )}
+                    </div>
                     {row.studentId && (() => {
                       const student = students.find(s => s.id === row.studentId);
                       if (student) {
@@ -569,22 +634,34 @@ const MasterLedger: React.FC = () => {
                         const rollNo = student.rollNumber ? `(Roll: ${student.rollNumber})` : '';
                         return (
                           <div style={{ fontSize: '0.8rem', color: 'var(--primary-color)', marginTop: '4px', fontWeight: 700, opacity: 0.9 }}>
-                            {student.firstName} {student.lastName} <span style={{ color: 'var(--text-muted)', fontWeight: 600 }}>[{className}{section}] {rollNo}</span>
+                            {student.firstName} {student.lastName || ''} <span style={{ color: 'var(--text-muted)', fontWeight: 600 }}>[{className}{section}] {rollNo}</span>
                           </div>
                         );
                       }
-                      return null;
+                      return (
+                        <div style={{ fontSize: '0.78rem', color: '#94a3b8', marginTop: '4px', fontStyle: 'italic' }}>
+                          Deleted Student (ID: {row.studentId.slice(-6)})
+                        </div>
+                      );
+                    })()}
+                    {!row.studentId && row.staffId && (() => {
+                      const st = staffList.find(s => s.id === row.staffId);
+                      return (
+                        <div style={{ fontSize: '0.8rem', color: '#4f46e5', marginTop: '4px', fontWeight: 600 }}>
+                          {st ? `${st.name} (${st.role})` : `Staff (ID: ${row.staffId.slice(-6)})`}
+                        </div>
+                      );
                     })()}
                   </td>
-                  <td style={{ textAlign: 'right', color: 'var(--success)', fontWeight: 600 }}>
-                    {row.amtValue > 0 ? `₹${row.amtValue}` : '-'}
+                  <td style={{ textAlign: 'right', color: row.type === 'Discount' ? '#6366f1' : 'var(--success)', fontWeight: 600 }}>
+                    {row.type === 'Income' ? `₹${row.amtValue}` : row.type === 'Discount' ? <span style={{ fontSize: '0.82rem' }}>₹{row.amtValue} (Waiver)</span> : '-'}
                   </td>
-                  <td style={{ textAlign: 'right', color: 'var(--danger)', fontWeight: 600 }}>
-                    {row.amtValue < 0 ? `₹${Math.abs(row.amtValue)}` : '-'}
+                  <td style={{ textAlign: 'right', color: row.type === 'Charge' ? '#d97706' : 'var(--danger)', fontWeight: 600 }}>
+                    {row.type === 'Expense' ? `₹${row.amtValue}` : row.type === 'Charge' ? <span style={{ fontSize: '0.82rem' }}>₹{row.amtValue} (Bill Due)</span> : '-'}
                   </td>
                   <td style={{ textAlign: 'center' }}>
                     <div style={{ display: 'flex', gap: '8px', justifyContent: 'center' }}>
-                      <button className="icon-btn" onClick={() => { setEditTxnData(row); setIsEditModalOpen(true); }} style={{ color: 'var(--primary-color)', background: 'transparent', border: 'none', cursor: 'pointer' }}>
+                      <button className="icon-btn" onClick={() => { setEditTxnData({ ...row, date: toISTDateTimeInput(row.date) }); setEditPassword(''); setEditError(''); setIsEditModalOpen(true); }} style={{ color: 'var(--primary-color)', background: 'transparent', border: 'none', cursor: 'pointer' }}>
                         <Edit size={16} />
                       </button>
                       <button className="icon-btn" onClick={() => { setDeleteTxnId(row.id || null); setIsDeleteModalOpen(true); }} style={{ color: 'var(--danger)', background: 'transparent', border: 'none', cursor: 'pointer' }}>
@@ -623,7 +700,7 @@ const MasterLedger: React.FC = () => {
                     </div>
                   </div>
                   <div style={{ display: 'flex', gap: '8px' }}>
-                    <button className="icon-btn" onClick={() => { setEditTxnData(row); setIsEditModalOpen(true); }} style={{ color: 'var(--primary-color)', background: 'transparent', border: 'none', cursor: 'pointer' }}>
+                    <button className="icon-btn" onClick={() => { setEditTxnData({ ...row, date: toISTDateTimeInput(row.date) }); setEditPassword(''); setEditError(''); setIsEditModalOpen(true); }} style={{ color: 'var(--primary-color)', background: 'transparent', border: 'none', cursor: 'pointer' }}>
                       <Edit size={16} />
                     </button>
                     <button className="icon-btn" onClick={() => { setDeleteTxnId(row.id as string); setIsDeleteModalOpen(true); }} style={{ color: 'var(--danger)', background: 'transparent', border: 'none', cursor: 'pointer' }}>
@@ -634,6 +711,11 @@ const MasterLedger: React.FC = () => {
 
                 <div style={{ fontWeight: 500, fontSize: '1rem', marginTop: '4px' }}>
                   {row.description}
+                  {row.receiptNo && (
+                    <span style={{ marginLeft: '8px', fontSize: '0.72rem', background: '#ecfdf5', color: '#047857', padding: '2px 7px', borderRadius: '6px', fontWeight: 700 }}>
+                      Rcpt #{row.receiptNo}
+                    </span>
+                  )}
                 </div>
                 
                 {row.studentId && (() => {
@@ -645,21 +727,37 @@ const MasterLedger: React.FC = () => {
                     const rollNo = student.rollNumber ? `(Roll: ${student.rollNumber})` : '';
                     return (
                       <div style={{ fontSize: '0.85rem', color: 'var(--primary-color)', fontWeight: 700, opacity: 0.9 }}>
-                        {student.firstName} {student.lastName} <span style={{ color: 'var(--text-muted)', fontWeight: 600 }}>[{className}{section}] {rollNo}</span>
+                        {student.firstName} {student.lastName || ''} <span style={{ color: 'var(--text-muted)', fontWeight: 600 }}>[{className}{section}] {rollNo}</span>
                       </div>
                     );
                   }
-                  return null;
+                  return (
+                    <div style={{ fontSize: '0.8rem', color: '#94a3b8', fontStyle: 'italic' }}>
+                      Deleted Student (ID: {row.studentId.slice(-6)})
+                    </div>
+                  );
+                })()}
+                {!row.studentId && row.staffId && (() => {
+                  const st = staffList.find(s => s.id === row.staffId);
+                  return (
+                    <div style={{ fontSize: '0.82rem', color: '#4f46e5', fontWeight: 600 }}>
+                      {st ? `${st.name} (${st.role})` : `Staff (ID: ${row.staffId.slice(-6)})`}
+                    </div>
+                  );
                 })()}
 
                 <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '8px', paddingTop: '8px', borderTop: '1px solid var(--glass-border)' }}>
                   <div>
-                    <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', display: 'block' }}>Credit (In)</span>
-                    <span style={{ color: 'var(--success)', fontWeight: 700, fontSize: '1.1rem' }}>{row.amtValue > 0 ? `₹${row.amtValue}` : '-'}</span>
+                    <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', display: 'block' }}>{row.type === 'Discount' ? 'Fee Waiver' : 'Credit (In)'}</span>
+                    <span style={{ color: row.type === 'Discount' ? '#6366f1' : 'var(--success)', fontWeight: 700, fontSize: '1.1rem' }}>
+                      {row.type === 'Income' || row.type === 'Discount' ? `₹${row.amtValue}` : '-'}
+                    </span>
                   </div>
                   <div style={{ textAlign: 'right' }}>
-                    <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', display: 'block' }}>Debit (Out)</span>
-                    <span style={{ color: 'var(--danger)', fontWeight: 700, fontSize: '1.1rem' }}>{row.amtValue < 0 ? `₹${Math.abs(row.amtValue)}` : '-'}</span>
+                    <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', display: 'block' }}>{row.type === 'Charge' ? 'Fee Bill (Due)' : 'Debit (Out)'}</span>
+                    <span style={{ color: row.type === 'Charge' ? '#d97706' : 'var(--danger)', fontWeight: 700, fontSize: '1.1rem' }}>
+                      {row.type === 'Expense' || row.type === 'Charge' ? `₹${row.amtValue}` : '-'}
+                    </span>
                   </div>
                 </div>
               </div>
@@ -699,6 +797,7 @@ const MasterLedger: React.FC = () => {
           <div>
             <label style={{ display: 'block', marginBottom: '8px' }}>Select Date Range</label>
             <select className="glass-input" value={exportOption} onChange={e => setExportOption(e.target.value)}>
+              <option value="current">Current Table Filter ({displayedRows.length} rows)</option>
               <option value="30">Last 30 Days</option>
               <option value="60">Last 2 Months</option>
               <option value="90">Last 3 Months</option>
@@ -741,7 +840,31 @@ const MasterLedger: React.FC = () => {
             </div>
             <div>
               <label style={{ display: 'block', marginBottom: '8px' }}>Amount (₹)</label>
-              <input required type="number" min="1" className="glass-input" value={newEntry.amount} onChange={e => setNewEntry({...newEntry, amount: e.target.value})} placeholder="e.g. 1500" />
+              <input required type="number" min="0.01" step="0.01" className="glass-input" value={newEntry.amount} onChange={e => setNewEntry({...newEntry, amount: e.target.value})} placeholder="e.g. 1500" />
+            </div>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
+            <div>
+              <label style={{ display: 'block', marginBottom: '8px' }}>Category</label>
+              <select className="glass-input" value={newEntry.category} onChange={e => setNewEntry({...newEntry, category: e.target.value})}>
+                <option value="General">General</option>
+                <option value="Fee Collection">Fee Collection</option>
+                <option value="Salary">Salary</option>
+                <option value="Maintenance">Maintenance</option>
+                <option value="Utility Bill">Utility Bill</option>
+                <option value="Stationery & Supplies">Stationery &amp; Supplies</option>
+                <option value="Transport">Transport</option>
+                <option value="Event / Activity">Event / Activity</option>
+                <option value="Donation / Grant">Donation / Grant</option>
+              </select>
+            </div>
+            <div>
+              <label style={{ display: 'block', marginBottom: '8px' }}>Payment Method</label>
+              <select className="glass-input" value={newEntry.paymentMethod} onChange={e => setNewEntry({...newEntry, paymentMethod: e.target.value})}>
+                <option value="Cash">Cash</option>
+                <option value="UPI">UPI</option>
+                <option value="Bank Transfer">Bank Transfer</option>
+              </select>
             </div>
           </div>
           <div>
@@ -785,16 +908,38 @@ const MasterLedger: React.FC = () => {
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
               <div>
                 <label style={{ display: 'block', marginBottom: '8px' }}>Type</label>
-                <select className="glass-input" value={editTxnData.type} onChange={e => setEditTxnData({...editTxnData, type: e.target.value as any})}>
+                <select
+                  className="glass-input"
+                  disabled={Boolean(editTxnData.studentId || editTxnData.staffId || editTxnData.receiptNo)}
+                  value={editTxnData.type}
+                  onChange={e => setEditTxnData({...editTxnData, type: e.target.value as any})}
+                >
                   <option value="Income">Credit (Income)</option>
                   <option value="Expense">Debit (Expense)</option>
                   <option value="Charge">Debit (Charge/Due)</option>
                   <option value="Discount">Discount</option>
                 </select>
+                {(editTxnData.studentId || editTxnData.staffId || editTxnData.receiptNo) && (
+                  <small style={{ color: 'var(--text-muted)', fontSize: '0.72rem' }}>Type locked on student/staff/receipt entries</small>
+                )}
               </div>
               <div>
                 <label style={{ display: 'block', marginBottom: '8px' }}>Amount (₹)</label>
-                <input required type="number" min="1" className="glass-input" value={editTxnData.amount} onChange={e => setEditTxnData({...editTxnData, amount: Number(e.target.value)})} />
+                <input required type="number" min="0.01" step="0.01" className="glass-input" value={editTxnData.amount} onChange={e => setEditTxnData({...editTxnData, amount: Number(e.target.value)})} />
+              </div>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
+              <div>
+                <label style={{ display: 'block', marginBottom: '8px' }}>Category</label>
+                <input type="text" className="glass-input" value={editTxnData.category || ''} onChange={e => setEditTxnData({...editTxnData, category: e.target.value})} />
+              </div>
+              <div>
+                <label style={{ display: 'block', marginBottom: '8px' }}>Payment Method</label>
+                <select className="glass-input" value={editTxnData.paymentMethod || 'Cash'} onChange={e => setEditTxnData({...editTxnData, paymentMethod: e.target.value})}>
+                  <option value="Cash">Cash</option>
+                  <option value="UPI">UPI</option>
+                  <option value="Bank Transfer">Bank Transfer</option>
+                </select>
               </div>
             </div>
             <div>
@@ -803,7 +948,7 @@ const MasterLedger: React.FC = () => {
             </div>
             <div>
               <label style={{ display: 'block', marginBottom: '8px' }}>Date</label>
-              <input required type="datetime-local" className="glass-input" value={editTxnData.date ? editTxnData.date.substring(0, 16) : ''} onChange={e => setEditTxnData({...editTxnData, date: e.target.value})} />
+              <input required type="datetime-local" className="glass-input" value={editTxnData.date || ''} onChange={e => setEditTxnData({...editTxnData, date: e.target.value})} />
             </div>
             <div style={{ borderTop: '1px dashed #e2e8f0', paddingTop: '16px' }}>
               <label style={{ display: 'block', marginBottom: '8px' }}>Admin Password to Save</label>

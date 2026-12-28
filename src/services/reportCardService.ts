@@ -125,7 +125,7 @@ export const getReportCardMetaByStudent = async (
         const querySnapshot = await getDocs(q);
         return querySnapshot.docs
           .map(d => ({ id: d.id, ...(d.data() as object) } as unknown as ReportCardMetaData))
-          .filter(m => !m.session || m.session === session);
+          .filter(m => m.session === session);
       },
       { forceRefresh }
     );
@@ -141,10 +141,9 @@ export const getAllReportCardMeta = async (session: string, forceRefresh = false
       `report_meta:session:${session}`,
       'reportCardMeta',
       async () => {
-        const q = query(
-          collection(db, REPORT_CARD_META_COLLECTION),
-          where("session", "==", session)
-        );
+        const q = session
+          ? query(collection(db, REPORT_CARD_META_COLLECTION), where("session", "==", session))
+          : query(collection(db, REPORT_CARD_META_COLLECTION));
         const querySnapshot = await getDocs(q);
         return querySnapshot.docs.map(doc => ({ id: doc.id, ...(doc.data() as object) } as unknown as ReportCardMetaData));
       },

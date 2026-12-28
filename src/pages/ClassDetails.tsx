@@ -21,7 +21,7 @@ const ClassDetails: React.FC = () => {
         const cls = await getClassById(id);
         if (cls) {
           setClassData(cls);
-          const students = await getStudents();
+          const students = await getStudents(cls.session ? { session: cls.session } : undefined);
           // Filter students who are active and in this class
           const classStudents = students.filter(s => (s.status === 'Active' || !s.status) && (s.classId === cls.id || (s.classId && cls.className && s.classId.trim().toLowerCase() === cls.className.trim().toLowerCase())));
           setAllStudents(classStudents);
@@ -51,13 +51,13 @@ const ClassDetails: React.FC = () => {
 
   return (
     <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
-      <button onClick={() => navigate(-1)} className="btn-secondary" style={{ marginBottom: '24px' }}>
+      <button onClick={() => navigate('/classes')} className="btn-secondary" style={{ marginBottom: '24px' }}>
         <ArrowLeft size={18} /> Back to Classes
       </button>
 
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '32px' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '32px', flexWrap: 'wrap', gap: '16px' }}>
         <div>
-          <h1 className="page-title">Class {classData.className} - Section {activeSecName}</h1>
+          <h1 className="page-title">Class {classData.className}{activeSecName ? ` - Section ${activeSecName}` : ''}</h1>
           <p className="page-subtitle">Class Teacher: {classData.classTeacher || 'Not Assigned'}</p>
         </div>
         <div style={{ display: 'flex', gap: '24px' }}>
@@ -75,7 +75,7 @@ const ClassDetails: React.FC = () => {
 
       <div className="glass-panel" style={{ padding: 0, overflow: 'hidden' }}>
         {/* Students Table */}
-        <div className="students-grid" style={{ padding: '20px', display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(250px, 1fr))', gap: '16px' }}>
+        <div className="students-grid" style={{ padding: '20px', display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(250px, 100%), 1fr))', gap: '16px' }}>
             {sectionStudents.length === 0 ? (
               <div style={{ gridColumn: '1 / -1', textAlign: 'center', padding: '40px', color: 'var(--text-muted)' }}>
                 No students found in this section.
@@ -103,17 +103,17 @@ const ClassDetails: React.FC = () => {
               >
                 {/* Top Header Row: Avatar + Info */}
                 <div style={{ display: 'flex', alignItems: 'flex-start', gap: '12px' }}>
-                  <img src={student.photoUrl || `https://ui-avatars.com/api/?name=${student.firstName}+${student.lastName}&background=random`} alt={student.firstName} style={{ width: '42px', height: '42px', borderRadius: '12px', objectFit: 'cover', boxShadow: '0 2px 8px rgba(0,0,0,0.08)' }} />
+                  <img src={student.photoUrl || `https://ui-avatars.com/api/?name=${encodeURIComponent(`${student.firstName || ''} ${student.lastName || ''}`.trim() || 'Student')}&background=random`} alt={student.firstName} style={{ width: '42px', height: '42px', borderRadius: '12px', objectFit: 'cover', boxShadow: '0 2px 8px rgba(0,0,0,0.08)' }} />
                   
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <h4 style={{ margin: '0 0 4px 0', fontSize: '1rem', color: '#1e293b', fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                      {student.firstName} {student.lastName}
+                      {student.firstName || ''} {student.lastName || ''}
                     </h4>
                     <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
                       <span style={{ fontSize: '0.65rem', background: '#e0e7ff', color: '#4338ca', padding: '3px 8px', borderRadius: '6px', fontWeight: 700 }}>
                         {student.gender || 'Unknown'}
                       </span>
-                      <span style={{ fontSize: '0.65rem', background: student.status === 'Active' ? '#dcfce7' : '#fee2e2', color: student.status === 'Active' ? '#15803d' : '#b91c1c', padding: '3px 8px', borderRadius: '6px', fontWeight: 700 }}>
+                      <span style={{ fontSize: '0.65rem', background: (!student.status || student.status === 'Active') ? '#dcfce7' : '#fee2e2', color: (!student.status || student.status === 'Active') ? '#15803d' : '#b91c1c', padding: '3px 8px', borderRadius: '6px', fontWeight: 700 }}>
                         {student.status || 'Active'}
                       </span>
                     </div>

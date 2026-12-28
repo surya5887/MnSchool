@@ -7,14 +7,18 @@ export const generateNativePdfReceiptBase64 = async (
   classNameStr: string,
   settings: any
 ): Promise<string> => {
+  const cleanPdfText = (val: any, fallback = 'N/A'): string => {
+    const str = String(val ?? '').replace(/₹/g, 'Rs.').trim();
+    return str || fallback;
+  };
   const doc = new jsPDF('p', 'mm', 'a4');
   
   // Settings
-  const schoolName = settings?.schoolName || settings?.name || 'M.N. PUBLIC SCHOOL';
-  const recognitionText = settings?.recognitionText || 'Recognition from UP Board (CBSE Pattern for English Medium)';
-  const email = settings?.email || 'info@yourschool.com';
-  const phone = settings?.phone || '8477025152';
-  const address = settings?.address || 'Your School Address Here';
+  const schoolName = cleanPdfText(settings?.schoolName || settings?.name, 'M.N. PUBLIC SCHOOL');
+  const recognitionText = cleanPdfText(settings?.recognitionText, 'Recognition from UP Board (CBSE Pattern for English Medium)');
+  const email = cleanPdfText(settings?.email, 'info@yourschool.com');
+  const phone = cleanPdfText(settings?.phone, '8477025152');
+  const address = cleanPdfText(settings?.address, 'Your School Address Here');
   
   const marginLeft = 15;
   const marginTop = 20;
@@ -26,21 +30,33 @@ export const generateNativePdfReceiptBase64 = async (
 
   const logoUrl = settings?.logoUrl || settings?.logo || "/images/logo_circular.png";
   
-  try {
-    const img = new Image();
-    img.crossOrigin = "Anonymous";
-    img.src = logoUrl;
-    await new Promise((resolve, reject) => {
-      const timeoutId = setTimeout(reject, 2000);
+  const loadImgWithFallback = (src: string): Promise<HTMLImageElement> =>
+    new Promise((resolve, reject) => {
+      const img = new Image();
+      img.crossOrigin = "Anonymous";
+      const timeoutId = setTimeout(() => reject(new Error('timeout')), 2000);
       img.onload = () => {
         clearTimeout(timeoutId);
-        resolve(true);
+        resolve(img);
       };
       img.onerror = (err) => {
         clearTimeout(timeoutId);
         reject(err);
       };
+      img.src = src;
     });
+
+  try {
+    let img: HTMLImageElement;
+    try {
+      img = await loadImgWithFallback(logoUrl);
+    } catch {
+      if (logoUrl !== '/images/logo_circular.png') {
+        img = await loadImgWithFallback('/images/logo_circular.png');
+      } else {
+        throw new Error('logo failed');
+      }
+    }
     
     // Resize image to max 200x200 to keep PDF size small
     const MAX_SIZE = 200;
@@ -68,19 +84,19 @@ export const generateNativePdfReceiptBase64 = async (
   // School Texts
   doc.setTextColor(185, 28, 28);
   doc.setFont("helvetica", "bold");
-  doc.setFontSize(22);
-  doc.text(String(schoolName), marginLeft + 35, marginTop + 8);
+  doc.setFontSize(schoolName.length > 32 ? 17 : 22);
+  doc.text(doc.splitTextToSize(schoolName, 145)[0], marginLeft + 35, marginTop + 8);
   
   doc.setTextColor(30, 58, 138);
   doc.setFont("helvetica", "bold");
   doc.setFontSize(10);
-  doc.text(String(recognitionText), marginLeft + 35, marginTop + 15);
+  doc.text(doc.splitTextToSize(recognitionText, 145)[0], marginLeft + 35, marginTop + 15);
   
   doc.setTextColor(0, 0, 0);
   doc.setFont("helvetica", "bold");
   doc.setFontSize(9);
   doc.text(`Email: ${email}   |   Mobile No.: ${phone}`, marginLeft + 35, marginTop + 22);
-  doc.text(String(address), marginLeft + 35, marginTop + 28);
+  doc.text(doc.splitTextToSize(address, 145).slice(0, 2), marginLeft + 35, marginTop + 28);
 
   // Title
   doc.setTextColor(30, 58, 138);
@@ -97,15 +113,22 @@ export const generateNativePdfReceiptBase64 = async (
   const col1X = marginLeft;
   const col2X = 110;
 
+  const studentFullName = cleanPdfText([student?.firstName, student?.lastName].filter(Boolean).join(' '), 'N/A');
+  const fatherFullName = cleanPdfText(student?.parentName, 'N/A');
+  const classSafe = cleanPdfText(classNameStr, 'N/A');
+  const paymentModeSafe = cleanPdfText(transaction?.paymentMethod, 'Cash');
+  const receiptNoSafe = cleanPdfText(transaction?.receiptNo || transaction?.id?.substring(0, 8)?.toUpperCase(), 'N/A');
+  const admNoSafe = cleanPdfText(student?.admissionNo, 'N/A');
+
   doc.setFont("helvetica", "bold");
   doc.text("Receipt No:", col1X, y);
   doc.setFont("helvetica", "normal");
-  doc.text(String(transaction.receiptNo || transaction.id?.substring(0, 8).toUpperCase()), col1X + 25, y);
+  doc.text(doc.splitTextToSize(receiptNoSafe, 60)[0], col1X + 25, y);
   
   doc.setFont("helvetica", "bold");
   doc.text("Class:", col2X, y);
   doc.setFont("helvetica", "normal");
-  doc.text(String(classNameStr), col2X + 25, y);
+  doc.text(doc.splitTextToSize(classSafe, 56)[0], col2X + 25, y);
   y += 7;
 
   doc.setFont("helvetica", "bold");
@@ -123,51 +146,51 @@ export const generateNativePdfReceiptBase64 = async (
   doc.setFont("helvetica", "bold");
   doc.text("Roll No:", col2X, y);
   doc.setFont("helvetica", "normal");
-  doc.text(String(student.rollNumber || 'N/A'), col2X + 25, y);
+  doc.text(cleanPdfText(student?.rollNumber, 'N/A'), col2X + 25, y);
   y += 7;
 
   doc.setFont("helvetica", "bold");
   doc.text("Student Name:", col1X, y);
   doc.setFont("helvetica", "normal");
-  doc.text(`${student.firstName} ${student.lastName}`, col1X + 28, y);
+  doc.text(doc.splitTextToSize(studentFullName, 58)[0], col1X + 28, y);
   
   doc.setFont("helvetica", "bold");
   doc.text("Admission No:", col2X, y);
   doc.setFont("helvetica", "normal");
-  doc.text(String(student.admissionNo || 'N/A'), col2X + 28, y);
+  doc.text(doc.splitTextToSize(admNoSafe, 54)[0], col2X + 28, y);
   y += 7;
 
   doc.setFont("helvetica", "bold");
   doc.text("Father's Name:", col1X, y);
   doc.setFont("helvetica", "normal");
-  doc.text(String(student.parentName || 'N/A'), col1X + 28, y);
+  doc.text(doc.splitTextToSize(fatherFullName, 58)[0], col1X + 28, y);
   
   doc.setFont("helvetica", "bold");
   doc.text("Payment Mode:", col2X, y);
   doc.setFont("helvetica", "normal");
-  doc.text(String(transaction.paymentMethod || 'Cash'), col2X + 28, y);
+  doc.text(doc.splitTextToSize(paymentModeSafe, 54)[0], col2X + 28, y);
   y += 7;
 
   doc.setFont("helvetica", "bold");
   doc.text("Mobile No:", col1X, y);
   doc.setFont("helvetica", "normal");
-  doc.text(pickStudentPhone(student) || 'N/A', col1X + 28, y);
+  doc.text(cleanPdfText(pickStudentPhone(student), 'N/A'), col1X + 28, y);
 
   const runningBalNum = Math.round((Number(transaction.runningBalance) || 0) * 100) / 100;
   if (transaction.runningBalance !== undefined && runningBalNum > 0) {
     doc.setFont("helvetica", "bold");
     doc.text("Pending Dues:", col2X, y);
     doc.setFont("helvetica", "normal");
-    doc.text(`Rs. ${runningBalNum.toLocaleString('en-IN')}`, col2X + 28, y);
+    doc.text(`Rs. ${runningBalNum.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, col2X + 28, y);
   } else if (transaction.runningBalance !== undefined && runningBalNum < 0) {
     doc.setFont("helvetica", "bold");
     doc.text("Advance Bal:", col2X, y);
     doc.setFont("helvetica", "normal");
-    doc.text(`Rs. ${Math.abs(runningBalNum).toLocaleString('en-IN')}`, col2X + 28, y);
+    doc.text(`Rs. ${Math.abs(runningBalNum).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`, col2X + 28, y);
   }
   y += 12;
 
-  const descLines = doc.splitTextToSize(String(transaction.description || 'Fee Payment'), 110);
+  const descLines = doc.splitTextToSize(cleanPdfText(transaction.description, 'Fee Payment'), 110);
   const row1Height = Math.max(8, descLines.length * 4.5 + 3.5);
 
   // Table Header
@@ -188,10 +211,11 @@ export const generateNativePdfReceiptBase64 = async (
   
   // Table Body
   const txnAmountNum = Math.round((Number(transaction.amount) || 0) * 100) / 100;
+  const formattedTxnAmount = txnAmountNum.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   doc.setFont("helvetica", "normal");
   doc.text("1", marginLeft + 8, y + 5);
   doc.text(descLines, marginLeft + 25, y + 5);
-  doc.text(txnAmountNum.toLocaleString('en-IN') + (Number.isInteger(txnAmountNum) ? ".00" : ""), marginLeft + 175, y + 5, { align: "right" });
+  doc.text(formattedTxnAmount, marginLeft + 175, y + 5, { align: "right" });
   
   y += row1Height;
   doc.rect(marginLeft, y, 180, 8); // row 2 total
@@ -199,24 +223,28 @@ export const generateNativePdfReceiptBase64 = async (
   
   doc.setFont("helvetica", "bold");
   doc.text("Total Received", marginLeft + 135, y + 5, { align: "right" });
-  doc.text(txnAmountNum.toLocaleString('en-IN') + (Number.isInteger(txnAmountNum) ? ".00" : ""), marginLeft + 175, y + 5, { align: "right" });
+  doc.text(formattedTxnAmount, marginLeft + 175, y + 5, { align: "right" });
 
   y += 15;
   // Footer
+  doc.setFont("helvetica", "bold");
   doc.text("Amount in words:", marginLeft, y);
   doc.setFont("helvetica", "normal");
-  doc.text(numToWords(txnAmountNum), marginLeft + 35, y);
-  
-  y += 6;
+  const wordsLines = doc.splitTextToSize(numToWords(txnAmountNum), 140);
+  doc.text(wordsLines, marginLeft + 35, y);
+
+  const wordsBottomY = y + Math.max(1, wordsLines.length) * 5;
+  const footerY = Math.max(wordsBottomY + 14, y + 20);
+
   doc.setFont("helvetica", "italic");
   doc.setFontSize(8);
-  doc.text("* This is a computer generated receipt.", marginLeft, y);
+  doc.text("* This is a computer generated receipt.", marginLeft, footerY + 1);
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(10);
-  doc.text("_________________________", 140, y - 5);
+  doc.text("_________________________", 140, footerY - 5);
   doc.setFont("helvetica", "bold");
-  doc.text("Authorized Signatory", 148, y + 1);
+  doc.text("Authorized Signatory", 148, footerY + 1);
 
   return doc.output('datauristring');
 };

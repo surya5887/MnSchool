@@ -1,20 +1,31 @@
 import { verifyAdminPassword, getStoredAuthUser } from '../services/authService';
 import React, { useEffect, useState, useRef } from 'react';
 import Loader from '../components/Loader';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useParams, useNavigate, Navigate } from 'react-router-dom';
 import { motion } from 'framer-motion';
-import { IndianRupee, Plus, FileText, AlertTriangle, ArrowLeft, Camera, X, Edit, Save, Trash2, Printer, GraduationCap, User, Phone, Calendar, Activity, MapPin, Mail, Hash, Shield, Bus, Users, CheckCircle, Droplet, Clock, Circle, XCircle, CreditCard } from 'lucide-react';
-import { getStudentById, updateStudent, type StudentData } from '../services/studentService';
+import { IndianRupee, Plus, FileText, AlertTriangle, ArrowLeft, Camera, X, Edit, Save, Trash2, Printer, GraduationCap, User, Phone, Calendar, Activity, MapPin, Mail, Hash, Shield, Bus, Users, CheckCircle, Droplet, Clock, Circle, XCircle, CreditCard, Award, UserMinus, BookOpen } from 'lucide-react';
+import {
+  getStudentById,
+  updateStudent,
+  restoreStudentToActiveSession,
+  markStudentStatusOutcome,
+  DEFAULT_ISSUED_DOCUMENT_ITEMS,
+  type StudentData,
+  type IssuedDocumentRecord,
+} from '../services/studentService';
 import { getClasses, type ClassData } from '../services/classService';
+import { getVehicles } from '../services/transportService';
 import { uploadImageToCloudinary, uploadFileToCloudinary } from '../lib/cloudinary';
 import { generateNativePdfReceiptBase64 } from '../lib/pdfGenerator';
-import { pickStudentPhone, formatWhatsAppPhone, parseWhatsAppApiResponse } from '../lib/whatsappPhone';
+import { pickStudentPhone, formatWhatsAppPhone, getErpAuthHeaders, parseWhatsAppApiResponse } from '../lib/whatsappPhone';
 import { QRCodeSVG } from 'qrcode.react';
 
 import Cropper from 'react-easy-crop';
 import { getTransactions, addTransaction, deleteTransaction, updateTransaction, type TransactionData } from '../services/financeService';
 import { getSchoolSettings, resolveActiveSession, saveSchoolSettings } from '../services/settingsService';
 import { getAllAttendanceForClass, type AttendanceRecord } from '../services/attendanceService';
+import { getExamMarksByStudent, type ExamMarkData } from '../services/examService';
+import { autoLog } from '../services/auditService';
 import Modal from '../components/Modal';
 import toast from 'react-hot-toast';
 
@@ -35,24 +46,29 @@ const getCroppedImg = (imageSrc: string, pixelCrop: any): Promise<File> => {
     image.src = imageSrc;
     image.onload = () => {
       const canvas = document.createElement('canvas');
-      const TARGET_SIZE = 400;
-      canvas.width = TARGET_SIZE;
-      canvas.height = TARGET_SIZE;
+      const MAX_DIM = 480;
+      const cropW = Math.max(1, Number(pixelCrop?.width) || image.naturalWidth || 400);
+      const cropH = Math.max(1, Number(pixelCrop?.height) || image.naturalHeight || 400);
+      const scale = Math.min(1, MAX_DIM / Math.max(cropW, cropH));
+      const outW = Math.max(1, Math.round(cropW * scale));
+      const outH = Math.max(1, Math.round(cropH * scale));
+      canvas.width = outW;
+      canvas.height = outH;
       const ctx = canvas.getContext('2d');
       if (!ctx) return reject('No 2d context');
 
       ctx.fillStyle = '#ffffff';
-      ctx.fillRect(0, 0, TARGET_SIZE, TARGET_SIZE);
+      ctx.fillRect(0, 0, outW, outH);
       ctx.drawImage(
         image,
         pixelCrop.x,
         pixelCrop.y,
-        pixelCrop.width,
-        pixelCrop.height,
+        cropW,
+        cropH,
         0,
         0,
-        TARGET_SIZE,
-        TARGET_SIZE
+        outW,
+        outH
       );
 
       canvas.toBlob((blob) => {
@@ -93,33 +109,94 @@ const formatSafeDate = (raw?: string, locale?: string, options?: Intl.DateTimeFo
 
 const calculateAge = (dobString: string | undefined) => {
   if (!dobString) return '';
-  const birthDate = new Date(dobString);
+  const clean = dobString.split('T')[0].trim();
+  const p = clean.split('-').map(Number);
+  let birthDate: Date;
+  if (p.length === 3 && p[0] > 1000 && !p.some(isNaN)) {
+    birthDate = new Date(p[0], p[1] - 1, p[2]);
+  } else {
+    birthDate = new Date(dobString);
+  }
   if (isNaN(birthDate.getTime())) return '';
-  const difference = Date.now() - birthDate.getTime();
-  if (difference < 0) return '';
-  const ageDate = new Date(difference);
-  return ` (${Math.abs(ageDate.getUTCFullYear() - 1970)} Yrs)`;
+  const now = new Date();
+  if (birthDate > now) return '';
+  let yrs = now.getFullYear() - birthDate.getFullYear();
+  const mDiff = now.getMonth() - birthDate.getMonth();
+  if (mDiff < 0 || (mDiff === 0 && now.getDate() < birthDate.getDate())) {
+    yrs--;
+  }
+  return ` (${Math.max(0, yrs)} Yrs)`;
 };
 
+
+const mergeIssuedDocuments = (existing?: IssuedDocumentRecord[]): IssuedDocumentRecord[] => {
+  const existingMap = new Map<string, IssuedDocumentRecord>();
+  (existing || []).forEach((doc) => {
+    if (doc?.key) existingMap.set(doc.key, doc);
+  });
+  const mergedDefaults: IssuedDocumentRecord[] = DEFAULT_ISSUED_DOCUMENT_ITEMS.map((def) => {
+    const saved = existingMap.get(def.key);
+    existingMap.delete(def.key);
+    return {
+      key: def.key,
+      label: saved?.label || def.label,
+      issued: Boolean(saved?.issued),
+      issuedDate: saved?.issuedDate || '',
+      remarks: saved?.remarks || '',
+      updatedBy: saved?.updatedBy || '',
+    };
+  });
+  const customs = Array.from(existingMap.values()).map((c) => ({
+    key: c.key,
+    label: c.label || c.key,
+    issued: Boolean(c.issued),
+    issuedDate: c.issuedDate || '',
+    remarks: c.remarks || '',
+    updatedBy: c.updatedBy || '',
+  }));
+  return [...mergedDefaults, ...customs];
+};
 
 const StudentProfile: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const authUser = getStoredAuthUser(true);
   const role = authUser.role || '';
+  const isAdminUser = ['Admin', 'Principal', 'Manager', 'Super Admin'].includes(role);
   const [student, setStudent] = useState<StudentData | null>(null);
   const [studentClass, setStudentClass] = useState<ClassData | null>(null);
+  const [allClasses, setAllClasses] = useState<ClassData[]>([]);
+  const [transportVehicles, setTransportVehicles] = useState<any[]>([]);
   const [transactions, setTransactions] = useState<TransactionData[]>([]);
+  const [allStudentTxns, setAllStudentTxns] = useState<TransactionData[]>([]);
+  const [ledgerSessionFilter, setLedgerSessionFilter] = useState<string>('ALL');
   const [loading, setLoading] = useState(true);
 
   const [isEditing, setIsEditing] = useState(false);
   const [editData, setEditData] = useState<Partial<StudentData>>({});
   const [saving, setSaving] = useState(false);
-  const [activeTab, setActiveTab] = useState<'profile' | 'finance' | 'documents' | 'attendance' | 'id-card'>('profile');
+  const [activeTab, setActiveTab] = useState<'profile' | 'finance' | 'results' | 'documents' | 'attendance' | 'id-card'>('profile');
   const [newDocs, setNewDocs] = useState<{ name: string, file: File | null }[]>([]);
-  const [docsToRemove, setDocsToRemove] = useState<string[]>([]);
+  const [docsToRemove, setDocsToRemove] = useState<number[]>([]);
   const [newDocName, setNewDocName] = useState('');
   const [newDocFile, setNewDocFile] = useState<File | null>(null);
+
+  // School Document Handover Checklist (Result, TC, CC, BC, etc.)
+  const [issuedDocsDraft, setIssuedDocsDraft] = useState<IssuedDocumentRecord[]>(() => mergeIssuedDocuments());
+  const [customIssuedLabel, setCustomIssuedLabel] = useState('');
+  const [savingIssuedDocs, setSavingIssuedDocs] = useState(false);
+
+  // Naam Katwana / Course Complete Modal
+  const [statusModalOutcome, setStatusModalOutcome] = useState<'Left' | 'Graduated' | null>(null);
+  const [statusLeftDate, setStatusLeftDate] = useState(() => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }));
+  const [statusLeftSession, setStatusLeftSession] = useState('');
+  const [statusLeavingReason, setStatusLeavingReason] = useState('');
+  const [savingStatusOutcome, setSavingStatusOutcome] = useState(false);
+
+  // Exam Results Tab
+  const [examMarks, setExamMarks] = useState<ExamMarkData[]>([]);
+  const [examMarksLoaded, setExamMarksLoaded] = useState(false);
+  const [loadingMarks, setLoadingMarks] = useState(false);
 
   const [studentMonth, setStudentMonth] = useState(() => {
     const d = new Date();
@@ -127,9 +204,15 @@ const StudentProfile: React.FC = () => {
   });
   const [attendanceRecords, setAttendanceRecords] = useState<AttendanceRecord[]>([]);
   const [schoolSettings, setSchoolSettings] = useState<any>(null);
+  const [teacherUnauthorized, setTeacherUnauthorized] = useState(false);
+
+  const normalizeStudentDocItem = (d: any, idx: number): { name: string; url: string } => {
+    if (typeof d === 'string') return { name: `Document ${idx + 1}`, url: d };
+    return { name: String(d?.name || `Document ${idx + 1}`), url: String(d?.url || '') };
+  };
 
   useEffect(() => {
-    if (student && studentClass?.id && student.sectionId) {
+    if (activeTab === 'attendance' && student && studentClass?.id && student.sectionId && !teacherUnauthorized) {
       const fetchStudentAtt = async () => {
         const activeSession = student.session || (await resolveActiveSession()) || '2026-2027';
         try {
@@ -142,7 +225,23 @@ const StudentProfile: React.FC = () => {
       };
       fetchStudentAtt();
     }
-  }, [student, studentClass, studentMonth]);
+  }, [activeTab, student, studentClass, studentMonth, teacherUnauthorized]);
+
+  useEffect(() => {
+    if (activeTab === 'results' && !examMarksLoaded && id && !teacherUnauthorized) {
+      setLoadingMarks(true);
+      getExamMarksByStudent(id)
+        .then((marks) => {
+          setExamMarks(marks);
+          setExamMarksLoaded(true);
+        })
+        .catch((err) => {
+          console.error('Error fetching student exam marks:', err);
+          toast.error('Failed to load exam marks.');
+        })
+        .finally(() => setLoadingMarks(false));
+    }
+  }, [activeTab, examMarksLoaded, id, teacherUnauthorized]);
 
   const handleAddDoc = () => {
     if (newDocName && newDocFile) {
@@ -195,21 +294,72 @@ const StudentProfile: React.FC = () => {
   const [showNewChargeTypeInput, setShowNewChargeTypeInput] = useState(false);
   const [newChargeTypeName, setNewChargeTypeName] = useState('');
 
+  const reloadTransactions = async (targetStu: StudentData | null = student) => {
+    if (!id || !targetStu || role === 'Teacher') return;
+    const allTxns = await getTransactions({
+      studentId: id,
+      session: 'ALL',
+    });
+    setAllStudentTxns(allTxns);
+    const filteredTxns =
+      targetStu.status === 'Inactive' || targetStu.session
+        ? allTxns.filter((t: any) => !t.session || t.session === targetStu.session || t.settledForSession === targetStu.session)
+        : allTxns;
+    setTransactions(filteredTxns);
+  };
+
   useEffect(() => {
+    if (role === 'Student' && authUser.id && id && id !== authUser.id) return;
     const fetchData = async () => {
       if (!id) return;
       try {
         const studentData = await getStudentById(id);
         if (studentData) {
+          const [classes, vehicles] = await Promise.all([
+            getClasses(studentData.session),
+            getVehicles().catch(() => [])
+          ]);
+
+          const stSec = (studentData.sectionId || '').trim().toLowerCase();
+          const cls =
+            classes.find(c => c.id === studentData.classId) ||
+            classes.find(c => c.className && studentData.classId && c.className.trim().toLowerCase() === studentData.classId.trim().toLowerCase() && (!stSec || (c.sections || []).some(s => String(s).trim().toLowerCase() === stSec))) ||
+            classes.find(c => c.className && studentData.classId && c.className.trim().toLowerCase() === studentData.classId.trim().toLowerCase());
+
+          if (role === 'Teacher') {
+            const normTeacher = String(authUser.name || '').trim().toLowerCase();
+            const teacherClasses = classes.filter(c => String(c.classTeacher || '').trim().toLowerCase() === normTeacher);
+            const assignedNorm = String(authUser.assignedClass || '').trim().toLowerCase();
+            const isAssignedClass = Boolean(
+              (assignedNorm && (cls?.id === authUser.assignedClass || cls?.className?.trim().toLowerCase() === assignedNorm || studentData.classId?.trim().toLowerCase() === assignedNorm)) ||
+              (cls?.id && teacherClasses.some(tc => tc.id === cls.id))
+            );
+            const assignedSecNorm = String(authUser.assignedSection || '').trim().toLowerCase();
+            const secMatches = !assignedSecNorm || !stSec || stSec === assignedSecNorm;
+            if (!isAssignedClass || !secMatches) {
+              setTeacherUnauthorized(true);
+              setLoading(false);
+              return;
+            }
+          }
+
+          setTeacherUnauthorized(false);
           setStudent(studentData);
           setEditData(studentData);
-
-          const classes = await getClasses(studentData.session);
-          const cls = classes.find(c => c.id === studentData.classId || (c.className && studentData.classId && c.className.trim().toLowerCase() === studentData.classId.trim().toLowerCase()));
+          setIssuedDocsDraft(mergeIssuedDocuments(studentData.issuedDocuments));
+          setLedgerSessionFilter(studentData.session || 'ALL');
+          if (studentData.status === 'Inactive' && studentData.leftDate && /^\d{4}-\d{2}/.test(studentData.leftDate)) {
+            setStudentMonth(studentData.leftDate.slice(0, 7));
+          }
+          setAllClasses(classes);
+          setTransportVehicles(vehicles);
           if (cls) setStudentClass(cls);
 
-          const txns = await getTransactions({ studentId: id, session: studentData.session || undefined });
-          setTransactions(txns);
+          if (role !== 'Teacher') {
+            await reloadTransactions(studentData);
+          } else {
+            setTransactions([]);
+          }
 
           const settings = await getSchoolSettings();
           if (settings) {
@@ -224,7 +374,7 @@ const StudentProfile: React.FC = () => {
       }
     };
     fetchData();
-  }, [id]);
+  }, [id, role, authUser.id]);
 
 
   const [sendingTxnId, setSendingTxnId] = useState<string | null>(null);
@@ -277,13 +427,13 @@ const StudentProfile: React.FC = () => {
       const base64Pdf = await generatePdfBase64(txn);
 
       const schoolName = (settings?.schoolName || (settings as any)?.name || 'School').replace(/[^a-zA-Z0-9]/g, '_');
-      const studentName = `${student.firstName}_${student.lastName}`.replace(/[^a-zA-Z0-9]/g, '_');
+      const studentName = `${student.firstName || ''} ${student.lastName || ''}`.trim().replace(/[^a-zA-Z0-9]/g, '_');
       const receiptNo = txn.receiptNo || txn.id?.substring(0, 8);
       const properPdfName = `${schoolName}_FeeReceipt_${studentName}_${receiptNo}.pdf`;
 
       const response = await fetch('/api/send-message', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getErpAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           phone: formattedPhone,
           message: message,
@@ -364,6 +514,8 @@ const StudentProfile: React.FC = () => {
     }
     setIsSubmittingTxn(true);
     try {
+      const activeSess = (await resolveActiveSession()) || student?.session || undefined;
+      const isArchivedStudent = student?.status === 'Inactive' && Boolean(student?.session) && student?.session !== activeSess;
       await addTransaction({
         type: 'Income',
         category: 'Fee Collection',
@@ -372,12 +524,12 @@ const StudentProfile: React.FC = () => {
         description: newPayment.description || 'Fee Payment',
         paymentMethod: newPayment.paymentMethod,
         studentId: id,
-        session: student?.session || undefined
-      });
+        session: isArchivedStudent ? activeSess : (student?.session || activeSess),
+        ...(isArchivedStudent ? { settledForSession: student?.session } : {}),
+      } as any);
       setIsPaymentModalOpen(false);
       setNewPayment({ amount: '', description: '', paymentMethod: 'Cash', date: getISTDateTimeLocalString() });
-      const txns = await getTransactions({ studentId: id, session: student?.session || undefined });
-      setTransactions(txns);
+      await reloadTransactions();
       toast.success('Payment recorded!');
     } catch (error) {
       console.error("Error recording payment", error);
@@ -424,8 +576,7 @@ const StudentProfile: React.FC = () => {
       });
       setIsFineModalOpen(false);
       setNewFine({ amount: '', description: '', type: 'Late Fine', date: getISTDateTimeLocalString() });
-      const txns = await getTransactions({ studentId: id, session: student?.session || undefined });
-      setTransactions(txns);
+      await reloadTransactions();
       toast.success(newFine.type === 'Discount' ? 'Discount applied!' : 'Charge recorded!');
     } catch (error) {
       console.error("Error adding charge", error);
@@ -461,8 +612,7 @@ const StudentProfile: React.FC = () => {
       setEditTxnData(null);
       setEditTxnPassword('');
       setEditTxnError('');
-      const txns = await getTransactions({ studentId: id!, session: student?.session || undefined });
-      setTransactions(txns);
+      await reloadTransactions();
       toast.success('Transaction updated!');
     } catch (error) {
       console.error(error);
@@ -487,8 +637,7 @@ const StudentProfile: React.FC = () => {
       setDeleteTxnId(null);
       setDeleteTxnPassword('');
       setDeleteTxnError('');
-      const txns = await getTransactions({ studentId: id!, session: student?.session || undefined });
-      setTransactions(txns);
+      await reloadTransactions();
       toast.success('Transaction deleted!');
     } catch (error) {
       console.error("Error deleting transaction", error);
@@ -498,14 +647,82 @@ const StudentProfile: React.FC = () => {
     }
   };
 
-  const handleToggleStatus = async () => {
-    if (!id || !student || !['Admin', 'Principal', 'Manager', 'Super Admin'].includes(role)) return;
+  const openStatusOutcomeModal = (outcome: 'Left' | 'Graduated') => {
+    if (!student) return;
+    const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    setStatusModalOutcome(outcome);
+    setStatusLeftDate(student.leftDate || today);
+    setStatusLeftSession(student.leftSession || student.session || '');
+    setStatusLeavingReason(
+      student.leavingReason ||
+        (outcome === 'Left' ? "Parent's Request / Left School Mid-Session" : 'Completed Class / Pass Out')
+    );
+  };
+
+  const handleConfirmStatusOutcome = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!student || !statusModalOutcome || !isAdminUser || savingStatusOutcome) return;
+    setSavingStatusOutcome(true);
     try {
-      const newStatus = student.status === 'Active' ? 'Inactive' : 'Active';
-      await updateStudent(id, { status: newStatus });
-      setStudent({ ...student, status: newStatus });
-    } catch (e) {
-      console.error("Error toggling status", e);
+      const patch = await markStudentStatusOutcome(student, statusModalOutcome, {
+        leftDate: statusLeftDate,
+        leftSession: statusLeftSession,
+        leavingReason: statusLeavingReason,
+      });
+      setStudent({ ...student, ...patch });
+      setEditData((prev) => ({ ...prev, ...patch }));
+      setStatusModalOutcome(null);
+      toast.success(
+        statusModalOutcome === 'Left'
+          ? 'Student marked Left School (Naam Kaata Gaya)'
+          : 'Student marked Course Completed'
+      );
+    } catch (err) {
+      console.error('Error updating student outcome status', err);
+      toast.error('Failed to update student status');
+    } finally {
+      setSavingStatusOutcome(false);
+    }
+  };
+
+  const handleToggleIssuedDoc = (docKey: string, checked: boolean) => {
+    const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    setIssuedDocsDraft((prev) =>
+      prev.map((d) =>
+        d.key === docKey
+          ? {
+              ...d,
+              issued: checked,
+              issuedDate: checked ? (d.issuedDate || today) : '',
+              updatedBy: authUser?.name || role || 'Admin',
+            }
+          : d
+      )
+    );
+  };
+
+  const handleSaveIssuedDocs = async () => {
+    if (!id || !student || !isAdminUser || savingIssuedDocs) return;
+    setSavingIssuedDocs(true);
+    try {
+      const cleanList = issuedDocsDraft.map((d) => ({
+        ...d,
+        issuedDate: d.issued ? d.issuedDate || '' : '',
+        remarks: (d.remarks || '').trim(),
+      }));
+      await updateStudent(id, { issuedDocuments: cleanList });
+      setStudent({ ...student, issuedDocuments: cleanList });
+      setEditData((prev) => ({ ...prev, issuedDocuments: cleanList }));
+      const takenNames = cleanList.filter((d) => d.issued).map((d) => d.label).join(', ');
+      await autoLog(
+        `Updated school document handover for ${student.firstName} ${student.lastName || ''}: ${takenNames || 'None issued'}`
+      ).catch(() => {});
+      toast.success('School document handover status saved!');
+    } catch (err) {
+      console.error('Error saving document handover status:', err);
+      toast.error('Failed to save document handover record.');
+    } finally {
+      setSavingIssuedDocs(false);
     }
   };
 
@@ -522,10 +739,10 @@ const StudentProfile: React.FC = () => {
         finalPhotoUrl = '';
       }
 
-      // Preserve existing docs minus removed ones, and upload newly attached docs
-      const remainingDocs = (editData.documents || []).filter(
-        (d) => !docsToRemove.includes(d.url)
-      );
+      // Preserve existing docs minus removed indices, and upload newly attached docs
+      const remainingDocs = (editData.documents || [])
+        .map((d, i) => normalizeStudentDocItem(d, i))
+        .filter((_, i) => !docsToRemove.includes(i));
       const uploadedNewDocs: { name: string; url: string }[] = [];
       for (const item of newDocs) {
         if (item.file) {
@@ -544,14 +761,23 @@ const StudentProfile: React.FC = () => {
         delete updatedData.password;
       }
 
-      await updateStudent(id, updatedData);
+      // If reactivating an archived Left/Graduated student, clear archive markers properly
+      if (student.status === 'Inactive' && updatedData.status === 'Active') {
+        await updateStudent(id, { ...updatedData, alumniStatus: '', leftSession: '' });
+        updatedData.alumniStatus = '';
+        updatedData.leftSession = '';
+      } else {
+        await updateStudent(id, updatedData);
+      }
+
       if (updatedData.classId && updatedData.classId !== student.classId) {
         const clsList = await getClasses(updatedData.session || student.session);
-        const matched = clsList.find(
-          (c) =>
-            c.id === updatedData.classId ||
-            (c.className && c.className.trim().toLowerCase() === updatedData.classId!.trim().toLowerCase())
-        );
+        setAllClasses(clsList);
+        const stSec = (updatedData.sectionId || '').trim().toLowerCase();
+        const matched =
+          clsList.find((c) => c.id === updatedData.classId) ||
+          clsList.find((c) => c.className && c.className.trim().toLowerCase() === updatedData.classId!.trim().toLowerCase() && (!stSec || (c.sections || []).some(s => String(s).trim().toLowerCase() === stSec))) ||
+          clsList.find((c) => c.className && c.className.trim().toLowerCase() === updatedData.classId!.trim().toLowerCase());
         setStudentClass(matched || null);
       }
       setStudent(updatedData as StudentData);
@@ -604,6 +830,14 @@ const StudentProfile: React.FC = () => {
     setEditData({ ...editData, photoUrl: '' });
   };
 
+  if (role === 'Student' && authUser.id && id && id !== authUser.id) {
+    return <Navigate to={`/student/${authUser.id}`} replace />;
+  }
+
+  if (teacherUnauthorized) {
+    return <Navigate to="/students" replace />;
+  }
+
   if (loading) return <Loader message="Loading data..." />;
   if (!student) return <div>Student not found.</div>;
 
@@ -634,17 +868,108 @@ const StudentProfile: React.FC = () => {
 
   const availableMonths = Array.from(new Set(ledgerRows.map(t => (t.date || '').substring(0, 7)).filter(m => /^\d{4}-\d{2}$/.test(m)))).sort().reverse();
 
-  const displayedRows = filterMonth === 'All'
-    ? ledgerRows.slice().reverse()
-    : ledgerRows.slice().reverse().filter(t => t.date.startsWith(filterMonth));
+  const displayedRows = (() => {
+    if (ledgerSessionFilter === 'ALL') {
+      let running = 0;
+      const sortedAll = [...allStudentTxns].sort((a, b) => parseTxnTime(a.date) - parseTxnTime(b.date));
+      const allRows = sortedAll.map((t) => {
+        const amt = Number(t.amount) || 0;
+        if (t.type === 'Charge') running += amt;
+        else if (t.type === 'Income' || t.type === 'Discount') running -= amt;
+        running = Math.round(running * 100) / 100;
+        return { ...t, runningBalance: running };
+      });
+      const rev = allRows.slice().reverse();
+      return filterMonth === 'All' ? rev : rev.filter((t) => t.date.startsWith(filterMonth));
+    }
+    const targetTxns =
+      ledgerSessionFilter && student.session && ledgerSessionFilter !== student.session
+        ? allStudentTxns.filter((t: any) => t.session === ledgerSessionFilter)
+        : ledgerRows;
+    const rowsWithBal =
+      targetTxns === ledgerRows
+        ? ledgerRows
+        : (() => {
+            let bal = 0;
+            return [...targetTxns]
+              .sort((a, b) => parseTxnTime(a.date) - parseTxnTime(b.date))
+              .map((t) => {
+                const amt = Number(t.amount) || 0;
+                if (t.type === 'Charge') bal += amt;
+                else if (t.type === 'Income' || t.type === 'Discount') bal -= amt;
+                bal = Math.round(bal * 100) / 100;
+                return { ...t, runningBalance: bal };
+              });
+          })();
+    const rev = rowsWithBal.slice().reverse();
+    return filterMonth === 'All' ? rev : rev.filter((t) => t.date.startsWith(filterMonth));
+  })();
+
+  const availableLedgerSessions = Array.from(
+    new Set(allStudentTxns.map((t: any) => t.session).filter(Boolean))
+  ).sort().reverse() as string[];
 
   return (
     <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
-      <div className="flex-responsive" style={{ marginBottom: "20px" }}>
-        <button onClick={() => navigate(-1)} className="btn-secondary" style={{ background: 'transparent', border: 'none', padding: 0, color: '#64748b', fontWeight: 600 }}>
-          <ArrowLeft size={18} style={{ marginRight: '6px' }} /> Back to Directory
-        </button>
-      </div>
+      {role !== 'Student' && (
+        <div className="flex-responsive" style={{ marginBottom: "20px" }}>
+          <button onClick={() => navigate(-1)} className="btn-secondary" style={{ background: 'transparent', border: 'none', padding: 0, color: '#64748b', fontWeight: 600 }}>
+            <ArrowLeft size={18} style={{ marginRight: '6px' }} /> Back to Directory
+          </button>
+        </div>
+      )}
+
+      {(student.status === 'Inactive' || Boolean(student.alumniStatus)) && (
+        <div
+          style={{
+            marginBottom: '20px',
+            padding: '18px 24px',
+            borderRadius: '18px',
+            background: student.alumniStatus === 'Left'
+              ? 'linear-gradient(135deg, #fef2f2 0%, #fff7ed 100%)'
+              : 'linear-gradient(135deg, #eef2ff 0%, #f0fdfa 100%)',
+            border: `2px solid ${student.alumniStatus === 'Left' ? '#fca5a5' : '#a5b4fc'}`,
+            display: 'flex',
+            flexWrap: 'wrap',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '14px',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '14px', flex: '1 1 320px' }}>
+            <div style={{ padding: '10px', borderRadius: '12px', background: student.alumniStatus === 'Left' ? '#fee2e2' : '#e0e7ff', color: student.alumniStatus === 'Left' ? '#dc2626' : '#4f46e5' }}>
+              {student.alumniStatus === 'Left' ? <UserMinus size={22} /> : <Award size={22} />}
+            </div>
+            <div>
+              <div style={{ fontWeight: 800, fontSize: '1.05rem', color: student.alumniStatus === 'Left' ? '#991b1b' : '#312e81' }}>
+                {student.alumniStatus === 'Left'
+                  ? 'INACTIVE STUDENT — School Left Mid-Session (Naam Katwaya Hai)'
+                  : student.alumniStatus === 'Graduated'
+                    ? 'INACTIVE STUDENT — School Course Completed (Pass Out)'
+                    : 'INACTIVE ACCOUNT — Archived Student Record'}
+              </div>
+              <div style={{ fontSize: '0.88rem', color: '#475569', marginTop: '4px', display: 'flex', flexWrap: 'wrap', gap: '12px' }}>
+                <span><strong>Session:</strong> {student.leftSession || student.session || 'N/A'}</span>
+                {student.leftDate && <span><strong>Date:</strong> {formatSafeDate(student.leftDate, 'en-GB')}</span>}
+                {student.leavingReason && <span><strong>Note:</strong> {student.leavingReason}</span>}
+              </div>
+              <div style={{ fontSize: '0.8rem', color: '#64748b', marginTop: '6px' }}>
+                Full school record (Attendance, Fees &amp; Receipts, Exam Results, and School Document Handover Status) is preserved and viewable anytime.
+              </div>
+            </div>
+          </div>
+          {isAdminUser && (
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => openStatusOutcomeModal(student.alumniStatus === 'Graduated' ? 'Graduated' : 'Left')}
+              style={{ fontWeight: 700, fontSize: '0.82rem', padding: '8px 14px', whiteSpace: 'nowrap' }}
+            >
+              Update Leaving / Completion Info
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Modern, Beautiful, Colorful Header */}
       <div className="glass-panel" style={{
@@ -669,20 +994,13 @@ const StudentProfile: React.FC = () => {
         <div style={{ flex: 1, minWidth: '250px' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '16px', flexWrap: 'wrap', marginBottom: '12px' }}>
             <h1 style={{ margin: 0, fontSize: '2.2rem', fontWeight: 800, color: '#0f172a' }}>{student.firstName} {student.lastName}</h1>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
               <span style={{ display: 'flex', alignItems: 'center', gap: '6px', background: student.status === 'Active' ? '#dcfce7' : '#fee2e2', color: student.status === 'Active' ? '#166534' : '#991b1b', padding: '6px 14px', borderRadius: '100px', fontSize: '0.85rem', fontWeight: 700, userSelect: 'none' }}>
-                {student.status === 'Active' ? <CheckCircle size={14} /> : <AlertTriangle size={14} />} {student.status || 'Active'}
+                {student.status === 'Active' ? <CheckCircle size={14} /> : <AlertTriangle size={14} />}
+                {student.status === 'Inactive' && student.alumniStatus
+                  ? `Inactive (${student.alumniStatus === 'Left' ? 'Left / Naam Kata' : 'Completed'})`
+                  : (student.status || 'Active')}
               </span>
-
-              {['Admin', 'Principal', 'Manager', 'Super Admin'].includes(role) && (
-                <div
-                  onClick={handleToggleStatus}
-                  style={{ width: '44px', height: '24px', background: student.status === 'Active' ? '#16a34a' : '#cbd5e1', borderRadius: '20px', position: 'relative', cursor: 'pointer', transition: 'background 0.3s', boxShadow: 'inset 0 2px 4px rgba(0,0,0,0.1)' }}
-                  title={student.status === 'Active' ? 'Click to Deactivate' : 'Click to Activate'}
-                >
-                  <div style={{ width: '20px', height: '20px', background: 'white', borderRadius: '50%', position: 'absolute', top: '2px', left: student.status === 'Active' ? '22px' : '2px', transition: 'left 0.3s', boxShadow: '0 2px 4px rgba(0,0,0,0.2)' }} />
-                </div>
-              )}
             </div>
           </div>
           <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
@@ -698,11 +1016,53 @@ const StudentProfile: React.FC = () => {
           </div>
         </div>
 
-        <div style={{ display: 'flex', gap: '12px' }}>
-          {['Admin', 'Principal', 'Manager', 'Super Admin'].includes(role) && (
-            <button className="btn-primary hover-scale" onClick={() => setIsEditing(true)} style={{ background: 'linear-gradient(135deg, #6366f1 0%, #a855f7 100%)', border: 'none', fontWeight: 700, padding: '14px 28px', borderRadius: '16px', display: 'flex', alignItems: 'center', gap: '8px', boxShadow: '0 8px 15px rgba(99,102,241,0.2)' }}>
-              <Edit size={18} /> Edit Profile
-            </button>
+        <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center' }}>
+          {isAdminUser && (
+            <>
+              {student.status !== 'Inactive' ? (
+                <>
+                  <button
+                    type="button"
+                    className="btn-secondary hover-scale"
+                    onClick={() => openStatusOutcomeModal('Left')}
+                    style={{ background: '#fef2f2', color: '#dc2626', border: '1px solid #fecaca', fontWeight: 700, padding: '12px 16px', borderRadius: '14px', display: 'flex', alignItems: 'center', gap: '6px' }}
+                  >
+                    <UserMinus size={17} /> Naam Kaatein (Left)
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-secondary hover-scale"
+                    onClick={() => openStatusOutcomeModal('Graduated')}
+                    style={{ background: '#ecfdf5', color: '#059669', border: '1px solid #a7f3d0', fontWeight: 700, padding: '12px 16px', borderRadius: '14px', display: 'flex', alignItems: 'center', gap: '6px' }}
+                  >
+                    <Award size={17} /> Complete Class
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className="btn-secondary hover-scale"
+                  onClick={async () => {
+                    if (!window.confirm(`Restore ${student.firstName} to Active Session?`)) return;
+                    try {
+                      await restoreStudentToActiveSession(student);
+                      const refreshed = await getStudentById(student.id!);
+                      if (refreshed) { setStudent(refreshed); setEditData(refreshed); }
+                      toast.success('Student restored to Active Session!');
+                    } catch (err) {
+                      console.error(err);
+                      toast.error('Failed to restore student.');
+                    }
+                  }}
+                  style={{ background: '#ecfdf5', color: '#059669', border: '1px solid #a7f3d0', fontWeight: 700, padding: '12px 18px', borderRadius: '14px', display: 'flex', alignItems: 'center', gap: '8px' }}
+                >
+                  Restore to Active
+                </button>
+              )}
+              <button className="btn-primary hover-scale" onClick={() => setIsEditing(true)} style={{ background: 'linear-gradient(135deg, #6366f1 0%, #a855f7 100%)', border: 'none', fontWeight: 700, padding: '12px 24px', borderRadius: '14px', display: 'flex', alignItems: 'center', gap: '8px', boxShadow: '0 8px 15px rgba(99,102,241,0.2)' }}>
+                <Edit size={18} /> Edit Profile
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -718,6 +1078,9 @@ const StudentProfile: React.FC = () => {
         <div onClick={() => setActiveTab('attendance')} style={{ padding: '0 0 12px 0', borderBottom: activeTab === 'attendance' ? '3px solid #6366f1' : '3px solid transparent', color: activeTab === 'attendance' ? '#4f46e5' : '#64748b', fontWeight: 700, cursor: 'pointer', transition: '0.2s', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: '8px' }}>
           <Calendar size={18} /> Attendance
         </div>
+        <div onClick={() => setActiveTab('results')} style={{ padding: '0 0 12px 0', borderBottom: activeTab === 'results' ? '3px solid #6366f1' : '3px solid transparent', color: activeTab === 'results' ? '#4f46e5' : '#64748b', fontWeight: 700, cursor: 'pointer', transition: '0.2s', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <BookOpen size={18} /> Exam Results
+        </div>
         {role !== 'Teacher' && (
           <div onClick={() => setActiveTab('finance')} style={{ padding: '0 0 12px 0', borderBottom: activeTab === 'finance' ? '3px solid #6366f1' : '3px solid transparent', color: activeTab === 'finance' ? '#4f46e5' : '#64748b', fontWeight: 700, cursor: 'pointer', transition: '0.2s', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: '8px' }}>
             <IndianRupee size={18} /> Financial Ledger
@@ -732,7 +1095,7 @@ const StudentProfile: React.FC = () => {
 
       {/* TAB CONTENT: PROFILE */}
       {activeTab === 'profile' && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(350px, 1fr))', gap: '24px', marginBottom: '40px' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(350px, 100%), 1fr))', gap: '24px', marginBottom: '40px' }}>
 
           {/* Academic Info */}
           <div className="glass-panel" style={{ padding: '24px', background: 'white' }}>
@@ -797,6 +1160,91 @@ const StudentProfile: React.FC = () => {
               </div>
             </div>
           </div>
+
+          {/* School Documents & Certificates Issued Summary */}
+          <div className="glass-panel" style={{ padding: '24px', background: 'white', gridColumn: '1 / -1' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '18px' }}>
+              <h3 style={{ margin: 0, color: '#0f172a', display: 'flex', alignItems: 'center', gap: '10px', fontSize: '1.15rem' }}>
+                <div style={{ background: '#e0e7ff', padding: '8px', borderRadius: '10px' }}><FileText size={20} color="#4f46e5" /></div>
+                School Documents &amp; Certificates Taken (Result, TC, CC, BC)
+              </h3>
+              {isAdminUser && (
+                <button type="button" className="btn-secondary" onClick={() => setActiveTab('documents')} style={{ fontSize: '0.85rem', padding: '6px 14px' }}>
+                  Manage &amp; Tick Documents
+                </button>
+              )}
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '12px' }}>
+              {mergeIssuedDocuments(student.issuedDocuments).map((docItem) => (
+                <div
+                  key={docItem.key}
+                  style={{
+                    padding: '12px 14px',
+                    borderRadius: '12px',
+                    border: `1px solid ${docItem.issued ? '#86efac' : '#e2e8f0'}`,
+                    background: docItem.issued ? '#f0fdf4' : '#f8fafc',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginBottom: '4px' }}>
+                    <span style={{ fontWeight: 700, fontSize: '0.9rem', color: '#0f172a' }}>{docItem.label}</span>
+                    <span
+                      style={{
+                        fontSize: '0.7rem',
+                        fontWeight: 800,
+                        padding: '2px 8px',
+                        borderRadius: '999px',
+                        background: docItem.issued ? '#16a34a' : '#cbd5e1',
+                        color: docItem.issued ? '#fff' : '#334155',
+                      }}
+                    >
+                      {docItem.issued ? '✓ Taken' : 'Pending'}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: '0.78rem', color: '#475569' }}>
+                    {docItem.issued
+                      ? `Date: ${docItem.issuedDate ? formatSafeDate(docItem.issuedDate, 'en-GB') : 'Recorded'}${docItem.remarks ? ` • ${docItem.remarks}` : ''}`
+                      : 'Not collected from school yet'}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Academic Session History */}
+          {Array.isArray(student.sessionHistory) && student.sessionHistory.length > 0 && (
+            <div className="glass-panel" style={{ padding: '24px', background: 'white', gridColumn: '1 / -1' }}>
+              <h3 style={{ margin: '0 0 18px 0', color: '#0f172a', display: 'flex', alignItems: 'center', gap: '10px', fontSize: '1.15rem' }}>
+                <div style={{ background: '#fae8ff', padding: '8px', borderRadius: '10px' }}><Clock size={20} color="#c026d3" /></div>
+                Academic Session History
+              </h3>
+              <div style={{ overflowX: 'auto' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
+                  <thead>
+                    <tr style={{ borderBottom: '1px solid #e2e8f0' }}>
+                      <th style={{ padding: '10px', color: '#64748b', fontSize: '0.82rem' }}>Session</th>
+                      <th style={{ padding: '10px', color: '#64748b', fontSize: '0.82rem' }}>Class &amp; Section</th>
+                      <th style={{ padding: '10px', color: '#64748b', fontSize: '0.82rem' }}>Roll No</th>
+                      <th style={{ padding: '10px', color: '#64748b', fontSize: '0.82rem' }}>Outcome</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {student.sessionHistory.map((hist, hIdx) => (
+                      <tr key={hIdx} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                        <td style={{ padding: '10px', fontWeight: 700 }}>{hist.session}</td>
+                        <td style={{ padding: '10px' }}>{hist.className || hist.classId} {hist.sectionId ? `(${hist.sectionId})` : ''}</td>
+                        <td style={{ padding: '10px' }}>{hist.rollNumber || '-'}</td>
+                        <td style={{ padding: '10px' }}>
+                          <span style={{ fontSize: '0.75rem', fontWeight: 700, padding: '3px 10px', borderRadius: '999px', background: hist.outcome === 'Left' ? '#fee2e2' : hist.outcome === 'Graduated' ? '#e0e7ff' : '#dcfce7', color: hist.outcome === 'Left' ? '#991b1b' : hist.outcome === 'Graduated' ? '#3730a3' : '#166534' }}>
+                            {hist.outcome}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -840,9 +1288,18 @@ const StudentProfile: React.FC = () => {
             </div>
           </div>
 
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px', flexWrap: 'wrap', gap: '12px' }}>
             <div style={{ fontWeight: 600, color: '#334155' }}>Transaction History</div>
-            <select className="glass-input" style={{ width: '250px', background: '#f8fafc' }} value={filterMonth} onChange={(e) => setFilterMonth(e.target.value)}>
+            <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+              {availableLedgerSessions.length > 0 && (
+                <select className="glass-input" style={{ width: '200px', background: '#f8fafc', marginBottom: 0 }} value={ledgerSessionFilter} onChange={(e) => setLedgerSessionFilter(e.target.value)}>
+                  <option value="ALL">All Sessions History</option>
+                  {availableLedgerSessions.map((sess) => (
+                    <option key={sess} value={sess}>Session {sess}</option>
+                  ))}
+                </select>
+              )}
+              <select className="glass-input" style={{ width: '220px', background: '#f8fafc', marginBottom: 0 }} value={filterMonth} onChange={(e) => setFilterMonth(e.target.value)}>
               <option value="All">All Months</option>
               {availableMonths.map(m => {
                 const [y, mo] = m.split('-').map(Number);
@@ -853,24 +1310,26 @@ const StudentProfile: React.FC = () => {
                   </option>
                 );
               })}
-            </select>
+              </select>
+            </div>
           </div>
 
           <div className="glass-table-container" style={{ maxHeight: '400px', overflowY: 'auto', overflowX: 'auto', borderRadius: '16px', border: '1px solid #e2e8f0' }}>
-            <table style={{ width: '100%', minWidth: '700px' }}>
+            <table style={{ width: '100%', minWidth: '820px' }}>
               <thead style={{ position: 'sticky', top: 0, background: '#f8fafc', zIndex: 1 }}>
                 <tr>
                   <th style={{ padding: '16px' }}>Date</th>
                   <th style={{ padding: '16px' }}>Description</th>
                   <th style={{ color: '#ef4444', padding: '16px' }}>Charge (Due)</th>
-                  <th style={{ color: '#10b981', padding: '16px' }}>Payment (Paid)</th>
+                  <th style={{ color: '#10b981', padding: '16px' }}>Payment / Credit</th>
+                  <th style={{ padding: '16px' }}>Running Balance</th>
                   <th style={{ padding: '16px' }}>Action</th>
                 </tr>
               </thead>
               <tbody>
                 {displayedRows.length === 0 ? (
                   <tr>
-                    <td colSpan={5} style={{ textAlign: 'center', padding: '60px', color: '#94a3b8' }}>
+                    <td colSpan={6} style={{ textAlign: 'center', padding: '60px', color: '#94a3b8' }}>
                       <FileText size={40} style={{ margin: '0 auto 12px auto', opacity: 0.5 }} />
                       No financial records found.
                     </td>
@@ -883,12 +1342,28 @@ const StudentProfile: React.FC = () => {
                           ? formatSafeDate(row.date, undefined, { dateStyle: 'medium' })
                           : new Date(row.date).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}
                       </td>
-                      <td style={{ padding: '16px', fontWeight: 500 }}>{row.description || row.category}</td>
+                      <td style={{ padding: '16px', fontWeight: 500 }}>
+                        {row.description || row.category}
+                        {row.type === 'Discount' && (
+                          <span style={{ marginLeft: '8px', fontSize: '0.7rem', padding: '2px 8px', borderRadius: '999px', background: '#fef3c7', color: '#b45309', fontWeight: 700 }}>
+                            Discount / Waiver
+                          </span>
+                        )}
+                      </td>
                       <td style={{ color: '#ef4444', fontWeight: row.type === 'Charge' ? 700 : 400, padding: '16px' }}>{row.type === 'Charge' ? `₹${(Number(row.amount) || 0).toLocaleString()}` : '-'}</td>
-                      <td style={{ color: '#10b981', fontWeight: row.type !== 'Charge' ? 700 : 400, padding: '16px' }}>{row.type !== 'Charge' ? `₹${(Number(row.amount) || 0).toLocaleString()}` : '-'}</td>
+                      <td style={{ color: row.type === 'Discount' ? '#b45309' : '#10b981', fontWeight: row.type !== 'Charge' ? 700 : 400, padding: '16px' }}>
+                        {row.type !== 'Charge' ? `₹${(Number(row.amount) || 0).toLocaleString()}${row.type === 'Discount' ? ' (Waiver)' : ''}` : '-'}
+                      </td>
+                      <td style={{ padding: '16px', fontWeight: 700, color: row.runningBalance > 0 ? '#dc2626' : row.runningBalance < 0 ? '#2563eb' : '#059669' }}>
+                        {row.runningBalance > 0
+                          ? `₹${row.runningBalance.toLocaleString()} Due`
+                          : row.runningBalance < 0
+                            ? `₹${Math.abs(row.runningBalance).toLocaleString()} Adv.`
+                            : 'Settled'}
+                      </td>
                       <td style={{ padding: '16px' }}>
                         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                          {row.type !== 'Charge' && (
+                          {row.type === 'Income' && (
                             <>
                               <button onClick={() => handlePrintReceipt(row)} style={{ background: '#e0e7ff', color: '#4f46e5', border: 'none', padding: '6px 12px', borderRadius: '8px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.8rem', fontWeight: 600 }}>
                                 <Printer size={14} /> Receipt
@@ -902,7 +1377,20 @@ const StudentProfile: React.FC = () => {
                           )}
                           {['Admin', 'Principal', 'Manager', 'Super Admin'].includes(role) && row && (
                             <>
-                              <button onClick={() => { setEditTxnData(row); setIsEditTxnModalOpen(true); }} style={{ background: '#fef3c7', color: '#d97706', border: 'none', padding: '6px 12px', borderRadius: '8px', cursor: 'pointer', display: 'flex', alignItems: 'center' }} title="Edit">
+                              <button onClick={() => {
+                                const rawDate = String(row.date || '');
+                                let localInput = '';
+                                if (/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) localInput = `${rawDate}T00:00`;
+                                else {
+                                  const d = new Date(rawDate);
+                                  if (!isNaN(d.getTime())) {
+                                    const ist = new Date(d.toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
+                                    localInput = `${ist.getFullYear()}-${String(ist.getMonth()+1).padStart(2,'0')}-${String(ist.getDate()).padStart(2,'0')}T${String(ist.getHours()).padStart(2,'0')}:${String(ist.getMinutes()).padStart(2,'0')}`;
+                                  }
+                                }
+                                setEditTxnData({ ...row, date: localInput || rawDate.substring(0, 16) });
+                                setIsEditTxnModalOpen(true);
+                              }} style={{ background: '#fef3c7', color: '#d97706', border: 'none', padding: '6px 12px', borderRadius: '8px', cursor: 'pointer', display: 'flex', alignItems: 'center' }} title="Edit">
                                 <Edit size={14} />
                               </button>
                               <button onClick={() => { setDeleteTxnId(row.id || null); setIsDeleteTxnModalOpen(true); }} style={{ background: '#fee2e2', color: '#ef4444', border: 'none', padding: '6px 12px', borderRadius: '8px', cursor: 'pointer', display: 'flex', alignItems: 'center' }} title="Delete">
@@ -918,6 +1406,81 @@ const StudentProfile: React.FC = () => {
               </tbody>
             </table>
           </div>
+        </div>
+      )}
+
+      {/* TAB CONTENT: EXAM RESULTS */}
+      {activeTab === 'results' && (
+        <div className="glass-panel" style={{ padding: '32px', marginBottom: '40px', background: 'white' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '16px', marginBottom: '24px' }}>
+            <h3 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: '10px', fontSize: '1.4rem' }}>
+              <div style={{ background: '#e0e7ff', padding: '10px', borderRadius: '12px' }}><BookOpen size={24} color="#4f46e5" /></div> Exam Results &amp; Marks Record
+            </h3>
+          </div>
+
+          {loadingMarks ? (
+            <div style={{ textAlign: 'center', padding: '40px', color: '#64748b' }}>Loading exam marks...</div>
+          ) : examMarks.length === 0 ? (
+            <div style={{ textAlign: 'center', padding: '50px', background: '#f8fafc', borderRadius: '20px', border: '2px dashed #cbd5e1', color: '#64748b' }}>
+              No exam marks recorded for this student yet.
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+              {Array.from(
+                examMarks.reduce((acc, m) => {
+                  const key = `${m.session || student.session || 'Default'}|||${m.examTerm || 'Exam'}`;
+                  if (!acc.has(key)) acc.set(key, []);
+                  acc.get(key)!.push(m);
+                  return acc;
+                }, new Map<string, ExamMarkData[]>())
+              ).map(([groupKey, rows]) => {
+                const [sessLabel, termLabel] = groupKey.split('|||');
+                const totalObtained = rows.reduce((sum, r) => sum + (Number(r.theoryMarks) || 0) + (Number(r.practicalMarks) || 0), 0);
+                const maxTotal = rows.length * 100;
+                const pct = maxTotal > 0 ? Math.round((totalObtained / maxTotal) * 1000) / 10 : 0;
+                return (
+                  <div key={groupKey} style={{ border: '1px solid #e2e8f0', borderRadius: '16px', overflow: 'hidden' }}>
+                    <div style={{ background: '#f8fafc', padding: '14px 20px', borderBottom: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                      <div>
+                        <strong style={{ fontSize: '1.05rem', color: '#0f172a' }}>{termLabel}</strong>
+                        <span style={{ marginLeft: '10px', fontSize: '0.8rem', fontWeight: 700, padding: '3px 10px', borderRadius: '999px', background: '#e0e7ff', color: '#3730a3' }}>
+                          Session {sessLabel}
+                        </span>
+                      </div>
+                      <div style={{ fontWeight: 700, color: '#047857', fontSize: '0.95rem' }}>
+                        Total: {totalObtained} / {maxTotal} ({pct}%)
+                      </div>
+                    </div>
+                    <div style={{ overflowX: 'auto' }}>
+                      <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
+                        <thead>
+                          <tr style={{ borderBottom: '1px solid #e2e8f0' }}>
+                            <th style={{ padding: '12px 16px', color: '#64748b', fontSize: '0.85rem' }}>Subject</th>
+                            <th style={{ padding: '12px 16px', color: '#64748b', fontSize: '0.85rem' }}>Theory</th>
+                            <th style={{ padding: '12px 16px', color: '#64748b', fontSize: '0.85rem' }}>Practical / Internal</th>
+                            <th style={{ padding: '12px 16px', color: '#64748b', fontSize: '0.85rem' }}>Total</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {rows.map((m, rIdx) => {
+                            const sum = (Number(m.theoryMarks) || 0) + (Number(m.practicalMarks) || 0);
+                            return (
+                              <tr key={m.id || rIdx} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                                <td style={{ padding: '12px 16px', fontWeight: 700 }}>{m.subject}</td>
+                                <td style={{ padding: '12px 16px' }}>{m.theoryMarks ?? 0}</td>
+                                <td style={{ padding: '12px 16px' }}>{m.practicalMarks ?? 0}</td>
+                                <td style={{ padding: '12px 16px', fontWeight: 700, color: '#4f46e5' }}>{sum}</td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
@@ -1041,7 +1604,7 @@ const StudentProfile: React.FC = () => {
                 {/* Right Column (QR & Signature) */}
                 <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'space-between', width: '80px' }}>
                   <div style={{ padding: '4px', background: 'white', borderRadius: '4px', border: '1px solid #e2e8f0', display: 'flex' }}>
-                    <QRCodeSVG value={`Name: ${student.firstName} ${student.lastName}\nAdm No: ${student.admissionNo || (student as any).admissionNumber || 'N/A'}\nRoll No: ${student.rollNumber || 'N/A'}\nClass: ${studentClass?.className || 'N/A'}\nDOB: ${student.dob ? formatSafeDate(student.dob, 'en-GB') : 'N/A'}\nPhone: ${student.parentPhone || student.phone || 'N/A'}`} size={64} />
+                    <QRCodeSVG value={`Name: ${student.firstName || ''} ${student.lastName || ''}\nAdm No: ${student.admissionNo || (student as any).admissionNumber || 'N/A'}\nRoll No: ${student.rollNumber || 'N/A'}\nClass: ${studentClass?.className || student.classId || 'N/A'}${student.sectionId ? ` - ${student.sectionId}` : ''}\nDOB: ${student.dob ? formatSafeDate(student.dob, 'en-GB') : 'N/A'}\nPhone: ${student.parentPhone || student.phone || 'N/A'}`} size={64} />
                   </div>
 
                   <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', marginTop: 'auto' }}>
@@ -1061,10 +1624,12 @@ const StudentProfile: React.FC = () => {
           </div>
           <style>{`
             @media print {
+              html, body { background: white !important; }
               body * { visibility: hidden; }
+              .id-card-wrapper { overflow: visible !important; padding: 0 !important; }
               .id-card-print-container, .id-card-print-container * { visibility: visible; }
               .id-card-print-container {
-                position: absolute !important;
+                position: fixed !important;
                 left: 50% !important;
                 top: 50px !important;
                 transform: translateX(-50%) !important;
@@ -1081,15 +1646,162 @@ const StudentProfile: React.FC = () => {
 
       {/* TAB CONTENT: DOCUMENTS */}
       {activeTab === 'documents' && (
-        <div className="glass-panel" style={{ padding: '32px', marginBottom: '40px', background: 'white' }}>
-          <h3 style={{ margin: '0 0 24px 0', display: 'flex', alignItems: 'center', gap: '10px', fontSize: '1.4rem' }}>
-            <div style={{ background: '#e0e7ff', padding: '10px', borderRadius: '12px' }}><FileText size={24} color="#4f46e5" /></div> Uploaded Documents
-          </h3>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '24px', marginBottom: '40px' }}>
+          {/* School Documents & Certificates Handover Tracker */}
+          <div className="glass-panel" style={{ padding: '32px', background: 'white' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '20px' }}>
+              <div>
+                <h3 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: '10px', fontSize: '1.35rem' }}>
+                  <div style={{ background: '#dcfce7', padding: '10px', borderRadius: '12px' }}><CheckCircle size={22} color="#16a34a" /></div>
+                  School Documents &amp; Certificates Taken Record
+                </h3>
+                <p style={{ margin: '6px 0 0 0', fontSize: '0.88rem', color: '#64748b' }}>
+                  Track which documents (Result, TC, CC, BC, etc.) have been handed over to the student/parent and on what date.
+                </p>
+              </div>
+              {isAdminUser && (
+                <button
+                  type="button"
+                  className="btn-primary"
+                  disabled={savingIssuedDocs}
+                  onClick={handleSaveIssuedDocs}
+                  style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '10px 20px' }}
+                >
+                  <Save size={16} /> {savingIssuedDocs ? 'Saving...' : 'Save Handover Record'}
+                </button>
+              )}
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              {(isAdminUser ? issuedDocsDraft : mergeIssuedDocuments(student.issuedDocuments)).map((docRec) => {
+                const isDefault = DEFAULT_ISSUED_DOCUMENT_ITEMS.some((d) => d.key === docRec.key);
+                return (
+                  <div
+                    key={docRec.key}
+                    style={{
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      gap: '12px',
+                      alignItems: 'center',
+                      padding: '14px 16px',
+                      borderRadius: '14px',
+                      border: `1px solid ${docRec.issued ? '#86efac' : '#e2e8f0'}`,
+                      background: docRec.issued ? '#f0fdf4' : '#f8fafc',
+                    }}
+                  >
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '10px', fontWeight: 700, color: '#0f172a', cursor: isAdminUser ? 'pointer' : 'default', flex: '1 1 210px' }}>
+                      {isAdminUser ? (
+                        <input
+                          type="checkbox"
+                          checked={Boolean(docRec.issued)}
+                          onChange={(e) => handleToggleIssuedDoc(docRec.key, e.target.checked)}
+                          style={{ width: '18px', height: '18px', accentColor: '#16a34a', cursor: 'pointer' }}
+                        />
+                      ) : (
+                        <span style={{ color: docRec.issued ? '#16a34a' : '#94a3b8' }}>
+                          {docRec.issued ? <CheckCircle size={18} /> : <Circle size={18} />}
+                        </span>
+                      )}
+                      <span>{docRec.label}</span>
+                    </label>
+
+                    <div style={{ flex: '0 1 165px' }}>
+                      {isAdminUser ? (
+                        <input
+                          type="date"
+                          className="glass-input"
+                          style={{ marginBottom: 0, padding: '8px 10px', background: 'white' }}
+                          disabled={!docRec.issued}
+                          value={docRec.issuedDate || ''}
+                          onChange={(e) =>
+                            setIssuedDocsDraft((prev) =>
+                              prev.map((d) => (d.key === docRec.key ? { ...d, issuedDate: e.target.value } : d))
+                            )
+                          }
+                        />
+                      ) : (
+                        <span style={{ fontSize: '0.88rem', fontWeight: 600, color: docRec.issued ? '#166534' : '#64748b' }}>
+                          {docRec.issued ? (docRec.issuedDate ? formatSafeDate(docRec.issuedDate, 'en-GB') : 'Taken') : 'Not Taken'}
+                        </span>
+                      )}
+                    </div>
+
+                    <div style={{ flex: '1 1 220px' }}>
+                      {isAdminUser ? (
+                        <input
+                          type="text"
+                          className="glass-input"
+                          style={{ marginBottom: 0, padding: '8px 10px', background: 'white' }}
+                          placeholder="Remarks / Collected by (e.g. Father)"
+                          value={docRec.remarks || ''}
+                          onChange={(e) =>
+                            setIssuedDocsDraft((prev) =>
+                              prev.map((d) => (d.key === docRec.key ? { ...d, remarks: e.target.value } : d))
+                            )
+                          }
+                        />
+                      ) : (
+                        <span style={{ fontSize: '0.85rem', color: '#475569' }}>{docRec.remarks || '-'}</span>
+                      )}
+                    </div>
+
+                    {isAdminUser && !isDefault && (
+                      <button
+                        type="button"
+                        onClick={() => setIssuedDocsDraft((prev) => prev.filter((d) => d.key !== docRec.key))}
+                        style={{ border: 'none', background: '#fee2e2', color: '#dc2626', padding: '8px', borderRadius: '8px', cursor: 'pointer' }}
+                        title="Remove Custom Document"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {isAdminUser && (
+              <div style={{ display: 'flex', gap: '10px', marginTop: '16px', flexWrap: 'wrap' }}>
+                <input
+                  type="text"
+                  className="glass-input"
+                  style={{ flex: 1, minWidth: '220px', marginBottom: 0 }}
+                  placeholder="Add other document name (e.g. Original Marksheet, NOC, Migration)"
+                  value={customIssuedLabel}
+                  onChange={(e) => setCustomIssuedLabel(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => {
+                    const clean = customIssuedLabel.trim();
+                    if (!clean) return;
+                    const key = `custom_${clean.toLowerCase().replace(/[^a-z0-9]+/g, '_')}_${Date.now().toString(36)}`;
+                    const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+                    setIssuedDocsDraft((prev) => [
+                      ...prev,
+                      { key, label: clean, issued: true, issuedDate: today, remarks: '', updatedBy: authUser?.name || role },
+                    ]);
+                    setCustomIssuedLabel('');
+                  }}
+                >
+                  <Plus size={16} /> Add Document
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="glass-panel" style={{ padding: '32px', background: 'white' }}>
+            <h3 style={{ margin: '0 0 24px 0', display: 'flex', alignItems: 'center', gap: '10px', fontSize: '1.4rem' }}>
+              <div style={{ background: '#e0e7ff', padding: '10px', borderRadius: '12px' }}><FileText size={24} color="#4f46e5" /></div> Uploaded Documents
+            </h3>
 
           {student.documents && student.documents.length > 0 ? (
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: '20px' }}>
-              {student.documents.map((doc, idx) => (
-                <a key={idx} href={doc.url} target="_blank" rel="noreferrer" style={{
+              {student.documents.map((rawDoc, idx) => {
+                const docItem = normalizeStudentDocItem(rawDoc, idx);
+                return (
+                <a key={idx} href={docItem.url || '#'} target={docItem.url ? "_blank" : undefined} rel="noreferrer" onClick={(e) => { if (!docItem.url) e.preventDefault(); }} style={{
                   background: '#f8fafc', border: '1px solid #e2e8f0', padding: '24px', borderRadius: '20px',
                   display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '16px', textDecoration: 'none',
                   color: '#1e293b', transition: '0.2s', boxShadow: '0 4px 6px rgba(0,0,0,0.02)'
@@ -1097,9 +1809,10 @@ const StudentProfile: React.FC = () => {
                   <div style={{ background: 'white', padding: '16px', borderRadius: '16px', boxShadow: '0 4px 10px rgba(0,0,0,0.05)' }}>
                     <FileText size={40} color="#6366f1" />
                   </div>
-                  <span style={{ fontWeight: 700, textAlign: 'center', fontSize: '1.1rem' }}>{doc.name}</span>
+                  <span style={{ fontWeight: 700, textAlign: 'center', fontSize: '1.1rem' }}>{docItem.name}</span>
                 </a>
-              ))}
+                );
+              })}
             </div>
           ) : (
             <div style={{ textAlign: 'center', padding: '60px', background: '#f8fafc', borderRadius: '24px', border: '2px dashed #cbd5e1' }}>
@@ -1110,6 +1823,7 @@ const StudentProfile: React.FC = () => {
               <p style={{ color: '#94a3b8', margin: 0, fontWeight: 500 }}>This student hasn't uploaded any documents yet.</p>
             </div>
           )}
+          </div>
         </div>
       )}
 
@@ -1165,9 +1879,50 @@ const StudentProfile: React.FC = () => {
                 <div className="glass-panel" style={{ padding: '24px' }}>
                   <h4 style={{ margin: '0 0 16px 0', color: 'var(--primary)', borderBottom: '2px solid var(--primary)', paddingBottom: '8px', display: 'inline-block' }}>Academic Details</h4>
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '16px' }}>
-                    <div><label>Class ID</label><input className="glass-input" value={editData.classId || ''} onChange={e => setEditData({ ...editData, classId: e.target.value })} /></div>
-                    <div><label>Section</label><input className="glass-input" value={editData.sectionId || ''} onChange={e => setEditData({ ...editData, sectionId: e.target.value })} /></div>
-                    <div><label>Roll Number</label><input type="number" className="glass-input" value={editData.rollNumber || ''} onChange={e => setEditData({ ...editData, rollNumber: Number(e.target.value) })} /></div>
+                    <div>
+                      <label>Class</label>
+                      <select
+                        className="glass-input"
+                        value={editData.classId || ''}
+                        onChange={(e) => {
+                          const selectedId = e.target.value;
+                          const matchedCls = allClasses.find((c) => c.id === selectedId);
+                          const validSec = matchedCls?.sections?.includes(editData.sectionId || '')
+                            ? editData.sectionId
+                            : (matchedCls?.sections?.[0] || '');
+                          setEditData({ ...editData, classId: selectedId, sectionId: validSec });
+                        }}
+                      >
+                        <option value="">Select Class</option>
+                        {Array.from(
+                          new Map(allClasses.map((c) => [c.id || c.className, c])).values()
+                        ).map((c) => (
+                          <option key={c.id || c.className} value={c.id || c.className}>
+                            {c.className} ({(c.sections || []).join(', ') || 'A'})
+                          </option>
+                        ))}
+                        {editData.classId && !allClasses.some((c) => c.id === editData.classId) && (
+                          <option value={editData.classId}>{studentClass?.className || editData.classId} (Current)</option>
+                        )}
+                      </select>
+                    </div>
+                    <div>
+                      <label>Section</label>
+                      <select
+                        className="glass-input"
+                        value={editData.sectionId || ''}
+                        onChange={(e) => setEditData({ ...editData, sectionId: e.target.value })}
+                      >
+                        <option value="">Select Section</option>
+                        {(
+                          allClasses.find((c) => c.id === editData.classId || c.className === editData.classId)?.sections ||
+                          (editData.sectionId ? [editData.sectionId] : ['A'])
+                        ).map((sec) => (
+                          <option key={sec} value={sec}>{sec}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div><label>Roll Number</label><input type="number" min="0" className="glass-input" value={editData.rollNumber || ''} onChange={e => setEditData({ ...editData, rollNumber: Number(e.target.value) })} /></div>
                     <div><label>Admission No</label><input className="glass-input" value={editData.admissionNo || ''} onChange={e => setEditData({ ...editData, admissionNo: e.target.value })} /></div>
                     <div><label>Admission Date</label><input type="date" className="glass-input" value={(editData.admissionDate || '').split('T')[0]} onChange={e => setEditData({ ...editData, admissionDate: e.target.value })} /></div>
                     <div><label>Session</label><input className="glass-input" value={editData.session || ''} onChange={e => setEditData({ ...editData, session: e.target.value })} /></div>
@@ -1175,7 +1930,37 @@ const StudentProfile: React.FC = () => {
                       <label>Fee Group</label>
                       <select className="glass-input" value={editData.feeGroup || ''} onChange={e => setEditData({ ...editData, feeGroup: e.target.value })}>
                         <option value="General Fee Category">General Fee Category</option>
-                        {customChargeTypes.map(c => <option key={c} value={c}>{c}</option>)}
+                        <option value="Staff Child">Staff Child</option>
+                        <option value="RTE">RTE (Right to Education)</option>
+                        <option value="Scholarship">Scholarship</option>
+                        <option value="Management Quota">Management Quota</option>
+                        {customChargeTypes.filter(c => !['General Fee Category','Staff Child','RTE','Scholarship','Management Quota'].includes(c)).map(c => <option key={c} value={c}>{c}</option>)}
+                      </select>
+                    </div>
+                    <div>
+                      <label>Fee Discount (%)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        max="100"
+                        className="glass-input"
+                        value={editData.discountPercent ?? 0}
+                        onChange={(e) => {
+                          const num = Number(e.target.value);
+                          setEditData({ ...editData, discountPercent: Number.isFinite(num) ? Math.min(100, Math.max(0, num)) : 0 });
+                        }}
+                      />
+                    </div>
+                    <div>
+                      <label>Transport Route</label>
+                      <select className="glass-input" value={editData.transportRoute || 'Not Required'} onChange={e => setEditData({ ...editData, transportRoute: e.target.value })}>
+                        <option value="Not Required">Not Required</option>
+                        {transportVehicles.map((v) => (
+                          <option key={v.id} value={v.route}>{v.route} (₹{v.monthlyFee}/mo)</option>
+                        ))}
+                        {editData.transportRoute && editData.transportRoute !== 'Not Required' && !transportVehicles.some(v => v.route === editData.transportRoute) && (
+                          <option value={editData.transportRoute}>{editData.transportRoute}</option>
+                        )}
                       </select>
                     </div>
                     <div>
@@ -1242,10 +2027,22 @@ const StudentProfile: React.FC = () => {
                     <div><label>Mother Occupation</label><input className="glass-input" value={editData.motherOccupation || ''} onChange={e => setEditData({ ...editData, motherOccupation: e.target.value })} /></div>
                   </div>
 
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: '16px' }}>
-                    <div><label>Primary Phone</label><input className="glass-input" value={editData.parentPhone || ''} onChange={e => setEditData({ ...editData, parentPhone: e.target.value })} /></div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '16px' }}>
+                    <div><label>Primary Phone (Father)</label><input className="glass-input" value={editData.parentPhone || ''} onChange={e => setEditData({ ...editData, parentPhone: e.target.value })} /></div>
+                    <div><label>Mother Phone</label><input className="glass-input" value={editData.motherPhone || ''} onChange={e => setEditData({ ...editData, motherPhone: e.target.value })} /></div>
+                    <div><label>Student Phone</label><input className="glass-input" value={editData.phone || ''} onChange={e => setEditData({ ...editData, phone: e.target.value })} /></div>
                     <div><label>Emergency Contact</label><input className="glass-input" value={editData.emergencyContact || ''} onChange={e => setEditData({ ...editData, emergencyContact: e.target.value })} /></div>
                     <div><label>Email Address</label><input type="email" className="glass-input" value={editData.email || ''} onChange={e => setEditData({ ...editData, email: e.target.value })} /></div>
+                    <div>
+                      <label>Reset Portal Password (Optional)</label>
+                      <input
+                        type="text"
+                        className="glass-input"
+                        placeholder="Leave blank to keep current password"
+                        value={editData.password && !editData.password.startsWith('$2a$') && !editData.password.startsWith('$2b$') ? editData.password : ''}
+                        onChange={e => setEditData({ ...editData, password: e.target.value })}
+                      />
+                    </div>
                     <div style={{ gridColumn: '1 / -1' }}><label>Full Address</label><textarea className="glass-input" style={{ width: '100%', minHeight: '80px' }} value={editData.address || ''} onChange={e => setEditData({ ...editData, address: e.target.value })}></textarea></div>
                   </div>
                 </div>
@@ -1268,14 +2065,15 @@ const StudentProfile: React.FC = () => {
                   <h4 style={{ margin: '0 0 16px 0', color: 'var(--primary)', borderBottom: '2px solid var(--primary)', paddingBottom: '8px', display: 'inline-block' }}>Manage Documents</h4>
 
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', marginBottom: '24px' }}>
-                    {(editData.documents || []).map((doc, idx) => {
-                      const isRemoved = docsToRemove.includes(doc.url);
+                    {(editData.documents || []).map((rawDoc, idx) => {
+                      const docItem = normalizeStudentDocItem(rawDoc, idx);
+                      const isRemoved = docsToRemove.includes(idx);
                       return (
                         <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '12px', background: isRemoved ? '#fee2e2' : '#f8fafc', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
-                          <span style={{ textDecoration: isRemoved ? 'line-through' : 'none', color: isRemoved ? '#ef4444' : '#1e293b', display: 'flex', alignItems: 'center' }}><FileText size={14} style={{ marginRight: '8px' }} /> {doc.name}</span>
+                          <span style={{ textDecoration: isRemoved ? 'line-through' : 'none', color: isRemoved ? '#ef4444' : '#1e293b', display: 'flex', alignItems: 'center' }}><FileText size={14} style={{ marginRight: '8px' }} /> {docItem.name}</span>
                           <button type="button" onClick={() => {
-                            if (isRemoved) setDocsToRemove(docsToRemove.filter(u => u !== doc.url));
-                            else setDocsToRemove([...docsToRemove, doc.url]);
+                            if (isRemoved) setDocsToRemove(docsToRemove.filter(i => i !== idx));
+                            else setDocsToRemove([...docsToRemove, idx]);
                           }} style={{ color: isRemoved ? '#10b981' : '#ef4444', background: 'none', border: 'none', cursor: 'pointer', fontWeight: 600 }}>
                             {isRemoved ? 'Restore' : 'Delete'}
                           </button>
@@ -1451,10 +2249,10 @@ const StudentProfile: React.FC = () => {
       </Modal>
 
 
-      {/* Cropper Modal */}
+      {/* Cropper Modal — renders above Edit Profile modal (100001 > 99999) */}
       {showCropper && rawImage && (
         <div style={{
-          position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, zIndex: 9999,
+          position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, zIndex: 100001,
           background: 'rgba(0,0,0,0.8)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center'
         }}>
           <div style={{ width: '90%', maxWidth: '500px', background: 'white', borderRadius: '12px', overflow: 'hidden' }}>
@@ -1526,6 +2324,67 @@ const StudentProfile: React.FC = () => {
           <iframe src={pdfPreviewUrl} style={{ width: '100%', flex: 1, border: 'none' }} title="Receipt Preview" />
         </div>
       )}
+
+      {/* Leaving / Course Completion Modal */}
+      <Modal
+        isOpen={Boolean(statusModalOutcome)}
+        onClose={() => !savingStatusOutcome && setStatusModalOutcome(null)}
+        title={statusModalOutcome === 'Left' ? 'Mark Left School (Naam Kaatein)' : 'Mark Course Completed (Pass Out)'}
+      >
+        <form onSubmit={handleConfirmStatusOutcome} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          <div style={{ padding: '12px 14px', borderRadius: '12px', background: statusModalOutcome === 'Left' ? '#fef2f2' : '#ecfdf5', color: statusModalOutcome === 'Left' ? '#991b1b' : '#065f46', fontSize: '0.88rem', fontWeight: 600 }}>
+            {statusModalOutcome === 'Left'
+              ? 'This will mark the student as Inactive (Left School / Naam Kata Hua). The student can still log in anytime to view their historical records.'
+              : 'This will mark the student as Inactive (Course Completed / Pass Out). Their full school record stays preserved and viewable.'}
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+            <div>
+              <label style={{ display: 'block', marginBottom: '6px', fontWeight: 600 }}>Session</label>
+              <input
+                type="text"
+                className="glass-input"
+                value={statusLeftSession}
+                onChange={(e) => setStatusLeftSession(e.target.value)}
+                placeholder="e.g. 2026-2027"
+                required
+              />
+            </div>
+            <div>
+              <label style={{ display: 'block', marginBottom: '6px', fontWeight: 600 }}>
+                {statusModalOutcome === 'Left' ? 'Leaving Date' : 'Completion Date'}
+              </label>
+              <input
+                type="date"
+                className="glass-input"
+                value={statusLeftDate}
+                onChange={(e) => setStatusLeftDate(e.target.value)}
+                required
+              />
+            </div>
+          </div>
+          <div>
+            <label style={{ display: 'block', marginBottom: '6px', fontWeight: 600 }}>Reason / Remarks</label>
+            <input
+              type="text"
+              className="glass-input"
+              value={statusLeavingReason}
+              onChange={(e) => setStatusLeavingReason(e.target.value)}
+              placeholder={statusModalOutcome === 'Left' ? "e.g. Parent's request / Transferred" : 'e.g. Passed Annual Exam'}
+            />
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '12px' }}>
+            <button type="button" className="btn-secondary" disabled={savingStatusOutcome} onClick={() => setStatusModalOutcome(null)}>Cancel</button>
+            <button
+              type="submit"
+              disabled={savingStatusOutcome}
+              className="btn-primary"
+              style={{ background: statusModalOutcome === 'Left' ? '#dc2626' : '#059669' }}
+            >
+              {savingStatusOutcome ? 'Saving...' : statusModalOutcome === 'Left' ? 'Confirm Naam Kaatein (Left)' : 'Confirm Completed'}
+            </button>
+          </div>
+        </form>
+      </Modal>
 
     </motion.div>
   );

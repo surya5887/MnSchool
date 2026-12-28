@@ -1,5 +1,6 @@
 import React, { useRef, useEffect, useState } from 'react';
 import { Bold, Italic, Underline, AlignLeft, AlignCenter, AlignRight, List, Superscript, Subscript } from 'lucide-react';
+import { sanitizeHtml, escapeHtmlText } from '../utils/htmlSanitizer';
 
 interface Props {
   value: string;
@@ -15,9 +16,10 @@ const RichTextEditor: React.FC<Props> = ({ value, onChange, placeholder, minHeig
 
   // Set initial value on mount, and update if value changes externally
   useEffect(() => {
-    if (editorRef.current && editorRef.current.innerHTML !== value) {
-      editorRef.current.innerHTML = value;
-      lastHtml.current = value;
+    const cleanValue = sanitizeHtml(value);
+    if (editorRef.current && editorRef.current.innerHTML !== cleanValue) {
+      editorRef.current.innerHTML = cleanValue;
+      lastHtml.current = cleanValue;
     }
   }, [value]);
 
@@ -25,14 +27,25 @@ const RichTextEditor: React.FC<Props> = ({ value, onChange, placeholder, minHeig
     if (editorRef.current) {
       const html = editorRef.current.innerHTML;
       lastHtml.current = html;
-      onChange(html);
+      onChange(sanitizeHtml(html));
     }
   };
 
+  const handlePaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const htmlClip = e.clipboardData.getData('text/html');
+    const plainClip = e.clipboardData.getData('text/plain');
+    const safeHtml = htmlClip
+      ? sanitizeHtml(htmlClip)
+      : escapeHtmlText(plainClip).replace(/\r?\n/g, '<br>');
+    document.execCommand('insertHTML', false, safeHtml);
+    handleInput();
+  };
+
   const execCommand = (cmd: string) => {
-        document.execCommand(cmd, false, undefined);
+    document.execCommand(cmd, false, undefined);
     if (editorRef.current) {
-      const html = editorRef.current.innerHTML;
+      const html = sanitizeHtml(editorRef.current.innerHTML);
       lastHtml.current = html;
       onChange(html);
       
@@ -111,6 +124,7 @@ const RichTextEditor: React.FC<Props> = ({ value, onChange, placeholder, minHeig
         className="editor-content"
         contentEditable
         onInput={handleInput}
+        onPaste={handlePaste}
         onFocus={() => setIsFocused(true)}
         onBlur={() => setIsFocused(false)}
         style={{ 

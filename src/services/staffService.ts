@@ -1,5 +1,5 @@
 import { autoLog } from './auditService';
-import { collection, addDoc, getDocs, getDoc, doc, updateDoc, deleteDoc, writeBatch } from 'firebase/firestore';
+import { collection, addDoc, getDocs, getDoc, doc, updateDoc, deleteDoc, writeBatch, query, where } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import bcrypt from 'bcryptjs';
 import {
@@ -94,9 +94,9 @@ export const addStaff = async (staffData: StaffData) => {
   }
 };
 
-export const getStaff = async (forceRefresh = false): Promise<StaffData[]> => {
+export const getStaffIncludingSuperAdmin = async (forceRefresh = false): Promise<StaffData[]> => {
   try {
-    const allStaff = await cachedFetch<StaffData[]>(
+    return await cachedFetch<StaffData[]>(
       STAFF_CACHE_KEY,
       'staff',
       async () => {
@@ -107,11 +107,15 @@ export const getStaff = async (forceRefresh = false): Promise<StaffData[]> => {
       },
       { forceRefresh, deleteDomain: 'staffDelete' }
     );
-    return allStaff.filter((s) => s.role !== 'Super Admin');
   } catch (error) {
     console.error("Error fetching staff: ", error);
     throw error;
   }
+};
+
+export const getStaff = async (forceRefresh = false): Promise<StaffData[]> => {
+  const allStaff = await getStaffIncludingSuperAdmin(forceRefresh);
+  return allStaff.filter((s) => s.role !== 'Super Admin');
 };
 
 export const updateStaffStatus = async (id: string, status: StaffData['status']) => {
@@ -163,12 +167,14 @@ export const updateStaffSalaryStatus = async (id: string, salaryStatus: 'Paid' |
 export const updateStaff = async (id: string, staffData: Partial<StaffData>) => {
   try {
     const prevVersions = await getSyncVersions();
-    const payload = {
+    const payload: Partial<StaffData> = {
       ...staffData,
       ...(typeof staffData.email === 'string' ? { email: staffData.email.trim().toLowerCase() } : {}),
       updatedAt: Date.now()
     };
-    if (payload.password && !payload.password.startsWith('$2a$') && !payload.password.startsWith('$2b$')) {
+    if (payload.password === '') {
+      delete payload.password;
+    } else if (payload.password && !payload.password.startsWith('$2a$') && !payload.password.startsWith('$2b$')) {
       payload.password = bcrypt.hashSync(payload.password, 10);
     }
     await updateDoc(doc(db, STAFF_COLLECTION, id), cleanStaffWrite(payload) as any);
@@ -184,6 +190,7 @@ export const updateStaff = async (id: string, staffData: Partial<StaffData>) => 
         expectedDeleteVersion: prevVersions.staffDelete ?? 0,
       }
     );
+    await autoLog(`Updated staff record ${payload.name || id}`).catch(() => {});
   } catch (error) {
     console.error("Error updating staff: ", error);
     throw error;
@@ -217,6 +224,10 @@ export const getStaffById = async (id: string): Promise<StaffData | null> => {
 
 export const deleteStaff = async (id: string) => {
   try {
+    const loanSnap = await getDocs(query(collection(db, 'library_circulation'), where('memberId', '==', id)));
+    if (loanSnap.docs.some((d) => d.data()?.memberType === 'Staff' && d.data()?.status !== 'Returned')) {
+      throw new Error('Cannot delete staff member: an unreturned library book is currently issued to them.');
+    }
     const versions = await getSyncVersions();
     await deleteDoc(doc(db, STAFF_COLLECTION, id));
     const newDelVer = await bumpSyncVersion('staffDelete');
@@ -231,6 +242,7 @@ export const deleteStaff = async (id: string) => {
         expectedDeleteVersion: versions.staffDelete ?? 0,
       }
     );
+    await autoLog(`Deleted staff member #${id.slice(-6)}`).catch(() => {});
   } catch (error) {
     console.error("Error deleting staff: ", error);
     throw error;
@@ -240,6 +252,13 @@ export const deleteStaff = async (id: string) => {
 export const deleteStaffBatch = async (ids: string[]) => {
   if (ids.length === 0) return;
   try {
+    for (let i = 0; i < ids.length; i += 30) {
+      const slice = ids.slice(i, i + 30);
+      const loanSnap = await getDocs(query(collection(db, 'library_circulation'), where('memberId', 'in', slice)));
+      if (loanSnap.docs.some((d) => d.data()?.memberType === 'Staff' && d.data()?.status !== 'Returned')) {
+        throw new Error('Cannot delete selected staff: at least one member has an unreturned library book.');
+      }
+    }
     const versions = await getSyncVersions();
     const CHUNK = 400;
     for (let i = 0; i < ids.length; i += CHUNK) {
@@ -260,6 +279,7 @@ export const deleteStaffBatch = async (ids: string[]) => {
         expectedDeleteVersion: versions.staffDelete ?? 0,
       }
     );
+    await autoLog(`Bulk deleted ${ids.length} staff record(s)`).catch(() => {});
   } catch (error) {
     console.error("Error batch deleting staff: ", error);
     throw error;

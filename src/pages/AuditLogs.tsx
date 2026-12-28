@@ -2,12 +2,15 @@ import React, { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
 import { ShieldAlert, Search, Filter, Clock, Activity } from 'lucide-react';
 import { getAuditLogs, logAction, type AuditLogData } from '../services/auditService';
+import { getStoredAuthUser } from '../services/authService';
 
 const AuditLogs: React.FC = () => {
   const [logs, setLogs] = useState<AuditLogData[]>([]);
   const [search, setSearch] = useState('');
   const [selectedUser, setSelectedUser] = useState('');
   const [selectedType, setSelectedType] = useState('');
+  const authUser = getStoredAuthUser();
+  const isSuperAdmin = authUser?.role === 'Super Admin';
 
   useEffect(() => {
     const fetchLogs = async () => {
@@ -15,20 +18,20 @@ const AuditLogs: React.FC = () => {
         const data = await getAuditLogs(200);
         let alreadySeeded = false;
         try { alreadySeeded = localStorage.getItem('audit_seeded') === 'true'; } catch { /* ignore */ }
-        if (data.length === 0 && !alreadySeeded) {
+        if (data.length === 0 && !alreadySeeded && isSuperAdmin) {
           await logAction('System', 'System', 'Audit Trail Activated & Purged Old Spam', 'Success');
           try { localStorage.setItem('audit_seeded', 'true'); } catch { /* ignore */ }
           const newData = await getAuditLogs(200, true);
           setLogs(newData);
         } else {
-          setLogs(data);
+          setLogs(isSuperAdmin ? data : data.filter((l) => l.role !== 'Super Admin'));
         }
       } catch (error) {
         console.error("Error fetching logs", error);
       }
     };
     fetchLogs();
-  }, []);
+  }, [isSuperAdmin]);
 
   const uniqueUsers = Array.from(new Set(logs.map(log => log.user))).filter(Boolean);
 

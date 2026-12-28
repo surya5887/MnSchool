@@ -5,6 +5,24 @@ import { resolveActiveSession } from './settingsService';
 
 const EXAM_MARKS_COLLECTION = 'exam_marks';
 
+const filterSessionPreferTagged = <T extends { session?: string }>(
+  items: T[],
+  activeSession: string | null,
+  keyFn: (item: T) => string
+): T[] => {
+  if (!activeSession) return items;
+  const relevant = items.filter((item) => !item.session || item.session === activeSession);
+  const byKey = new Map<string, T>();
+  for (const item of relevant) {
+    const key = keyFn(item);
+    const existing = byKey.get(key);
+    if (!existing || (!existing.session && item.session === activeSession)) {
+      byKey.set(key, item);
+    }
+  }
+  return Array.from(byKey.values());
+};
+
 export interface ExamMarkData {
   id?: string;
   studentId: string;
@@ -172,7 +190,8 @@ export const getExamMarksByStudentIds = async (studentIds: string[], forceRefres
 
 export const getExamMarks = async (examTerm: string, subject: string, forceRefresh = false) => {
   try {
-    return await cachedFetch<ExamMarkData[]>(
+    const activeSession = await resolveActiveSession();
+    const list = await cachedFetch<ExamMarkData[]>(
       `exam_marks:term_subj:${examTerm}:${subject}`,
       'examMarks',
       async () => {
@@ -187,6 +206,11 @@ export const getExamMarks = async (examTerm: string, subject: string, forceRefre
       },
       { forceRefresh }
     );
+    return filterSessionPreferTagged(
+      list,
+      activeSession,
+      (m) => `${m.studentId}__${m.examTerm}__${m.subject}`
+    );
   } catch (error) {
     console.error("Error fetching exam marks: ", error);
     throw error;
@@ -195,7 +219,8 @@ export const getExamMarks = async (examTerm: string, subject: string, forceRefre
 
 export const getAllExamMarksForTerm = async (examTerm: string, forceRefresh = false) => {
   try {
-    return await cachedFetch<ExamMarkData[]>(
+    const activeSession = await resolveActiveSession();
+    const list = await cachedFetch<ExamMarkData[]>(
       `exam_marks:term:${examTerm}`,
       'examMarks',
       async () => {
@@ -208,6 +233,11 @@ export const getAllExamMarksForTerm = async (examTerm: string, forceRefresh = fa
       },
       { forceRefresh }
     );
+    return filterSessionPreferTagged(
+      list,
+      activeSession,
+      (m) => `${m.studentId}__${m.examTerm}__${m.subject}`
+    );
   } catch (error) {
     console.error("Error fetching all exam marks for term: ", error);
     throw error;
@@ -216,7 +246,8 @@ export const getAllExamMarksForTerm = async (examTerm: string, forceRefresh = fa
 
 export const getAllExamMarks = async (forceRefresh = false) => {
   try {
-    return await cachedFetch<ExamMarkData[]>(
+    const activeSession = await resolveActiveSession();
+    const list = await cachedFetch<ExamMarkData[]>(
       'exam_marks:all',
       'examMarks',
       async () => {
@@ -224,6 +255,11 @@ export const getAllExamMarks = async (forceRefresh = false) => {
         return querySnapshot.docs.map(doc => ({ id: doc.id, ...(doc.data() as object) } as unknown as ExamMarkData));
       },
       { forceRefresh }
+    );
+    return filterSessionPreferTagged(
+      list,
+      activeSession,
+      (m) => `${m.studentId}__${m.examTerm}__${m.subject}`
     );
   } catch (error) {
     console.error("Error fetching all exam marks: ", error);
@@ -423,6 +459,7 @@ export interface KidsActivityBlock {
     patternStyle?: 'boxes' | 'circles' | 'ladder';
     sortMode?: 'bins' | 'boxes';
     sequenceRowCount?: number;
+    customMazeUrl?: string;
   };
 }
 
@@ -543,7 +580,7 @@ export const saveExamSchedule = async (data: ExamScheduleData) => {
     if (data.hinRules !== undefined) payload.hinRules = data.hinRules;
 
     const existingDoc = activeSession
-      ? matchingDocs.find((d) => !d.data().session || d.data().session === activeSession)
+      ? matchingDocs.find((d) => d.data().session === activeSession) || matchingDocs.find((d) => !d.data().session)
       : matchingDocs[0];
 
     let savedId: string;
@@ -588,7 +625,11 @@ export const getExamSchedulesByClass = async (classId: string, forceRefresh = fa
       },
       { forceRefresh }
     );
-    return activeSession ? list.filter(item => !item.session || item.session === activeSession) : list;
+    return filterSessionPreferTagged(
+      list,
+      activeSession,
+      (s) => `${s.classId}__${s.examTerm}`
+    );
   } catch (error) {
     console.error("Error fetching exam schedules: ", error);
     throw error;
@@ -599,7 +640,12 @@ const sanitizeForFirestore = (val: any): any => {
   if (val === undefined) return undefined;
   if (val === null || typeof val !== 'object') return val;
   if (Array.isArray(val)) {
-    return val.map(sanitizeForFirestore).filter(v => v !== undefined);
+    // Preserve array indices (sparse arrays like optionImages[2]) by turning undefined entries into null
+    return val.map((item) => {
+      if (item === undefined) return null;
+      const sanitized = sanitizeForFirestore(item);
+      return sanitized === undefined ? null : sanitized;
+    });
   }
   const clean: Record<string, any> = {};
   Object.keys(val).forEach(k => {
@@ -612,38 +658,50 @@ const sanitizeForFirestore = (val: any): any => {
 export const saveQuestionPaper = async (data: QuestionPaperData) => {
   try {
     const activeSession = data.session || (await resolveActiveSession()) || '';
+    const existingDocId = data.id;
     const cleanData = sanitizeForFirestore({
       ...data,
       ...(activeSession ? { session: activeSession } : {}),
     });
-    const q = query(
-      collection(db, QUESTION_PAPER_COLLECTION),
-      where("classId", "==", cleanData.classId)
-    );
-    const querySnapshot = await getDocs(q);
-    const matchingDocs = querySnapshot.docs.filter((d) => {
-      const row = d.data();
-      return (
-        (row.sectionId || '') === (cleanData.sectionId || '') &&
-        row.subject === cleanData.subject &&
-        row.examTerm === cleanData.examTerm
+    delete cleanData.id;
+
+    let savedId: string = '';
+    if (existingDocId) {
+      try {
+        await updateDoc(doc(db, QUESTION_PAPER_COLLECTION, existingDocId), cleanData as any);
+        savedId = existingDocId;
+      } catch (err: any) {
+        if (err?.code !== 'not-found') throw err;
+      }
+    }
+
+    if (!savedId) {
+      const q = query(
+        collection(db, QUESTION_PAPER_COLLECTION),
+        where("classId", "==", cleanData.classId)
       );
-    });
+      const querySnapshot = await getDocs(q);
+      const matchingDocs = querySnapshot.docs.filter((d) => {
+        const row = d.data();
+        return (
+          (row.sectionId || '') === (cleanData.sectionId || '') &&
+          row.subject === cleanData.subject &&
+          row.examTerm === cleanData.examTerm
+        );
+      });
 
-    const existingDoc = activeSession
-      ? matchingDocs.find((d) => !d.data().session || d.data().session === activeSession)
-      : matchingDocs[0];
+      const existingDoc = activeSession
+        ? matchingDocs.find((d) => d.data().session === activeSession) || matchingDocs.find((d) => !d.data().session)
+        : matchingDocs[0];
 
-    let savedId: string;
-    if (existingDoc) {
-      const docRef = doc(db, QUESTION_PAPER_COLLECTION, existingDoc.id);
-      const updateData = { ...cleanData };
-      delete updateData.id;
-      await updateDoc(docRef, updateData as any);
-      savedId = existingDoc.id;
-    } else {
-      const docRef = await addDoc(collection(db, QUESTION_PAPER_COLLECTION), cleanData as any);
-      savedId = docRef.id;
+      if (existingDoc) {
+        const docRef = doc(db, QUESTION_PAPER_COLLECTION, existingDoc.id);
+        await updateDoc(docRef, cleanData as any);
+        savedId = existingDoc.id;
+      } else {
+        const docRef = await addDoc(collection(db, QUESTION_PAPER_COLLECTION), cleanData as any);
+        savedId = docRef.id;
+      }
     }
     await invalidateCachePrefix('question_papers:');
     await bumpSyncVersion('questionPapers');
@@ -667,7 +725,11 @@ export const getQuestionPapersByClass = async (classId: string, forceRefresh = f
       },
       { forceRefresh }
     );
-    return activeSession ? list.filter(item => !item.session || item.session === activeSession) : list;
+    return filterSessionPreferTagged(
+      list,
+      activeSession,
+      (item) => `${item.classId}__${item.sectionId || ''}__${item.examTerm}__${item.subject}`
+    );
   } catch (error) {
     console.error("Error fetching question papers: ", error);
     throw error;
@@ -686,10 +748,14 @@ export const getAllQuestionPapers = async (forceRefresh = false): Promise<Questi
       },
       { forceRefresh }
     );
-    return activeSession ? list.filter(p => !p.session || p.session === activeSession) : list;
+    return filterSessionPreferTagged(
+      list,
+      activeSession,
+      (p) => `${p.classId}__${p.sectionId || ''}__${p.examTerm}__${p.subject}`
+    );
   } catch (error) {
     console.error("Error fetching all question papers: ", error);
-    return [];
+    throw error;
   }
 };
 
@@ -717,10 +783,14 @@ export const getExamSchedulesByTerm = async (examTerm: string, forceRefresh = fa
       },
       { forceRefresh }
     );
-    return activeSession ? list.filter(s => !s.session || s.session === activeSession) : list;
+    return filterSessionPreferTagged(
+      list,
+      activeSession,
+      (s) => `${s.classId}__${s.examTerm}`
+    );
   } catch (error) {
     console.error("Error fetching schedules by term: ", error);
-    return [];
+    throw error;
   }
 };
 

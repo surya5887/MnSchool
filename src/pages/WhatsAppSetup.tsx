@@ -14,7 +14,8 @@ import {
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import toast from 'react-hot-toast';
-import { formatWhatsAppPhone, parseWhatsAppApiResponse } from '../lib/whatsappPhone';
+import { formatWhatsAppPhone, getErpAuthHeaders, parseWhatsAppApiResponse } from '../lib/whatsappPhone';
+import { getStoredAuthUser } from '../services/authService';
 
 const WhatsAppIcon = ({ size = 24, color = 'currentColor' }) => (
   <svg width={size} height={size} viewBox="0 0 24 24" fill={color} xmlns="http://www.w3.org/2000/svg">
@@ -39,6 +40,7 @@ const WhatsAppSetup: React.FC = () => {
   const [securityAction, setSecurityAction] = useState<SecurityAction>('link');
   const [passwordInput, setPasswordInput] = useState('');
   const [passwordError, setPasswordError] = useState('');
+  const [isAuthorizing, setIsAuthorizing] = useState(false);
 
   const [testPhone, setTestPhone] = useState('');
   const [sendingTest, setSendingTest] = useState(false);
@@ -58,7 +60,9 @@ const WhatsAppSetup: React.FC = () => {
       setLiveVerifiedNote(null);
     }
     try {
-      const res = await fetch(verifyLive ? '/api/whatsapp-status?verify=true' : '/api/whatsapp-status');
+      const res = await fetch(verifyLive ? '/api/whatsapp-status?verify=true' : '/api/whatsapp-status', {
+        headers: getErpAuthHeaders(),
+      });
       if (res.ok) {
         const data = await res.json();
         if (data.connected && data.number) {
@@ -81,6 +85,9 @@ const WhatsAppSetup: React.FC = () => {
             setLiveVerifiedNote('No active WhatsApp link found.');
           }
         }
+      } else if (res.status === 401) {
+        setConnected(false);
+        setConnectedNumber(null);
       }
     } catch (err) {
       console.error('Error checking WhatsApp connection:', err);
@@ -103,17 +110,20 @@ const WhatsAppSetup: React.FC = () => {
   };
 
   const handleAuthorizeAction = async () => {
-    if (passwordInput !== '790077Aa@') {
-      setPasswordError('Incorrect security password.');
+    if (isAuthorizing) return;
+    const authUser = getStoredAuthUser();
+    if (!passwordInput.trim()) {
+      setPasswordError('Please enter your admin / security password.');
       return;
     }
 
     const submittedPassword = passwordInput;
-    setShowPasswordModal(false);
-    setPasswordInput('');
     setPasswordError('');
+    setIsAuthorizing(true);
 
     if (securityAction === 'disconnect') {
+      setShowPasswordModal(false);
+      setPasswordInput('');
       setLoading(true);
       setError('');
       setLiveVerifiedNote(null);
@@ -121,8 +131,8 @@ const WhatsAppSetup: React.FC = () => {
       try {
         const res = await fetch('/api/whatsapp-status', {
           method: 'DELETE',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ password: submittedPassword }),
+          headers: getErpAuthHeaders({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ userId: authUser?.id, password: submittedPassword }),
         });
         const data = await parseWhatsAppApiResponse(res);
         if (!res.ok) throw new Error(data.error || 'Disconnect failed');
@@ -133,22 +143,40 @@ const WhatsAppSetup: React.FC = () => {
       } catch (err: any) {
         setError(err.message || 'Failed to disconnect WhatsApp.');
       } finally {
+        setIsAuthorizing(false);
         setLoading(false);
       }
       return;
     }
 
-    // Action: link via QR SSE stream
-    closeActiveStream();
+    // Action: verify server-side & obtain short-lived link token BEFORE touching SSE or active session
     setLoading(true);
-    setError('');
-    setLiveVerifiedNote(null);
-    setQrCode(null);
-    setConnected(false);
-    setStatusMsg('Preparing secure session...');
-
+    setStatusMsg('Verifying authorization...');
     try {
-      const source = new EventSource('/api/whatsapp-link');
+      const authRes = await fetch('/api/whatsapp-link', {
+        method: 'POST',
+        headers: getErpAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ userId: authUser?.id, password: submittedPassword }),
+      });
+      const authData = await parseWhatsAppApiResponse(authRes);
+      if (!authRes.ok || !authData.token) {
+        setLoading(false);
+        setIsAuthorizing(false);
+        setStatusMsg('');
+        setPasswordError(authData?.error || 'Incorrect security password.');
+        return;
+      }
+
+      setShowPasswordModal(false);
+      setPasswordInput('');
+      setIsAuthorizing(false);
+      closeActiveStream();
+      setError('');
+      setLiveVerifiedNote(null);
+      setQrCode(null);
+      setStatusMsg('Connecting to WhatsApp servers...');
+
+      const source = new EventSource(`/api/whatsapp-link?token=${encodeURIComponent(authData.token)}`);
       eventSourceRef.current = source;
 
       source.onmessage = (event) => {
@@ -190,6 +218,8 @@ const WhatsAppSetup: React.FC = () => {
         setLoading(false);
       };
     } catch (err: any) {
+      setShowPasswordModal(false);
+      setIsAuthorizing(false);
       setError(err.message || 'An unexpected error occurred.');
       setLoading(false);
     }
@@ -206,7 +236,7 @@ const WhatsAppSetup: React.FC = () => {
     try {
       const res = await fetch('/api/send-message', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getErpAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           phone: cleanPhone,
           message: 'Test Message from School ERP: Your WhatsApp integration is working properly!',
@@ -427,8 +457,8 @@ const WhatsAppSetup: React.FC = () => {
               </motion.div>
             ) : qrCode ? (
               <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} style={{ textAlign: 'center', zIndex: 1, width: '100%' }}>
-                <div style={{ display: 'inline-block', padding: '16px', background: 'white', borderRadius: '20px', boxShadow: '0 15px 35px rgba(0,0,0,0.1)', border: '1px solid #f1f5f9', marginBottom: '18px' }}>
-                  <QRCodeSVG value={qrCode} size={250} level="H" />
+                <div style={{ display: 'inline-block', padding: '16px', background: 'white', borderRadius: '20px', boxShadow: '0 15px 35px rgba(0,0,0,0.1)', border: '1px solid #f1f5f9', marginBottom: '18px', maxWidth: '100%' }}>
+                  <QRCodeSVG value={qrCode} size={250} level="H" style={{ maxWidth: '100%', height: 'auto' }} />
                 </div>
                 <h4 style={{ margin: '0 0 6px 0', color: '#1e293b', fontSize: '1.1rem' }}>Scan Code Now</h4>
                 <p style={{ color: '#64748b', fontSize: '0.9rem', margin: '0 0 16px 0' }}>
@@ -554,14 +584,16 @@ const WhatsAppSetup: React.FC = () => {
                 <div style={{ display: 'flex', gap: '12px' }}>
                   <button
                     type="button"
-                    onClick={() => setShowPasswordModal(false)}
-                    style={{ flex: 1, padding: '13px', borderRadius: '12px', background: '#f1f5f9', border: 'none', color: '#475569', fontWeight: 600, fontSize: '0.95rem', cursor: 'pointer' }}
+                    onClick={() => !isAuthorizing && setShowPasswordModal(false)}
+                    disabled={isAuthorizing}
+                    style={{ flex: 1, padding: '13px', borderRadius: '12px', background: '#f1f5f9', border: 'none', color: '#475569', fontWeight: 600, fontSize: '0.95rem', cursor: isAuthorizing ? 'not-allowed' : 'pointer', opacity: isAuthorizing ? 0.6 : 1 }}
                   >
                     Cancel
                   </button>
                   <button
                     type="button"
                     onClick={handleAuthorizeAction}
+                    disabled={isAuthorizing}
                     style={{
                       flex: 1,
                       padding: '13px',
@@ -571,10 +603,11 @@ const WhatsAppSetup: React.FC = () => {
                       color: 'white',
                       fontWeight: 600,
                       fontSize: '0.95rem',
-                      cursor: 'pointer',
+                      cursor: isAuthorizing ? 'wait' : 'pointer',
+                      opacity: isAuthorizing ? 0.75 : 1,
                     }}
                   >
-                    {securityAction === 'disconnect' ? 'Disconnect' : 'Verify & Proceed'}
+                    {isAuthorizing ? 'Verifying...' : securityAction === 'disconnect' ? 'Disconnect' : 'Verify & Proceed'}
                   </button>
                 </div>
               </motion.div>

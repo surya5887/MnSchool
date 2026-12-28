@@ -135,11 +135,11 @@ const TableBlockEditor: React.FC<Props> = ({ block, onChange }) => {
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', marginTop: '12px' }}>
             <div>
               <label style={{ fontSize: '10px', color: '#64748b' }}>ColSpan (Merge Right)</label>
-              <input type="number" min="1" max="10" className="glass-input" style={{ marginBottom: 0, padding: '4px 8px', fontSize: '11px' }} value={activeCell.colSpan || ''} onChange={e => updateCellObj(activeCell.rowIndex, activeCell.colIndex, { colSpan: e.target.value ? parseInt(e.target.value) : '' })} placeholder="1" />
+              <input type="number" min="1" max="10" className="glass-input" style={{ marginBottom: 0, padding: '4px 8px', fontSize: '11px' }} value={activeCell.colSpan || ''} onChange={e => updateCellObj(activeCell.rowIndex, activeCell.colIndex, { colSpan: e.target.value ? Math.max(1, parseInt(e.target.value, 10) || 1) : 1 })} placeholder="1" />
             </div>
             <div>
               <label style={{ fontSize: '10px', color: '#64748b' }}>RowSpan (Merge Down)</label>
-              <input type="number" min="1" max="10" className="glass-input" style={{ marginBottom: 0, padding: '4px 8px', fontSize: '11px' }} value={activeCell.rowSpan || ''} onChange={e => updateCellObj(activeCell.rowIndex, activeCell.colIndex, { rowSpan: e.target.value ? parseInt(e.target.value) : '' })} placeholder="1" />
+              <input type="number" min="1" max="10" className="glass-input" style={{ marginBottom: 0, padding: '4px 8px', fontSize: '11px' }} value={activeCell.rowSpan || ''} onChange={e => updateCellObj(activeCell.rowIndex, activeCell.colIndex, { rowSpan: e.target.value ? Math.max(1, parseInt(e.target.value, 10) || 1) : 1 })} placeholder="1" />
             </div>
             <div>
               <label style={{ fontSize: '10px', color: '#64748b' }}>Bg Color</label>

@@ -6,7 +6,7 @@ import ImageCropperModal from '../components/ImageCropperModal';
 import Modal from '../components/Modal';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Shield, PenTool, Check } from 'lucide-react';
-import { logAction } from '../services/auditService';
+import { autoLog } from '../services/auditService';
 import { getStaff, type StaffData } from '../services/staffService';
 import { getClasses, getSequenceIndex } from '../services/classService';
 import { promoteAndRolloverSession, type PromotionMappingItem } from '../services/studentService';
@@ -14,6 +14,7 @@ import { getSchoolSettings, saveSchoolSettings, type SchoolSettingsData } from '
 import { applySchoolBranding, DEFAULT_LOGO_URL } from '../lib/branding';
 import toast from 'react-hot-toast';
 import { getStoredAuthUser } from '../services/authService';
+import { getErpAuthHeaders } from '../lib/whatsappPhone';
 
 const SystemSettings: React.FC = () => {
   const [activeTab, setActiveTab] = useState('core');
@@ -139,12 +140,10 @@ const SystemSettings: React.FC = () => {
       URL.revokeObjectURL(prevCropUrl);
     }
     setIsSaving(true);
+    setSaveProgress(70);
     try {
-      for (let i = 0; i <= 100; i += 15) {
-        setSaveProgress(i);
-        await new Promise(r => setTimeout(r, 40));
-      }
       await saveSchoolSettings(updatedSettings);
+      setSaveProgress(100);
       applySchoolBranding(updatedSettings);
       window.dispatchEvent(new Event('settingsUpdated'));
       toast.success('School logo updated! (If app was installed earlier, reinstall it to refresh Desktop/Taskbar icon)');
@@ -178,6 +177,26 @@ const SystemSettings: React.FC = () => {
   const [admins, setAdmins] = useState<any[]>([]);
   const [editingAdmin, setEditingAdmin] = useState<string | null>(null);
   const [editAdminData, setEditAdminData] = useState({ name: '', email: '', password: '' });
+
+  // Email OTP Setup State (Secrets stored server-side via /api/auth-otp)
+  const [emailOtpCfg, setEmailOtpCfg] = useState({
+    enabled: true,
+    provider: 'smtp' as 'smtp' | 'resend',
+    smtpHost: 'smtp.gmail.com',
+    smtpPort: 465,
+    smtpUser: '',
+    smtpPass: '',
+    hasSmtpPass: false,
+    resendApiKey: '',
+    hasResendKey: false,
+    fromEmail: '',
+    fromName: 'MN Public School',
+    envFallbackActive: false,
+  });
+  const [emailOtpLoaded, setEmailOtpLoaded] = useState(false);
+  const [savingEmailOtp, setSavingEmailOtp] = useState(false);
+  const [testOtpEmail, setTestOtpEmail] = useState('');
+  const [sendingTestEmail, setSendingTestEmail] = useState(false);
   
   const authUser = getStoredAuthUser();
   
@@ -195,9 +214,26 @@ const SystemSettings: React.FC = () => {
     try {
       const [s, set] = await Promise.all([getStaff(), getSchoolSettings()]);
       setStaff(s);
-      if (set) {
-        setSettings(set);
-      }
+      const currentSessionFallback = '2026-2027';
+      const defaultSet: SchoolSettingsData = {
+        schoolName: 'MN Public School',
+        shortName: 'MN Public School',
+        email: '',
+        phone: '',
+        address: '',
+        activeSession: currentSessionFallback,
+        academicSessions: [currentSessionFallback],
+      };
+      setSettings({
+        ...defaultSet,
+        ...set,
+        schoolName: set?.schoolName || defaultSet.schoolName,
+        email: set?.email || '',
+        phone: set?.phone || '',
+        address: set?.address || '',
+        activeSession: set?.activeSession || defaultSet.activeSession,
+        academicSessions: set?.academicSessions?.length ? set.academicSessions : [set?.activeSession || currentSessionFallback],
+      });
     } catch (err) {
       console.error('Error loading settings:', err);
       toast.error('Failed to load settings data.');
@@ -208,8 +244,37 @@ const SystemSettings: React.FC = () => {
     fetchData();
   }, []);
 
+  useEffect(() => {
+    if (activeTab !== 'email_otp' || emailOtpLoaded) return;
+    fetch('/api/auth-otp', {
+      method: 'POST',
+      headers: getErpAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ action: 'get-email-config' }),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data) {
+          setEmailOtpCfg((prev) => ({
+            ...prev,
+            enabled: Boolean(data.enabled),
+            provider: data.provider === 'resend' ? 'resend' : 'smtp',
+            smtpHost: data.smtpHost || 'smtp.gmail.com',
+            smtpPort: Number(data.smtpPort) || 465,
+            smtpUser: data.smtpUser || '',
+            hasSmtpPass: Boolean(data.hasSmtpPass),
+            hasResendKey: Boolean(data.hasResendKey),
+            fromEmail: data.fromEmail || '',
+            fromName: data.fromName || settings?.schoolName || 'School ERP Portal',
+            envFallbackActive: Boolean(data.envFallbackActive),
+          }));
+        }
+        setEmailOtpLoaded(true);
+      })
+      .catch(() => setEmailOtpLoaded(true));
+  }, [activeTab, emailOtpLoaded, settings?.schoolName]);
+
   const handleSave = async (settingName: string) => {
-    await logAction('Admin', 'Super Admin', `Updated ${settingName} Settings`);
+    await autoLog(`Updated ${settingName} Settings`);
     setSaved(true);
     setTimeout(() => setSaved(false), 3000);
   };
@@ -217,9 +282,10 @@ const SystemSettings: React.FC = () => {
   const tabs = [
     { id: 'core', label: 'Core Setup', desc: 'School details & academic session', icon: <Building2 size={20} /> },
     { id: 'rbac', label: 'Roles & Permissions', desc: 'System access & restrictions', icon: <ShieldCheck size={20} /> },
-    ...(authUser.role === 'Super Admin' ? [{ id: 'credentials', label: 'System Credentials', desc: 'Manage email & passwords', icon: <Lock size={20} /> }] : [])
-  , { id: 'whatsapp', label: 'WhatsApp API', desc: 'Messaging & Alerts', icon: <MessageSquare size={20} /> }
-    ];
+    ...(authUser.role === 'Super Admin' ? [{ id: 'credentials', label: 'System Credentials', desc: 'Manage email & passwords', icon: <Lock size={20} /> }] : []),
+    { id: 'whatsapp', label: 'WhatsApp API', desc: 'Messaging & Alerts', icon: <MessageSquare size={20} /> },
+    { id: 'email_otp', label: 'Email OTP Setup', desc: 'Gmail SMTP / Resend OTP', icon: <Mail size={20} /> },
+  ];
     return (
       <>
     <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
@@ -497,13 +563,13 @@ const SystemSettings: React.FC = () => {
                                   }
                                   toast.success('Credentials updated successfully!');
                                   setEditingAdmin(null);
+                                  await handleSave('Credentials');
                                 } catch (err) {
                                   console.error('Failed to update admin credentials:', err);
                                   toast.error('Failed to update credentials.');
                                 } finally {
                                   setIsSaving(false);
                                 }
-                                handleSave('Credentials');
                               }}>
                                 <Save size={16} /> Save
                               </button>
@@ -540,9 +606,206 @@ const SystemSettings: React.FC = () => {
               </motion.div>
             )}
 
-                        {activeTab === 'whatsapp' && (
+            {activeTab === 'whatsapp' && (
               <motion.div key="whatsapp" initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -20 }} transition={{ duration: 0.2 }}>
                 <WhatsAppSetup />
+              </motion.div>
+            )}
+
+            {activeTab === 'email_otp' && (
+              <motion.div key="email_otp" initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -20 }} transition={{ duration: 0.2 }}>
+                <div className="glass-panel" style={{ padding: '32px', borderRadius: '24px' }}>
+                  <h2 style={{ margin: '0 0 8px 0', display: 'flex', alignItems: 'center', gap: '12px' }}>
+                    <Mail size={24} color="var(--primary)" /> Email OTP Configuration (Student &amp; Teacher Login / Reset)
+                  </h2>
+                  <p style={{ color: 'var(--text-muted)', marginBottom: '24px', fontSize: '0.92rem' }}>
+                    When a Student or Teacher enters their <strong>Email ID</strong> for OTP Login or Forgot Password, the verification OTP goes strictly to their Email via this configuration. Mobile Numbers automatically receive OTP on WhatsApp.
+                  </p>
+
+                  {emailOtpCfg.envFallbackActive && (
+                    <div style={{ marginBottom: '18px', padding: '12px 16px', borderRadius: '12px', background: '#ecfdf5', border: '1px solid #a7f3d0', color: '#065f46', fontSize: '0.88rem', fontWeight: 600 }}>
+                      Email OTP is currently active via server environment variables (`SMTP_*` / `RESEND_API_KEY`).
+                    </div>
+                  )}
+
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '16px', marginBottom: '20px' }}>
+                    <div>
+                      <label style={{ display: 'block', marginBottom: '6px', fontWeight: 600, fontSize: '0.88rem' }}>Email Provider</label>
+                      <select
+                        className="glass-input"
+                        value={emailOtpCfg.provider}
+                        onChange={(e) => setEmailOtpCfg({ ...emailOtpCfg, provider: e.target.value === 'resend' ? 'resend' : 'smtp' })}
+                      >
+                        <option value="smtp">Gmail / Custom SMTP (Nodemailer)</option>
+                        <option value="resend">Resend Email API</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label style={{ display: 'block', marginBottom: '6px', fontWeight: 600, fontSize: '0.88rem' }}>Sender Display Name</label>
+                      <input
+                        type="text"
+                        className="glass-input"
+                        value={emailOtpCfg.fromName}
+                        onChange={(e) => setEmailOtpCfg({ ...emailOtpCfg, fromName: e.target.value })}
+                        placeholder="e.g. MN Public School"
+                      />
+                    </div>
+                  </div>
+
+                  {emailOtpCfg.provider === 'smtp' ? (
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '16px', marginBottom: '20px' }}>
+                      <div>
+                        <label style={{ display: 'block', marginBottom: '6px', fontWeight: 600, fontSize: '0.88rem' }}>SMTP Host</label>
+                        <input
+                          type="text"
+                          className="glass-input"
+                          value={emailOtpCfg.smtpHost}
+                          onChange={(e) => setEmailOtpCfg({ ...emailOtpCfg, smtpHost: e.target.value })}
+                          placeholder="smtp.gmail.com"
+                        />
+                      </div>
+                      <div>
+                        <label style={{ display: 'block', marginBottom: '6px', fontWeight: 600, fontSize: '0.88rem' }}>SMTP Port</label>
+                        <input
+                          type="number"
+                          className="glass-input"
+                          value={emailOtpCfg.smtpPort}
+                          onChange={(e) => setEmailOtpCfg({ ...emailOtpCfg, smtpPort: Number(e.target.value) || 465 })}
+                          placeholder="465"
+                        />
+                      </div>
+                      <div>
+                        <label style={{ display: 'block', marginBottom: '6px', fontWeight: 600, fontSize: '0.88rem' }}>Gmail / SMTP Email ID</label>
+                        <input
+                          type="email"
+                          className="glass-input"
+                          value={emailOtpCfg.smtpUser}
+                          onChange={(e) => setEmailOtpCfg({ ...emailOtpCfg, smtpUser: e.target.value, fromEmail: e.target.value })}
+                          placeholder="school@gmail.com"
+                        />
+                      </div>
+                      <div>
+                        <label style={{ display: 'block', marginBottom: '6px', fontWeight: 600, fontSize: '0.88rem' }}>
+                          Gmail App Password {emailOtpCfg.hasSmtpPass ? '(Saved — leave blank to keep)' : ''}
+                        </label>
+                        <input
+                          type="password"
+                          className="glass-input"
+                          value={emailOtpCfg.smtpPass}
+                          onChange={(e) => setEmailOtpCfg({ ...emailOtpCfg, smtpPass: e.target.value })}
+                          placeholder={emailOtpCfg.hasSmtpPass ? '••••••••••••' : '16-character Google App Password'}
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '16px', marginBottom: '20px' }}>
+                      <div>
+                        <label style={{ display: 'block', marginBottom: '6px', fontWeight: 600, fontSize: '0.88rem' }}>Sender Email (Verified Domain)</label>
+                        <input
+                          type="email"
+                          className="glass-input"
+                          value={emailOtpCfg.fromEmail}
+                          onChange={(e) => setEmailOtpCfg({ ...emailOtpCfg, fromEmail: e.target.value })}
+                          placeholder="noreply@yourschool.com"
+                        />
+                      </div>
+                      <div>
+                        <label style={{ display: 'block', marginBottom: '6px', fontWeight: 600, fontSize: '0.88rem' }}>
+                          Resend API Key {emailOtpCfg.hasResendKey ? '(Saved — leave blank to keep)' : ''}
+                        </label>
+                        <input
+                          type="password"
+                          className="glass-input"
+                          value={emailOtpCfg.resendApiKey}
+                          onChange={(e) => setEmailOtpCfg({ ...emailOtpCfg, resendApiKey: e.target.value })}
+                          placeholder={emailOtpCfg.hasResendKey ? '••••••••••••' : 're_...'}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '24px' }}>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 600, cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={emailOtpCfg.enabled}
+                        onChange={(e) => setEmailOtpCfg({ ...emailOtpCfg, enabled: e.target.checked })}
+                        style={{ width: '18px', height: '18px', accentColor: 'var(--primary)' }}
+                      />
+                      Enable Email OTP Delivery
+                    </label>
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      disabled={savingEmailOtp}
+                      onClick={async () => {
+                        setSavingEmailOtp(true);
+                        try {
+                          const res = await fetch('/api/auth-otp', {
+                            method: 'POST',
+                            headers: getErpAuthHeaders({ 'Content-Type': 'application/json' }),
+                            body: JSON.stringify({ action: 'save-email-config', ...emailOtpCfg }),
+                          });
+                          const data = await res.json();
+                          if (!res.ok) throw new Error(data?.error || 'Failed to save Email OTP settings');
+                          toast.success(data.message || 'Email OTP settings saved!');
+                          setEmailOtpCfg((prev) => ({
+                            ...prev,
+                            smtpPass: '',
+                            resendApiKey: '',
+                            hasSmtpPass: prev.hasSmtpPass || Boolean(prev.smtpPass),
+                            hasResendKey: prev.hasResendKey || Boolean(prev.resendApiKey),
+                          }));
+                          await handleSave('Email OTP');
+                        } catch (err: any) {
+                          toast.error(err?.message || 'Failed to save Email OTP settings');
+                        } finally {
+                          setSavingEmailOtp(false);
+                        }
+                      }}
+                    >
+                      <Save size={16} /> {savingEmailOtp ? 'Saving...' : 'Save Email OTP Config'}
+                    </button>
+                  </div>
+
+                  <div style={{ padding: '18px', borderRadius: '16px', background: 'rgba(99,102,241,0.06)', border: '1px solid rgba(99,102,241,0.18)' }}>
+                    <div style={{ fontWeight: 700, marginBottom: '10px', fontSize: '0.95rem' }}>Send Test OTP Email</div>
+                    <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
+                      <input
+                        type="email"
+                        className="glass-input"
+                        style={{ flex: 1, minWidth: '220px', marginBottom: 0, background: 'white' }}
+                        placeholder="Enter test email address"
+                        value={testOtpEmail}
+                        onChange={(e) => setTestOtpEmail(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        disabled={sendingTestEmail}
+                        onClick={async () => {
+                          setSendingTestEmail(true);
+                          try {
+                            const res = await fetch('/api/auth-otp', {
+                              method: 'POST',
+                              headers: getErpAuthHeaders({ 'Content-Type': 'application/json' }),
+                              body: JSON.stringify({ action: 'test-email-config', testEmail: testOtpEmail }),
+                            });
+                            const data = await res.json();
+                            if (!res.ok) throw new Error(data?.error || 'Test email failed');
+                            toast.success(data.message || 'Test email sent!');
+                          } catch (err: any) {
+                            toast.error(err?.message || 'Test email failed');
+                          } finally {
+                            setSendingTestEmail(false);
+                          }
+                        }}
+                      >
+                        {sendingTestEmail ? 'Sending...' : 'Send Test Email'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
               </motion.div>
             )}
             
@@ -552,7 +815,7 @@ const SystemSettings: React.FC = () => {
                   <h2 style={{ margin: '0 0 8px 0', display: 'flex', alignItems: 'center', gap: '12px' }}>
                     <ShieldCheck size={24} color="var(--primary)" /> Role Management
                   </h2>
-                  <p style={{ color: 'var(--text-muted)', marginBottom: '32px', fontSize: '0.95rem' }}>The system uses 3 fixed hierarchy roles. Permissions are strictly enforced across the entire ERP framework.</p>
+                  <p style={{ color: 'var(--text-muted)', marginBottom: '32px', fontSize: '0.95rem' }}>The system uses 6 structured user roles across Admin leadership, Teachers, and Student portals.</p>
                   
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '20px' }}>
                     
@@ -561,7 +824,7 @@ const SystemSettings: React.FC = () => {
                       <div style={{ position: 'absolute', top: 0, left: 0, width: '4px', height: '100%', background: 'var(--success)' }}></div>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
                         <div>
-                          <h3 style={{ margin: '0 0 4px 0', fontSize: '1.2rem' }}>Principal / Admin</h3>
+                          <h3 style={{ margin: '0 0 4px 0', fontSize: '1.2rem' }}>Super Admin / Principal / Manager / Admin</h3>
                           <span className="badge success" style={{ padding: '4px 10px', fontSize: '0.75rem' }}>Full Access</span>
                         </div>
                         <div style={{ background: 'rgba(16, 185, 129, 0.1)', padding: '10px', borderRadius: '12px' }}>
@@ -569,10 +832,10 @@ const SystemSettings: React.FC = () => {
                         </div>
                       </div>
                       <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)', lineHeight: '1.5' }}>
-                        Complete control over the entire system including financials, users, settings, and destructive actions.
+                        Complete control over the entire system including financials, users, settings, and administrative actions (Audit Logs &amp; Credentials restricted to Super Admin).
                       </div>
                       <div style={{ marginTop: 'auto', paddingTop: '16px', borderTop: '1px solid rgba(0,0,0,0.05)', fontSize: '0.85rem', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '6px' }}>
-                        <User size={14} color="var(--primary)" /> 1 System User
+                        <User size={14} color="var(--primary)" /> {Math.max(1, staff.filter(s => ['Super Admin', 'Principal', 'Manager', 'Admin'].includes(s.role)).length)} Admin Users
                       </div>
                     </div>
 

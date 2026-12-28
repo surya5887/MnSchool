@@ -1,15 +1,29 @@
 import { delay } from '@whiskeysockets/baileys';
 import { WA_SESSION_ID, WhatsAppSessionError, withWhatsAppSocket } from './_waClient.js';
+import { verifyErpAdmin } from './_waAuth.js';
 
 export const maxDuration = 60;
 
 export default async function handler(req: any, res: any) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method Not Allowed' });
 
-  const { groupJids, message, sessionId = WA_SESSION_ID } = req.body || {};
+  const admin = await verifyErpAdmin(req);
+  if (!admin) return res.status(401).json({ error: 'Unauthorized: Admin login required.' });
 
-  if (!groupJids || !Array.isArray(groupJids) || groupJids.length === 0 || !message) {
-    return res.status(400).json({ error: 'Please select at least one group and enter a message.' });
+  const { groupJids, message } = req.body || {};
+
+  const validJids: string[] = Array.isArray(groupJids)
+    ? Array.from(
+        new Set(
+          groupJids
+            .map((j) => (typeof j === 'string' ? j.trim() : ''))
+            .filter((j) => /^[^\s@]+@(g\.us|newsletter)$/.test(j))
+        )
+      )
+    : [];
+
+  if (validJids.length === 0 || !message || !String(message).trim()) {
+    return res.status(400).json({ error: 'Please select at least one valid WhatsApp group and enter a message.' });
   }
 
   try {
@@ -19,12 +33,12 @@ export default async function handler(req: any, res: any) {
         let successCount = 0;
         const errors: string[] = [];
 
-        for (let i = 0; i < groupJids.length; i++) {
+        for (let i = 0; i < validJids.length; i++) {
           if (Date.now() - broadcastStartedAt > 45000) {
-            errors.push(`Stopped after ${successCount} groups to avoid serverless timeout (${groupJids.length - i} remaining).`);
+            errors.push(`Stopped after ${successCount} groups to avoid serverless timeout (${validJids.length - i} remaining).`);
             break;
           }
-          const jid = groupJids[i];
+          const jid = validJids[i];
           try {
             await sock.sendMessage(jid, { text: String(message) });
             successCount++;
@@ -40,21 +54,21 @@ export default async function handler(req: any, res: any) {
             }
           }
 
-          if (i < groupJids.length - 1) {
+          if (i < validJids.length - 1) {
             await delay(350);
           }
         }
 
         return { successCount, errors };
       },
-      { sessionId, timeoutMs: 25000 }
+      { sessionId: WA_SESSION_ID, timeoutMs: 25000 }
     );
 
     if (result.successCount === 0) {
       return res.status(500).json({
         success: false,
         sent: 0,
-        total: groupJids.length,
+        total: validJids.length,
         error: result.errors[0] || 'Failed to deliver message to selected groups.',
         errors: result.errors,
       });
@@ -63,7 +77,7 @@ export default async function handler(req: any, res: any) {
     return res.status(200).json({
       success: true,
       sent: result.successCount,
-      total: groupJids.length,
+      total: validJids.length,
       errors: result.errors.length > 0 ? result.errors : undefined,
     });
   } catch (error: any) {

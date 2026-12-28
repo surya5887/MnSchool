@@ -131,7 +131,7 @@ export const ArtworkIcon: React.FC<ArtworkIconProps> = ({
     return color || defaultHex;
   };
   const dashAttr = dashed ? '6,5' : undefined;
-  const sw = dashed ? 3 : 2.2;
+  const sw = dashed ? 3 : inkSaver ? 2.5 : 2.2;
 
   const renderShapeBody = () => {
     switch (svgKey) {
@@ -185,7 +185,7 @@ export const ArtworkIcon: React.FC<ArtworkIconProps> = ({
             <path d="M50 28 C34 22 18 32 18 54 C18 76 34 88 45 86 C48 85 52 85 55 86 C66 88 82 76 82 54 C82 32 66 22 50 28 Z" fill={fill('#ef4444')} stroke={stroke} strokeWidth="2.4" />
             <path d="M50 28 Q50 14 58 10" fill="none" stroke={stroke} strokeWidth="3" strokeLinecap="round" />
             <path d="M51 20 Q66 12 68 24 Q58 28 51 20 Z" fill={fill('#22c55e')} stroke={stroke} strokeWidth="2" />
-            {!silhouette && !inkSaver && <path d="M30 42 Q26 52 29 62" fill="none" stroke="#fecaca" strokeWidth="3" strokeLinecap="round" />}
+            {!silhouette && !inkSaver && !dashed && <path d="M30 42 Q26 52 29 62" fill="none" stroke="#fecaca" strokeWidth="3" strokeLinecap="round" />}
           </g>
         );
       case 'banana':
@@ -359,8 +359,8 @@ export const ArtworkIcon: React.FC<ArtworkIconProps> = ({
             <ellipse cx="50" cy="60" rx="38" ry="20" fill={fill('#38bdf8')} stroke={stroke} strokeWidth="2.4" />
             {!silhouette && (
               <>
-                <path d="M30 58 Q40 54 50 58" fill="none" stroke="#ffffff" strokeWidth="2" />
-                <path d="M54 64 Q64 60 74 64" fill="none" stroke="#ffffff" strokeWidth="2" />
+                <path d="M30 58 Q40 54 50 58" fill="none" stroke={inkSaver || dashed ? '#475569' : '#ffffff'} strokeWidth="2" />
+                <path d="M54 64 Q64 60 74 64" fill="none" stroke={inkSaver || dashed ? '#475569' : '#ffffff'} strokeWidth="2" />
               </>
             )}
           </g>
@@ -525,7 +525,7 @@ export const ArtworkIcon: React.FC<ArtworkIconProps> = ({
           <g>
             <rect x="20" y="34" width="60" height="50" fill={fill('#f472b6')} stroke={stroke} strokeWidth="2.4" />
             <rect x="16" y="26" width="68" height="12" fill={fill('#ec4899')} stroke={stroke} strokeWidth="2.2" />
-            {!silhouette && <line x1="50" y1="26" x2="50" y2="84" stroke="#fef08a" strokeWidth="6" />}
+            {!silhouette && <line x1="50" y1="26" x2="50" y2="84" stroke={inkSaver || dashed ? '#475569' : '#fef08a'} strokeWidth={inkSaver || dashed ? '2.4' : '6'} />}
             <path d="M50 26 Q34 10 34 22 Q42 26 50 26 Q58 26 66 22 Q66 10 50 26" fill={fill('#facc15')} stroke={stroke} strokeWidth="2" />
           </g>
         );
@@ -788,16 +788,94 @@ export const ArtworkIcon: React.FC<ArtworkIconProps> = ({
             )}
           </g>
         );
-      case 'doctor':
+      case 'run':
+        if (svgKey === 'run') {
+          return (
+            <g>
+              <circle cx="54" cy="24" r="11" fill={fill('#fed7aa')} stroke={stroke} strokeWidth="2.2" />
+              <path d="M48 36 L40 58 L54 62 L58 40 Z" fill={fill('#3b82f6')} stroke={stroke} strokeWidth="2" />
+              {/* Running arms */}
+              <path d="M48 42 L30 48 L24 38" fill="none" stroke={stroke} strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" />
+              <path d="M56 44 L72 38 L78 28" fill="none" stroke={stroke} strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" />
+              {/* Running legs */}
+              <path d="M42 58 L26 76 L18 74" fill="none" stroke={stroke} strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round" />
+              <path d="M52 60 L66 78 L78 76" fill="none" stroke={stroke} strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round" />
+              {/* Speed lines */}
+              <line x1="12" y1="30" x2="26" y2="30" stroke={stroke} strokeWidth="1.8" strokeLinecap="round" />
+              <line x1="10" y1="40" x2="22" y2="40" stroke={stroke} strokeWidth="1.8" strokeLinecap="round" />
+            </g>
+          );
+        }
+        return null;
+      case 'write':
+        if (svgKey === 'write') {
+          return (
+            <g>
+              <circle cx="42" cy="26" r="11" fill={fill('#fed7aa')} stroke={stroke} strokeWidth="2.2" />
+              <path d="M24 68 C26 46 58 46 58 68 Z" fill={fill('#6366f1')} stroke={stroke} strokeWidth="2.2" />
+              {/* Desk & Notebook */}
+              <rect x="34" y="66" width="52" height="8" rx="2" fill={fill('#d97706')} stroke={stroke} strokeWidth="2" />
+              <rect x="44" y="58" width="28" height="8" rx="1" fill={fill('#ffffff')} stroke={stroke} strokeWidth="1.8" />
+              {/* Arm & Pencil */}
+              <path d="M52 48 L64 56 L70 50" fill="none" stroke={stroke} strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
+              <line x1="64" y1="58" x2="76" y2="42" stroke="#f59e0b" strokeWidth="3.2" strokeLinecap="round" />
+              <polygon points="62,60 66,57 64,55" fill="#111827" />
+            </g>
+          );
+        }
+        return null;
       case 'teacher':
+        return (
+          <g>
+            {/* Chalkboard badge behind shoulder */}
+            <rect x="64" y="14" width="26" height="20" rx="2" fill={fill('#15803d', '#ffffff')} stroke={stroke} strokeWidth="2" />
+            <line x1="68" y1="21" x2="84" y2="21" stroke={inkSaver ? '#475569' : '#bbf7d0'} strokeWidth="1.8" />
+            <line x1="68" y1="27" x2="80" y2="27" stroke={inkSaver ? '#475569' : '#bbf7d0'} strokeWidth="1.8" />
+            {/* Head & Hair bun */}
+            <circle cx="44" cy="30" r="13" fill={fill('#fed7aa')} stroke={stroke} strokeWidth="2.2" />
+            <circle cx="31" cy="24" r="5" fill={fill('#334155')} stroke={stroke} strokeWidth="1.8" />
+            {/* Glasses */}
+            {!silhouette && (
+              <g stroke={stroke} strokeWidth="1.6" fill="none">
+                <circle cx="40" cy="30" r="3.6" />
+                <circle cx="49" cy="30" r="3.6" />
+                <line x1="43.6" y1="30" x2="45.4" y2="30" />
+              </g>
+            )}
+            {/* Blazer & Collar */}
+            <path d="M20 84 C20 55 68 55 68 84 Z" fill={fill('#4f46e5')} stroke={stroke} strokeWidth="2.2" />
+            {!silhouette && <polygon points="38,56 44,70 50,56" fill={fill('#ffffff')} stroke={stroke} strokeWidth="1.6" />}
+            {/* Pointer stick */}
+            <line x1="60" y1="68" x2="82" y2="42" stroke={stroke} strokeWidth="2.6" strokeLinecap="round" />
+          </g>
+        );
+      case 'child':
+        return (
+          <g>
+            {/* Cap */}
+            <path d="M35 23 C36 12 64 12 65 23 Z" fill={fill('#f59e0b')} stroke={stroke} strokeWidth="2" />
+            <path d="M62 23 L74 25 L63 26 Z" fill={fill('#ef4444')} stroke={stroke} strokeWidth="1.6" />
+            {/* Head */}
+            <circle cx="50" cy="33" r="12" fill={fill('#fed7aa')} stroke={stroke} strokeWidth="2.2" />
+            {!silhouette && (
+              <path d="M45 37 Q50 41 55 37" fill="none" stroke={stroke} strokeWidth="1.6" strokeLinecap="round" />
+            )}
+            {/* Shirt & Backpack Straps */}
+            <path d="M29 84 C29 58 71 58 71 84 Z" fill={fill('#38bdf8')} stroke={stroke} strokeWidth="2.2" />
+            {!silhouette && (
+              <g stroke={stroke} strokeWidth="2.2">
+                <line x1="38" y1="60" x2="36" y2="84" />
+                <line x1="62" y1="60" x2="64" y2="84" />
+              </g>
+            )}
+          </g>
+        );
+      case 'doctor':
       case 'policeman':
       case 'farmer':
       case 'chef':
-      case 'child':
-      case 'run':
       case 'sleep':
       case 'read':
-      case 'write':
         return (
           <g>
             <circle cx="50" cy="30" r="14" fill={fill('#fed7aa')} stroke={stroke} strokeWidth="2.2" />
@@ -831,7 +909,13 @@ export const ArtworkIcon: React.FC<ArtworkIconProps> = ({
         flexShrink: 0,
       }}
     >
-      {renderShapeBody()}
+      <g
+        strokeDasharray={dashed ? '5,4' : undefined}
+        strokeLinecap={dashed ? 'round' : undefined}
+        opacity={dashed ? 0.85 : undefined}
+      >
+        {renderShapeBody()}
+      </g>
       {crossed && (
         <g>
           <line x1="12" y1="12" x2="88" y2="88" stroke="#dc2626" strokeWidth="6" strokeLinecap="round" />
@@ -858,7 +942,7 @@ export const TracingLineSvg: React.FC<{
       case 'steps':
         return 'M 10 45 H 55 V 15 H 105 V 45 H 155 V 15 H 205 V 45 H 255 V 15 H 305 V 45 H 390';
       case 'loops':
-        return 'M 10 42 C 45 5 65 5 48 42 C 35 60 85 5 105 42 C 95 60 145 5 165 42 C 155 60 205 5 225 42 C 215 60 265 5 285 42 C 275 60 325 5 345 42 L 390 42';
+        return 'M 10 44 C 42 12 62 12 46 40 C 36 52 82 12 102 40 C 92 52 138 12 158 40 C 148 52 194 12 214 40 C 204 52 250 12 270 40 C 260 52 306 12 326 40 C 318 52 354 20 390 44';
       case 'curve':
         return 'M 10 45 Q 100 5 200 30 T 390 25';
       case 'wave':
@@ -869,7 +953,7 @@ export const TracingLineSvg: React.FC<{
 
   return (
     <svg width={width} height="60" viewBox="0 0 400 60" style={{ width: '100%', maxWidth: `${width}px`, height: '48px' }}>
-      <path d={getPath()} fill="none" stroke="#64748b" strokeWidth="3.5" strokeDasharray="7,7" strokeLinecap="round" />
+      <path d={getPath()} fill="none" stroke="#334155" strokeWidth="3.5" strokeDasharray="7,7" strokeLinecap="round" />
     </svg>
   );
 };
@@ -879,8 +963,10 @@ export const MazeSvg: React.FC<{
   difficulty?: 'easy' | 'medium' | 'hard';
   seed?: number;
   startSvgKey?: string;
+  startImageUrl?: string;
   endSvgKey?: string;
-}> = ({ difficulty = 'easy', seed = 1, startSvgKey = 'rabbit', endSvgKey = 'carrot' }) => {
+  endImageUrl?: string;
+}> = ({ difficulty = 'easy', seed = 1, startSvgKey = 'rabbit', startImageUrl, endSvgKey = 'carrot', endImageUrl }) => {
   const n = difficulty === 'hard' ? 9 : difficulty === 'medium' ? 7 : 5;
   const cellSize = Math.floor(240 / n);
   const size = cellSize * n;
@@ -927,7 +1013,11 @@ export const MazeSvg: React.FC<{
   return (
     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '12px', flexWrap: 'wrap' }}>
       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', alignSelf: 'flex-start', paddingTop: '6px' }}>
-        <ArtworkIcon svgKey={startSvgKey} size={46} />
+        {startImageUrl ? (
+          <img src={startImageUrl} alt="Start" style={{ width: '46px', height: '46px', objectFit: 'contain' }} />
+        ) : (
+          <ArtworkIcon svgKey={startSvgKey} size={46} />
+        )}
         <span style={{ fontSize: '11px', fontWeight: 'bold' }}>START</span>
       </div>
       <svg width={size + 4} height={size + 4} viewBox={`-2 -2 ${size + 4} ${size + 4}`} style={{ background: '#fff' }}>
@@ -947,7 +1037,11 @@ export const MazeSvg: React.FC<{
         )}
       </svg>
       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', alignSelf: 'flex-end', paddingBottom: '6px' }}>
-        <ArtworkIcon svgKey={endSvgKey} size={46} />
+        {endImageUrl ? (
+          <img src={endImageUrl} alt="Finish" style={{ width: '46px', height: '46px', objectFit: 'contain' }} />
+        ) : (
+          <ArtworkIcon svgKey={endSvgKey} size={46} />
+        )}
         <span style={{ fontSize: '11px', fontWeight: 'bold' }}>FINISH</span>
       </div>
     </div>
@@ -984,7 +1078,7 @@ export const DOT_PUZZLES: Record<string, { title: string; mode: 'numeric' | 'alp
   fish_alpha: {
     title: 'Fish (A to J)',
     mode: 'alpha',
-    points: [[205,110],[170,64],[115,52],[70,84],[30,52],[30,168],[70,136],[115,168],[170,156],[205,110]]
+    points: [[205,110],[170,64],[115,52],[70,84],[30,52],[30,168],[70,136],[115,168],[170,156],[190,132]]
   }
 };
 
@@ -997,11 +1091,11 @@ export const ConnectDotsSvg: React.FC<{ puzzleId?: string; showHint?: boolean }>
 
   return (
     <svg width="260" height="220" viewBox="0 0 260 220" style={{ border: '1px dashed #cbd5e1', borderRadius: '8px', background: '#fff' }}>
-      {showHint && <path d={pathD} fill="none" stroke="#e2e8f0" strokeWidth="2" strokeDasharray="4,4" />}
+      {showHint && <path d={pathD} fill="none" stroke="#94a3b8" strokeWidth="2" strokeDasharray="4,4" />}
       {puzzle.points.map(([x, y], i) => {
         const label = puzzle.mode === 'alpha' ? String.fromCharCode(65 + i) : String(i + 1);
-        const lx = x >= 130 ? x + 10 : x - 16;
-        const ly = y <= 55 ? y - 6 : y + 14;
+        const lx = Math.max(8, Math.min(242, x >= 130 ? x + 10 : x - 16));
+        const ly = Math.max(14, Math.min(212, y <= 55 ? y - 6 : y + 14));
         return (
           <g key={i}>
             <circle cx={x} cy={y} r="4.5" fill="#111827" />
@@ -1046,8 +1140,11 @@ export const SymmetryGridSvg: React.FC<{ puzzleId?: string; gridSize?: number }>
       {Array.from({ length: gridSize }).map((_, r) =>
         Array.from({ length: gridSize }).map((__, c) => {
           const isLeft = c < half;
-          const pr = Math.min(r, pattern.length - 1);
-          const pc = Math.min(c, pattern[0].length - 1);
+          const pr = Math.min(pattern.length - 1, Math.round((r * (pattern.length - 1)) / Math.max(1, gridSize - 1)));
+          const halfPatternCols = pattern[0]?.length || 4;
+          const pc = half > 1
+            ? Math.min(halfPatternCols - 1, Math.round((c / (half - 1)) * (halfPatternCols - 1)))
+            : 0;
           const filled = isLeft && pattern[pr]?.[pc] === 1;
           return (
             <rect
@@ -1224,14 +1321,27 @@ export const PrepositionSvg: React.FC<{ preposition?: 'on' | 'under' | 'in' | 'o
           )}
         </g>
       )}
-      {(preposition === 'in' || preposition === 'outside' || preposition === 'beside') && (
+      {preposition === 'in' && (
         <g>
-          {/* Box / Basket */}
+          {/* Open Basket */}
           <polygon points="35,50 85,50 78,94 42,94" fill="#fde68a" stroke="#111827" strokeWidth="2.2" />
-          {preposition === 'in' && <circle cx="60" cy="48" r="14" fill="#ef4444" stroke="#111827" strokeWidth="2" />}
-          {(preposition === 'outside' || preposition === 'beside') && (
-            <circle cx="110" cy="80" r="13" fill="#ef4444" stroke="#111827" strokeWidth="2" />
-          )}
+          <circle cx="60" cy="48" r="14" fill="#ef4444" stroke="#111827" strokeWidth="2" />
+        </g>
+      )}
+      {preposition === 'outside' && (
+        <g>
+          {/* Dashed Perimeter Ring / Hoop */}
+          <ellipse cx="52" cy="64" rx="28" ry="24" fill="#fef3c7" stroke="#111827" strokeWidth="2.2" strokeDasharray="5,4" />
+          <circle cx="110" cy="68" r="13" fill="#ef4444" stroke="#111827" strokeWidth="2" />
+        </g>
+      )}
+      {preposition === 'beside' && (
+        <g>
+          {/* Closed Crate / Block */}
+          <rect x="28" y="44" width="46" height="48" rx="4" fill="#fde68a" stroke="#111827" strokeWidth="2.2" />
+          <line x1="28" y1="58" x2="74" y2="58" stroke="#111827" strokeWidth="1.8" />
+          {/* Ball right next to it */}
+          <circle cx="96" cy="78" r="13" fill="#3b82f6" stroke="#111827" strokeWidth="2" />
         </g>
       )}
     </svg>

@@ -5,6 +5,7 @@ import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { db } from '../lib/firebase';
 import { compressImageToDataUrl } from '../lib/imageUtils';
 import { bumpSyncVersion, cachedFetch, setCacheEntry } from '../lib/erpCache';
+import { sanitizeHtml, escapeHtmlText } from '../utils/htmlSanitizer';
 import toast from 'react-hot-toast';
 
 interface DocElement {
@@ -26,43 +27,76 @@ const FONTS = [
 ];
 
 
-const MemoizedEditor = React.memo<{ el: DocElement, printing: boolean }>(({ el, printing }) => {
+const CANVAS_WIDTH = 793;
+const CANVAS_HEIGHT = 1120;
+
+const MemoizedEditor = React.memo<{
+  el: DocElement;
+  modePrefix: 'screen' | 'print';
+  printing: boolean;
+  onSaveSelection: () => void;
+}>(({ el, modePrefix, printing, onSaveSelection }) => {
+    const handlePaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
+      if (printing) return;
+      e.preventDefault();
+      const htmlClip = e.clipboardData.getData('text/html');
+      const plainClip = e.clipboardData.getData('text/plain');
+      const safeHtml = htmlClip
+        ? sanitizeHtml(htmlClip)
+        : escapeHtmlText(plainClip).replace(/\r?\n/g, '<br>');
+      document.execCommand('insertHTML', false, safeHtml);
+      onSaveSelection();
+    };
     return (
         <div 
-            id={`editor-${el.id}`}
-            contentEditable="true"
+            id={`${modePrefix}-editor-${el.id}`}
+            contentEditable={!printing}
             suppressContentEditableWarning
+            onPaste={handlePaste}
+            onMouseUp={onSaveSelection}
+            onKeyUp={onSaveSelection}
             style={{ 
                 outline: 'none', 
                 userSelect: 'text',
                 WebkitUserSelect: 'text',
                 cursor: printing ? 'default' : 'text', 
                 pointerEvents: 'auto', 
-                minWidth: '100px', 
+                minWidth: '60px', 
                 minHeight: '24px', 
                 fontSize: '18px', 
                 fontFamily: 'Arial, sans-serif'
             }}
-            dangerouslySetInnerHTML={{ __html: el.content || 'Click to edit text' }}
+            dangerouslySetInnerHTML={{ __html: sanitizeHtml(el.content || 'Click to edit text') }}
         />
     );
-}, () => true); // NEVER re-render
+}, (prev, next) => prev.el.id === next.el.id && prev.modePrefix === next.modePrefix && prev.printing === next.printing);
 
 const DraggableElement: React.FC<{
     el: DocElement,
+    modePrefix: 'screen' | 'print',
+    scale: number,
     printing: boolean,
     selectedId: string | null,
     setSelectedId: (id: string | null) => void,
-    elements: DocElement[],
-    setElements: (els: DocElement[]) => void
-}> = ({ el, printing, selectedId, setSelectedId, elements, setElements }) => {
-    // Custom drag logic
+    setElements: React.Dispatch<React.SetStateAction<DocElement[]>>,
+    onSaveSelection: () => void
+}> = ({ el, modePrefix, scale, printing, selectedId, setSelectedId, setElements, onSaveSelection }) => {
     const isDragging = useRef(false);
+    const isResizing = useRef(false);
     const startPos = useRef({x: 0, y: 0});
     const currentPos = useRef({x: el.x, y: el.y});
+    const startSize = useRef({ w: 150, h: 150 });
+    const currentSize = useRef({ w: typeof el.width === 'number' ? el.width : 150, h: typeof el.height === 'number' ? el.height : 150 });
+
+    useEffect(() => {
+      currentPos.current = { x: el.x, y: el.y };
+    }, [el.x, el.y]);
+
+    const clampCoord = (val: number, maxVal: number) => Math.max(0, Math.min(maxVal, val));
 
     const handlePointerDown = (e: React.PointerEvent) => {
         if (printing) return;
+        e.stopPropagation();
         isDragging.current = true;
         startPos.current = { x: e.clientX, y: e.clientY };
         e.currentTarget.setPointerCapture(e.pointerId);
@@ -70,12 +104,16 @@ const DraggableElement: React.FC<{
 
     const handlePointerMove = (e: React.PointerEvent) => {
         if (!isDragging.current) return;
-        const dx = e.clientX - startPos.current.x;
-        const dy = e.clientY - startPos.current.y;
-        currentPos.current = { x: currentPos.current.x + dx, y: currentPos.current.y + dy };
+        const activeScale = scale > 0.05 ? scale : 1;
+        const dx = (e.clientX - startPos.current.x) / activeScale;
+        const dy = (e.clientY - startPos.current.y) / activeScale;
+        currentPos.current = {
+          x: clampCoord(Math.round(currentPos.current.x + dx), CANVAS_WIDTH - 32),
+          y: clampCoord(Math.round(currentPos.current.y + dy), CANVAS_HEIGHT - 24),
+        };
         startPos.current = { x: e.clientX, y: e.clientY };
         
-        const node = document.getElementById(`draggable-wrapper-${el.id}`);
+        const node = document.getElementById(`${modePrefix}-wrapper-${el.id}`);
         if (node) {
             node.style.left = `${currentPos.current.x}px`;
             node.style.top = `${currentPos.current.y}px`;
@@ -85,25 +123,69 @@ const DraggableElement: React.FC<{
     const handlePointerUp = (e: React.PointerEvent) => {
         if (!isDragging.current) return;
         isDragging.current = false;
-        e.currentTarget.releasePointerCapture(e.pointerId);
+        try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
         
-        const newElements = elements.map(e_inner => e_inner.id === el.id ? { ...e_inner, x: currentPos.current.x, y: currentPos.current.y } : e_inner);
-        setElements(newElements);
+        const finalPos = { ...currentPos.current };
+        setElements(prev => prev.map(e_inner => e_inner.id === el.id ? { ...e_inner, x: finalPos.x, y: finalPos.y } : e_inner));
+    };
+
+    const handleResizePointerDown = (e: React.PointerEvent) => {
+        if (printing) return;
+        e.stopPropagation();
+        isResizing.current = true;
+        startPos.current = { x: e.clientX, y: e.clientY };
+        const node = document.getElementById(`${modePrefix}-wrapper-${el.id}`);
+        const rectW = node ? node.offsetWidth : (typeof el.width === 'number' ? el.width : 150);
+        const rectH = node ? node.offsetHeight : (typeof el.height === 'number' ? el.height : 150);
+        startSize.current = { w: Math.max(40, rectW), h: Math.max(24, rectH) };
+        currentSize.current = { ...startSize.current };
+        e.currentTarget.setPointerCapture(e.pointerId);
+    };
+
+    const handleResizePointerMove = (e: React.PointerEvent) => {
+        if (!isResizing.current) return;
+        const activeScale = scale > 0.05 ? scale : 1;
+        const dx = (e.clientX - startPos.current.x) / activeScale;
+        const dy = (e.clientY - startPos.current.y) / activeScale;
+        let nextW = Math.max(40, Math.min(CANVAS_WIDTH - currentPos.current.x, Math.round(startSize.current.w + dx)));
+        let nextH = Math.max(24, Math.min(CANVAS_HEIGHT - currentPos.current.y, Math.round(startSize.current.h + dy)));
+        if (el.shape === 'circle') {
+          const sq = Math.max(40, Math.max(nextW, nextH));
+          const maxSq = Math.min(CANVAS_WIDTH - currentPos.current.x, CANVAS_HEIGHT - currentPos.current.y);
+          const clampedSq = Math.max(40, Math.min(maxSq, sq));
+          nextW = clampedSq;
+          nextH = clampedSq;
+        }
+        currentSize.current = { w: nextW, h: nextH };
+        const node = document.getElementById(`${modePrefix}-wrapper-${el.id}`);
+        if (node) {
+          node.style.width = `${nextW}px`;
+          node.style.height = `${nextH}px`;
+        }
+    };
+
+    const handleResizePointerUp = (e: React.PointerEvent) => {
+        if (!isResizing.current) return;
+        isResizing.current = false;
+        try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
+        const finalSize = { ...currentSize.current };
+        setElements(prev => prev.map(e_inner => e_inner.id === el.id ? { ...e_inner, width: finalSize.w, height: finalSize.h } : e_inner));
     };
 
     return (
         <div
-            id={`draggable-wrapper-${el.id}`}
+            id={`${modePrefix}-wrapper-${el.id}`}
             onClick={(e) => { e.stopPropagation(); if (el.type !== 'text') setSelectedId(el.id); }}
             onFocus={() => {
                 if (el.type === 'text') setSelectedId(el.id);
             }}
             onBlur={() => {
-                if (el.type === 'text') {
-                    const editorNode = document.getElementById(`editor-${el.id}`);
+                onSaveSelection();
+                if (el.type === 'text' && !printing) {
+                    const editorNode = document.getElementById(`${modePrefix}-editor-${el.id}`);
                     if (editorNode) {
-                        const newElements = elements.map(e_inner => e_inner.id === el.id ? { ...e_inner, content: editorNode.innerHTML } : e_inner);
-                        setElements(newElements);
+                        const html = sanitizeHtml(editorNode.innerHTML);
+                        setElements(prev => prev.map(e_inner => e_inner.id === el.id ? { ...e_inner, content: html } : e_inner));
                     }
                 }
             }}
@@ -114,18 +196,12 @@ const DraggableElement: React.FC<{
                 border: (!printing && selectedId === el.id) ? '2px dashed #3b82f6' : '2px solid transparent',
                 padding: el.type === 'image' ? '0' : '4px',
                 minWidth: '50px',
-                minHeight: '20px',
-                zIndex: selectedId === el.id ? 10 : 1,
-                resize: printing ? 'none' : 'both',
+                minHeight: '24px',
+                zIndex: selectedId === el.id ? 10 : 2,
                 overflow: el.type === 'image' ? 'hidden' : 'visible',
                 width: el.width || 'auto',
-                height: el.height || 'auto'
-            }}
-            onMouseUp={(e) => {
-                if (selectedId === el.id && !printing && !isDragging.current) {
-                    const newElements = elements.map(e_inner => e_inner.id === el.id ? { ...e_inner, width: e.currentTarget.style.width, height: e.currentTarget.style.height } : e_inner);
-                    setElements(newElements);
-                }
+                height: el.height || 'auto',
+                boxSizing: 'border-box',
             }}
         >
             {/* Drag Handle */}
@@ -134,6 +210,7 @@ const DraggableElement: React.FC<{
                     onPointerDown={handlePointerDown}
                     onPointerMove={handlePointerMove}
                     onPointerUp={handlePointerUp}
+                    onPointerCancel={handlePointerUp}
                     style={{ position: 'absolute', top: '-24px', left: '-2px', background: '#3b82f6', color: 'white', padding: '2px 8px', borderRadius: '4px 4px 0 0', display: 'flex', alignItems: 'center', gap: '4px', cursor: 'grab', fontSize: '12px', userSelect: 'none', zIndex: 20, touchAction: 'none' }}
                 >
                     <Move size={14} /> Drag
@@ -141,41 +218,89 @@ const DraggableElement: React.FC<{
             )}
 
             {el.type === 'text' ? (
-                <MemoizedEditor el={el} printing={printing} />
+                <MemoizedEditor el={el} modePrefix={modePrefix} printing={printing} onSaveSelection={onSaveSelection} />
             ) : (
                 <div style={{ width: '100%', height: '100%', borderRadius: el.shape === 'circle' ? '50%' : '0', overflow: 'hidden' }}>
                     <img src={el.src} style={{ width: '100%', height: '100%', objectFit: 'cover' }} draggable={false} />
                 </div>
             )}
             
-            {/* Custom visual indicator for resize corner */}
+            {/* Interactive Pointer/Touch Resize Corner */}
             {!printing && selectedId === el.id && (
-                <div style={{ position: 'absolute', bottom: 0, right: 0, width: '12px', height: '12px', background: '#3b82f6', pointerEvents: 'none', clipPath: 'polygon(100% 0, 0 100%, 100% 100%)' }}></div>
+                <div
+                  title="Drag to resize"
+                  onPointerDown={handleResizePointerDown}
+                  onPointerMove={handleResizePointerMove}
+                  onPointerUp={handleResizePointerUp}
+                  onPointerCancel={handleResizePointerUp}
+                  style={{ position: 'absolute', bottom: '-4px', right: '-4px', width: '18px', height: '18px', background: '#3b82f6', borderRadius: '3px', border: '2px solid white', cursor: 'nwse-resize', touchAction: 'none', zIndex: 25, boxShadow: '0 1px 4px rgba(0,0,0,0.3)' }}
+                />
             )}
         </div>
     );
 };
 
+const DOC_BUILDER_DRAFT_KEY = 'mnps_doc_builder_draft_v1';
+
 const DocumentBuilder: React.FC = () => {
   const [bgImage, setBgImage] = useState<string | null>(null);
-  const [elements, setElements] = useState<DocElement[]>([]);
+  const [elements, setElements] = useState<DocElement[]>(() => {
+    try {
+      const saved = localStorage.getItem(DOC_BUILDER_DRAFT_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch { /* ignore */ }
+    return [];
+  });
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
+  const savedRangeRef = useRef<Range | null>(null);
   const [isPrinting, setIsPrinting] = useState(false);
+  const [printBackground, setPrintBackground] = useState(false);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(DOC_BUILDER_DRAFT_KEY, JSON.stringify(elements));
+    } catch { /* ignore quota errors */ }
+  }, [elements]);
+
+  const saveCurrentSelection = () => {
+    const sel = window.getSelection();
+    if (sel && sel.rangeCount > 0) {
+      const range = sel.getRangeAt(0);
+      if (selectedId) {
+        const editorEl = document.getElementById(`screen-editor-${selectedId}`);
+        if (editorEl && editorEl.contains(range.commonAncestorContainer)) {
+          savedRangeRef.current = range.cloneRange();
+          return;
+        }
+      }
+      savedRangeRef.current = range.cloneRange();
+    }
+  };
   
   const [scale, setScale] = useState(1);
   useEffect(() => {
-    const handleResize = () => {
+    const updateScale = () => {
       if (containerRef.current) {
         const containerWidth = containerRef.current.clientWidth;
-        const newScale = Math.min(1, (containerWidth - 40) / 794);
-        setScale(newScale);
+        const rawScale = (containerWidth - 40) / CANVAS_WIDTH;
+        setScale(Math.max(0.25, Math.min(1, rawScale)));
       }
     };
-    handleResize();
-    window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
+    updateScale();
+    const ro = typeof ResizeObserver !== 'undefined' && containerRef.current
+      ? new ResizeObserver(updateScale)
+      : null;
+    if (ro && containerRef.current) ro.observe(containerRef.current);
+    window.addEventListener('resize', updateScale);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', updateScale);
+    };
   }, []);
 
   useEffect(() => {
@@ -269,8 +394,8 @@ const DocumentBuilder: React.FC = () => {
         quality: 0.75,
         maxChars: 130_000,
       });
-      setElements([...elements, {
-        id: Date.now().toString(),
+      setElements(prev => [...prev, {
+        id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         type: 'image',
         x: 100, y: 100,
         src: compressedSrc,
@@ -285,8 +410,8 @@ const DocumentBuilder: React.FC = () => {
   };
 
   const addText = () => {
-    setElements([...elements, {
-      id: Date.now().toString(),
+    setElements(prev => [...prev, {
+      id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       type: 'text',
       x: 100, y: 100,
       content: 'Click to edit text'
@@ -294,75 +419,122 @@ const DocumentBuilder: React.FC = () => {
   };
 
   const removeElement = (id: string) => {
-    setElements(elements.filter(el => el.id !== id));
+    setElements(prev => prev.filter(el => el.id !== id));
     if (selectedId === id) setSelectedId(null);
   };
 
   const execCmd = (cmd: string, value?: string) => {
-    document.execCommand(cmd, false, value);
     if (selectedId) {
-       const el = document.getElementById(`editor-${selectedId}`);
-       if (el) el.focus();
+      const el = document.getElementById(`screen-editor-${selectedId}`);
+      if (el) {
+        el.focus();
+        const sel = window.getSelection();
+        if (sel && savedRangeRef.current && el.contains(savedRangeRef.current.commonAncestorContainer)) {
+          sel.removeAllRanges();
+          sel.addRange(savedRangeRef.current);
+        }
+      }
+    }
+    document.execCommand(cmd, false, value);
+    saveCurrentSelection();
+    if (selectedId) {
+      const editorNode = document.getElementById(`screen-editor-${selectedId}`);
+      if (editorNode) {
+        const html = sanitizeHtml(editorNode.innerHTML);
+        setElements(prev => prev.map(item => item.id === selectedId ? { ...item, content: html } : item));
+      }
     }
   };
 
   const handlePrint = () => {
     setElements(prev => prev.map(el => {
       if (el.type !== 'text') return el;
-      const editorNode = document.getElementById(`editor-${el.id}`);
-      return editorNode ? { ...el, content: editorNode.innerHTML } : el;
+      const editorNode = document.getElementById(`screen-editor-${el.id}`);
+      return editorNode ? { ...el, content: sanitizeHtml(editorNode.innerHTML) } : el;
     }));
     setSelectedId(null);
     setIsPrinting(true);
-    setTimeout(() => {
-      window.print();
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
       setIsPrinting(false);
-    }, 500);
+    };
+    window.addEventListener('afterprint', cleanup, { once: true });
+    setTimeout(cleanup, 30000);
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        window.print();
+      });
+    });
   };
 
   const toggleShape = (id: string) => {
-    setElements(elements.map(el => el.id === id ? { ...el, shape: el.shape === 'circle' ? 'square' : 'circle' } : el));
+    setElements(prev => prev.map(el => {
+      if (el.id !== id) return el;
+      const nextShape = el.shape === 'circle' ? 'square' : 'circle';
+      if (nextShape === 'circle') {
+        const sq = Math.max(40, Math.min(Number(el.width) || 150, Number(el.height) || 150));
+        return { ...el, shape: nextShape, width: sq, height: sq };
+      }
+      return { ...el, shape: nextShape };
+    }));
   };
 
-  const renderCanvasContent = (printing: boolean) => (
-    <div 
-        ref={canvasRef}
-        className={printing ? "builder-canvas print-portal" : "builder-canvas"}
-        onClick={() => setSelectedId(null)}
-        style={{ 
-            width: '794px', 
-            height: '1123px', 
-            flexShrink: 0, background: bgImage ? (printing ? 'transparent' : `url(${bgImage}) center/cover no-repeat`) : 'white',
-            position: printing ? 'absolute' : 'relative',
-            left: 0,
-            top: 0,
-            transform: printing ? 'scale(1)' : `scale(${scale})`,
-            transformOrigin: 'top left',
-            boxShadow: printing ? 'none' : '0 10px 25px rgba(0,0,0,0.1)',
-            backgroundColor: printing ? 'transparent' : 'white',
-            zIndex: printing ? 999999 : 1
-        }}>
-        
-        {!printing && !bgImage && elements.length === 0 && (
-            <div style={{ position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%, -50%)', color: '#94a3b8', textAlign: 'center' }}>
-                <Upload size={48} style={{ opacity: 0.5, margin: '0 auto 16px auto' }} />
-                <p>Upload a background template<br/>or add text boxes to start.</p>
-            </div>
-        )}
+  const renderCanvasContent = (printing: boolean) => {
+    const modePrefix: 'screen' | 'print' = printing ? 'print' : 'screen';
+    const showBgImg = Boolean(bgImage) && (!printing || printBackground);
+    return (
+      <div 
+          ref={printing ? undefined : canvasRef}
+          className={printing ? "builder-canvas print-portal" : "builder-canvas"}
+          onClick={() => setSelectedId(null)}
+          style={{ 
+              width: `${CANVAS_WIDTH}px`, 
+              height: `${CANVAS_HEIGHT}px`, 
+              overflow: 'hidden',
+              flexShrink: 0,
+              position: printing ? 'absolute' : 'relative',
+              left: 0,
+              top: 0,
+              transform: printing ? 'scale(1)' : `scale(${scale})`,
+              transformOrigin: 'top left',
+              boxShadow: printing ? 'none' : '0 10px 25px rgba(0,0,0,0.1)',
+              backgroundColor: printing ? 'transparent' : 'white',
+              zIndex: printing ? 999999 : 1
+          }}>
 
-        {elements.map((el) => (
-            <DraggableElement 
-                key={el.id} 
-                el={el} 
-                printing={printing} 
-                selectedId={selectedId} 
-                setSelectedId={setSelectedId} 
-                elements={elements} 
-                setElements={setElements} 
+          {showBgImg && bgImage && (
+            <img
+              src={bgImage}
+              alt="Template Background"
+              style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover', zIndex: 0, pointerEvents: 'none' }}
             />
-        ))}
-    </div>
-  );
+          )}
+          
+          {!printing && !bgImage && elements.length === 0 && (
+              <div style={{ position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%, -50%)', color: '#94a3b8', textAlign: 'center', zIndex: 1 }}>
+                  <Upload size={48} style={{ opacity: 0.5, margin: '0 auto 16px auto' }} />
+                  <p>Upload a background template<br/>or add text boxes to start.</p>
+              </div>
+          )}
+
+          {elements.map((el) => (
+              <DraggableElement 
+                  key={`${modePrefix}-${el.id}`}
+                  el={el}
+                  modePrefix={modePrefix}
+                  scale={scale}
+                  printing={printing} 
+                  selectedId={selectedId} 
+                  setSelectedId={setSelectedId} 
+                  setElements={setElements} 
+                  onSaveSelection={saveCurrentSelection}
+              />
+          ))}
+      </div>
+    );
+  };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
@@ -371,7 +543,13 @@ const DocumentBuilder: React.FC = () => {
         <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', alignItems: 'center' }}>
           
           {bgImage ? (
-             <button className="btn-secondary" onClick={deleteTemplate} style={{ color: '#ef4444' }}><Trash2 size={18} /> Remove Template</button>
+             <>
+               <button className="btn-secondary" onClick={deleteTemplate} style={{ color: '#ef4444' }}><Trash2 size={18} /> Remove Template</button>
+               <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontSize: '0.85rem', fontWeight: 600, color: 'var(--text-main)', padding: '6px 10px', borderRadius: '8px', background: 'rgba(255,255,255,0.6)', border: '1px solid var(--glass-border)' }} title="Enable when printing onto blank paper; keep unchecked when printing over physical pre-printed forms">
+                 <input type="checkbox" checked={printBackground} onChange={e => setPrintBackground(e.target.checked)} />
+                 Print Template Image
+               </label>
+             </>
           ) : (
             <label className="btn-secondary" style={{ cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '8px' }}>
               <Upload size={18} /> Upload Template
@@ -385,6 +563,11 @@ const DocumentBuilder: React.FC = () => {
             <Image size={18} /> Add Image
             <input type="file" hidden accept="image/*" onChange={handleImageUpload} />
           </label>
+          {elements.length > 0 && (
+            <button type="button" className="btn-secondary" style={{ color: '#ef4444' }} onClick={() => { if (window.confirm('Clear all text boxes and images from canvas?')) { setElements([]); setSelectedId(null); } }}>
+              <Trash2 size={16} /> Clear Canvas
+            </button>
+          )}
         </div>
 
         <div style={{ display: 'flex', gap: '8px', alignItems: 'center', opacity: selectedId ? 1 : 0.3, pointerEvents: selectedId ? 'auto' : 'none', background: '#f8fafc', padding: '8px 12px', borderRadius: '8px', border: '1px solid #e2e8f0', flexWrap: 'wrap' }}>
@@ -433,7 +616,7 @@ const DocumentBuilder: React.FC = () => {
       </div>
 
       <div ref={containerRef} className="builder-container no-print" style={{ width: "100%", overflow: "hidden", display: "flex", background: "#f1f5f9", padding: "20px", borderRadius: "12px", justifyContent: "center" }}>
-            <div style={{ width: 794 * scale, height: 1123 * scale, position: "relative" }}>
+            <div style={{ width: 793 * scale, height: 1120 * scale, position: "relative" }}>
               {renderCanvasContent(false)}
             </div>
         </div>
@@ -441,7 +624,10 @@ const DocumentBuilder: React.FC = () => {
       {isPrinting && createPortal(renderCanvasContent(true), document.body)}
 
       <style dangerouslySetInnerHTML={{__html: `
-                  @media print {
+          @media screen {
+              .print-portal { display: none !important; }
+          }
+          @media print {
               body > :not(.print-portal) { display: none !important; }
               body { margin: 0; padding: 0; background: white; }
               .print-portal { 

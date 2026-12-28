@@ -15,7 +15,7 @@ import { dbNode as db } from './firebase-node.js';
 
 const SHARDED_CATEGORIES = new Set(['session', 'sender-key', 'sender-key-memory', 'lid-mapping']);
 const SHARD_COUNT = 16;
-const MAX_BUNDLE_PAYLOAD_CHARS = 700_000; // Safe margin under Firestore 1 MiB document limit
+const MAX_BUNDLE_PAYLOAD_CHARS = 620_000; // Safe UTF-8 margin under Firestore 1 MiB document limit
 
 const hashKeyId = (id: string): number => {
   let h = 0;
@@ -82,11 +82,14 @@ export const useFirebaseAuthState = async (sessionId: string) => {
 
   const enqueueWrite = (docId: string, task: () => Promise<void>) => {
     const prev = writeChains.get(docId) || Promise.resolve();
-    const next = prev.then(task, task).catch((err) => {
-      console.error(`Failed WhatsApp Firestore write for ${docId}:`, err);
-    });
-    writeChains.set(docId, next);
-    return track(next);
+    const run = prev.catch(() => {}).then(task);
+    writeChains.set(
+      docId,
+      run.catch((err) => {
+        console.error(`Failed WhatsApp Firestore write for ${docId}:`, err);
+      })
+    );
+    return track(run);
   };
 
   // Fetch only docs belonging to this sessionId via prefix range query
@@ -204,7 +207,7 @@ export const useFirebaseAuthState = async (sessionId: string) => {
       }
 
       const payloadStr = JSON.stringify(itemsObj);
-      if (payloadStr.length <= MAX_BUNDLE_PAYLOAD_CHARS || itemKeys.length <= 1) {
+      if (Buffer.byteLength(payloadStr, 'utf8') <= MAX_BUNDLE_PAYLOAD_CHARS || itemKeys.length <= 1) {
         await setDoc(docRef, {
           category,
           payload: payloadStr,
@@ -213,13 +216,16 @@ export const useFirebaseAuthState = async (sessionId: string) => {
         return;
       }
 
-      // Auto-split oversized bundle across overflow docs so Firestore 1 MiB doc cap is never hit
+      // Auto-split oversized bundle across overflow docs using accurate UTF-8 JSON byte sizes
       const overflowChunks: Record<string, string>[] = [];
       let currentChunk: Record<string, string> = {};
       let currentSize = 2;
       for (const keyId of itemKeys) {
         const serializedVal = itemsObj[keyId];
-        const entryCost = keyId.length + serializedVal.length + 12;
+        const entryCost =
+          Buffer.byteLength(JSON.stringify(keyId), 'utf8') +
+          Buffer.byteLength(JSON.stringify(serializedVal), 'utf8') +
+          2;
         if (Object.keys(currentChunk).length > 0 && currentSize + entryCost > MAX_BUNDLE_PAYLOAD_CHARS) {
           overflowChunks.push(currentChunk);
           currentChunk = {};
@@ -244,8 +250,21 @@ export const useFirebaseAuthState = async (sessionId: string) => {
       });
 
       const baseRoot = bundleDocId.replace(/__ov_?\d+.*$/, '');
+      const usedOvIndices = new Set<number>();
+      for (const existingDocId of bundleMeta.keys()) {
+        if (existingDocId.startsWith(`${baseRoot}__ov_`)) {
+          const suffixNum = Number(existingDocId.slice(`${baseRoot}__ov_`.length));
+          if (Number.isInteger(suffixNum) && suffixNum >= 1) usedOvIndices.add(suffixNum);
+        }
+      }
+      let nextOvIndex = 1;
       for (let i = 1; i < overflowChunks.length; i++) {
-        const partId = `${baseRoot}__ov_${i}`;
+        while (usedOvIndices.has(nextOvIndex) || `${baseRoot}__ov_${nextOvIndex}` === bundleDocId) {
+          nextOvIndex++;
+        }
+        const partId = `${baseRoot}__ov_${nextOvIndex}`;
+        usedOvIndices.add(nextOvIndex);
+        nextOvIndex++;
         const chunkObj = overflowChunks[i];
         const chunkIds = new Set(Object.keys(chunkObj));
         bundleMeta.set(partId, { category, ids: chunkIds });
@@ -262,7 +281,8 @@ export const useFirebaseAuthState = async (sessionId: string) => {
   // Auto-consolidate any old legacy fragmented docs into fast bundles cleanly once
   if (dirtyBundles.size > 0 && credsData?.me?.id) {
     track(
-      Promise.allSettled(Array.from(dirtyBundles).map((bId) => persistBundle(bId))).then(async () => {
+      Promise.allSettled(Array.from(dirtyBundles).map((bId) => persistBundle(bId))).then(async (results) => {
+        if (results.some((r) => r.status === 'rejected')) return;
         for (let i = 0; i < legacyRefsToCleanup.length; i += 400) {
           const batch = writeBatch(db);
           legacyRefsToCleanup.slice(i, i + 400).forEach((ref) => batch.delete(ref));
@@ -358,7 +378,11 @@ export const useFirebaseAuthState = async (sessionId: string) => {
               touchedBundles.add(bundleId);
             }
           }
-          await Promise.allSettled(Array.from(touchedBundles).map((bId) => persistBundle(bId)));
+          const results = await Promise.allSettled(Array.from(touchedBundles).map((bId) => persistBundle(bId)));
+          const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+          if (failed) {
+            throw failed.reason;
+          }
         },
       },
     },

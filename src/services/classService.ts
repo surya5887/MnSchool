@@ -96,7 +96,10 @@ export const addClass = async (data: Omit<ClassData, 'id'>) => {
 
 export const getClasses = async (sessionOverride?: string, forceRefresh = false): Promise<ClassData[]> => {
   try {
-    const activeSession = sessionOverride || await resolveActiveSession();
+    const activeSession =
+      sessionOverride === 'ALL'
+        ? null
+        : sessionOverride || (await resolveActiveSession());
     return await cachedFetch<ClassData[]>(
       getClassesCacheKey(activeSession),
       'classes',

@@ -31,10 +31,14 @@ try {
   db = getFirestore(app);
 }
 
-// Analytics is only available in browser environments
+// Analytics is only available in safe browser environments
 let analytics;
 if (typeof window !== "undefined") {
-  analytics = getAnalytics(app);
+  try {
+    analytics = getAnalytics(app);
+  } catch {
+    analytics = undefined;
+  }
 }
 
 export { db, analytics };

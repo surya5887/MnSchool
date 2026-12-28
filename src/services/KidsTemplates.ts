@@ -39,7 +39,9 @@ export interface KidsTemplateConfig {
   presets: KidsTemplatePreset[];
 }
 
-const uid = (prefix = 'it') => `${prefix}_${Math.random().toString(36).slice(2, 9)}`;
+let uidCounter = 0;
+const uid = (prefix = 'it') =>
+  `${prefix}_${Date.now().toString(36)}_${(++uidCounter).toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 
 const cloneItems = (items: KidsActivityItem[]): KidsActivityItem[] =>
   items.map((item, idx) => ({
@@ -167,6 +169,17 @@ export const KIDS_TEMPLATES: KidsTemplateConfig[] = [
           { id: 'gs8', svgKey: 'heart', text: 'Heart' },
           { id: 'gs9', svgKey: 'circle', text: 'Circle' },
           { id: 'gs10', svgKey: 'triangle', text: 'Triangle' },
+        ],
+      },
+      {
+        name: 'Fun & Fancy Shapes (Oval, Diamond, Heart, Arrow)',
+        instruction: 'Trace the dotted shapes carefully and write each shape name.',
+        config: { columns: 4, showLabels: true },
+        items: [
+          { id: 'gs11', svgKey: 'oval', text: 'Oval' },
+          { id: 'gs12', svgKey: 'diamond', text: 'Diamond' },
+          { id: 'gs13', svgKey: 'heart', text: 'Heart' },
+          { id: 'gs14', svgKey: 'arrow', text: 'Arrow' },
         ],
       },
     ],
@@ -551,6 +564,17 @@ export const KIDS_TEMPLATES: KidsTemplateConfig[] = [
           { id: 'is8', svgKey: 'tree', text: 'Tree', count: 4 },
         ],
       },
+      {
+        name: 'Fruit & Toy Hunt (Apple, Banana, Ball, Car)',
+        instruction: 'Find each fruit or toy hidden in the picture and write its count.',
+        config: { mazeSeed: 105 },
+        items: [
+          { id: 'is9', svgKey: 'apple', text: 'Apple', count: 4 },
+          { id: 'is10', svgKey: 'banana', text: 'Banana', count: 3 },
+          { id: 'is11', svgKey: 'ball', text: 'Ball', count: 3 },
+          { id: 'is12', svgKey: 'car', text: 'Car', count: 2 },
+        ],
+      },
     ],
   },
   {
@@ -837,6 +861,43 @@ export const KIDS_TEMPLATES: KidsTemplateConfig[] = [
               { svgKey: 'apple', text: 'Apple' },
               { svgKey: 'flower', text: 'Flower' },
               { svgKey: 'moon', text: 'Moon' },
+            ],
+          },
+        ],
+      },
+      {
+        name: 'Beginning Letters (D, M, T)',
+        instruction: 'Say each picture name aloud and circle the ones with the same starting sound.',
+        config: { showLabels: true, showCheckboxes: true },
+        items: [
+          {
+            id: 'bs6',
+            target: 'D',
+            subItems: [
+              { svgKey: 'dog', text: 'Dog' },
+              { svgKey: 'cat', text: 'Cat' },
+              { svgKey: 'diamond', text: 'Diamond' },
+              { svgKey: 'sun', text: 'Sun' },
+            ],
+          },
+          {
+            id: 'bs7',
+            target: 'M',
+            subItems: [
+              { svgKey: 'mango', text: 'Mango' },
+              { svgKey: 'moon', text: 'Moon' },
+              { svgKey: 'apple', text: 'Apple' },
+              { svgKey: 'ball', text: 'Ball' },
+            ],
+          },
+          {
+            id: 'bs8',
+            target: 'T',
+            subItems: [
+              { svgKey: 'tree', text: 'Tree' },
+              { svgKey: 'teacher', text: 'Teacher' },
+              { svgKey: 'fish', text: 'Fish' },
+              { svgKey: 'star', text: 'Star' },
             ],
           },
         ],
@@ -1658,7 +1719,6 @@ export const KIDS_TEMPLATES: KidsTemplateConfig[] = [
       {
         name: 'AB & ABC Visual Patterns',
         instruction: 'Look at the pattern and draw what comes next in the empty box.',
-        config: { sequenceRowCount: 3 },
         items: [
           // Row 1 (AB): Star, Circle, Star, Circle, Star, [?]
           { id: 'ab1', svgKey: 'star' },
@@ -1679,6 +1739,18 @@ export const KIDS_TEMPLATES: KidsTemplateConfig[] = [
           { id: 'ab10', svgKey: 'triangle' },
           { id: 'ab11', svgKey: 'square' },
           { id: 'ab12', isBlank: true },
+        ],
+      },
+      {
+        name: 'AAB Fruit Pattern (Apple, Apple, Banana)',
+        instruction: 'Follow the AAB fruit pattern and draw what comes next in the empty box.',
+        items: [
+          { id: 'ab13', svgKey: 'apple' },
+          { id: 'ab14', svgKey: 'apple' },
+          { id: 'ab15', svgKey: 'banana' },
+          { id: 'ab16', svgKey: 'apple' },
+          { id: 'ab17', svgKey: 'apple' },
+          { id: 'ab18', isBlank: true },
         ],
       },
     ],

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Outlet, NavLink, useNavigate, useLocation } from 'react-router-dom';
+import { Outlet, NavLink, Navigate, useNavigate, useLocation } from 'react-router-dom';
 import { LayoutDashboard, Briefcase, Users, LogOut, Bell, Settings, BookOpen, UserPlus, CalendarCheck, ShieldAlert, FileText, AlertTriangle, Bus, Clock, Library as LibraryIcon, Menu, X, User, Megaphone } from 'lucide-react'; 
 import { LiveClock } from './LiveClock';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -8,7 +8,7 @@ import { applySchoolBranding, DEFAULT_LOGO_URL } from '../lib/branding';
 import ProfileSidebar from './ProfileSidebar';
 import { runAutomatedBilling } from '../services/billingService';
 import { migrateMissingSessions } from '../services/migrationService';
-import { getAuditLogs, autoLog, cleanupExpiredAuditLogsOncePerDay } from '../services/auditService';
+import { getAuditLogs, autoLog, clearAuditCache, cleanupExpiredAuditLogsOncePerDay } from '../services/auditService';
 import { getStoredAuthUser } from '../services/authService';
 import { clearAllErpCache } from '../lib/erpCache';
 import { CheckCircle2, AlertCircle, RefreshCw } from 'lucide-react';
@@ -27,7 +27,13 @@ const Layout: React.FC = () => {
   useEffect(() => {
     setMobileMenuOpen(false);
   }, [location.pathname]);
-  const [activeSession, setActiveSession] = useState(localStorage.getItem('activeSession') || 'Loading...');
+  const [activeSession, setActiveSession] = useState(() => {
+    try {
+      return localStorage.getItem('activeSession') || '2026-2027';
+    } catch {
+      return '2026-2027';
+    }
+  });
   const [schoolSettings, setSchoolSettings] = useState<any>(null);
   const [billingNotification, setBillingNotification] = useState('');
   const [authUser, setAuthUser] = useState<any>(() => getStoredAuthUser());
@@ -47,8 +53,11 @@ const Layout: React.FC = () => {
       const currentSettings = schoolSettingsRef.current;
       let notifs = [];
       
-      // Check for Drafts
-      const draftStr = localStorage.getItem('admission_drafts');
+      // Check for Drafts (only show to roles that have Admission access)
+      let draftStr: string | null = null;
+      if (['Admin', 'Principal', 'Manager', 'Super Admin', 'Teacher'].includes(currentAuth.role)) {
+        try { draftStr = localStorage.getItem('admission_drafts'); } catch { draftStr = null; }
+      }
       if (draftStr && location.pathname !== '/admission') {
         try {
           const draftsObj = JSON.parse(draftStr);
@@ -191,10 +200,12 @@ const Layout: React.FC = () => {
         if (settings) { setSchoolSettings(settings); }
         if (settings && settings.activeSession) {
           setActiveSession(settings.activeSession);
-          localStorage.setItem('activeSession', settings.activeSession);
+          try { localStorage.setItem('activeSession', settings.activeSession); } catch { /* ignore */ }
           
           if (['Admin', 'Principal', 'Manager', 'Super Admin'].includes(authUser.role)) {
-            if (!settings.sessionMigrationDone && localStorage.getItem('session_migration_v1_done') !== 'true') {
+            let migrationDone = false;
+            try { migrationDone = localStorage.getItem('session_migration_v1_done') === 'true'; } catch { /* ignore */ }
+            if (!settings.sessionMigrationDone && !migrationDone) {
               const migratedCount = await migrateMissingSessions();
               if (migratedCount > 0) {
                 console.log(`Migrated ${migratedCount} entities to active session.`);
@@ -202,6 +213,7 @@ const Layout: React.FC = () => {
             }
             const count = await runAutomatedBilling();
             if (count > 0) {
+              window.dispatchEvent(new CustomEvent('billingCompleted', { detail: { count } }));
               setBillingNotification(`Auto-Billing: ${count} invoices generated.`);
               setTimeout(() => setBillingNotification(''), 5000);
             }
@@ -222,10 +234,21 @@ const Layout: React.FC = () => {
   }, [authUser.role]);
 
   const handleLogout = async () => {
-    await autoLog('User logged out', 'Success');
-    localStorage.removeItem('authUser');
-    sessionStorage.removeItem('authUser');
-    navigate('/login');
+    await autoLog('User logged out', 'Success').catch(() => {});
+    try {
+      (window as any).latestLocation = undefined;
+      localStorage.removeItem('authUser');
+      sessionStorage.removeItem('authUser');
+      localStorage.removeItem('mn_last_location');
+      localStorage.removeItem('mn_last_location_ts');
+      sessionStorage.removeItem('mn_client_info_cache');
+    } catch {
+      // ignore storage errors
+    }
+    clearAuditCache();
+    await clearAllErpCache().catch(() => {});
+    window.dispatchEvent(new Event('storage'));
+    navigate('/login', { replace: true });
   };
 
   const navLinkStyle = ({isActive}: {isActive: boolean}) => ({
@@ -246,6 +269,10 @@ const Layout: React.FC = () => {
 
 
   const role = authUser.role || '';
+
+  if (!authUser || !role) {
+    return <Navigate to="/login" replace />;
+  }
 
   return (
     <div className="app-container">
@@ -430,16 +457,16 @@ const Layout: React.FC = () => {
               <AnimatePresence>
                 {showNotifications && (
                   <>
-                    <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, zIndex: 998 }} onClick={() => setShowNotifications(false)}></div>
+                    <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, zIndex: 9990 }} onClick={() => setShowNotifications(false)}></div>
                     <motion.div 
                       initial={{ opacity: 0, y: 10, scale: 0.95 }} 
                       animate={{ opacity: 1, y: 0, scale: 1 }} 
                       exit={{ opacity: 0, y: 10, scale: 0.95 }}
                       style={{ 
-                        position: 'absolute', top: 'calc(100% + 12px)', right: 0, width: '340px', 
+                        position: 'absolute', top: 'calc(100% + 12px)', right: 0, width: 'min(340px, calc(100vw - 24px))', 
                         background: 'rgba(255, 255, 255, 0.95)', backdropFilter: 'blur(20px)',
                         borderRadius: '20px', boxShadow: '0 10px 40px rgba(0,0,0,0.15)', border: '1px solid var(--glass-border)',
-                        zIndex: 999, overflow: 'hidden', display: 'flex', flexDirection: 'column', maxHeight: '80vh'
+                        zIndex: 9991, overflow: 'hidden', display: 'flex', flexDirection: 'column', maxHeight: '80vh'
                       }}
                     >
                       <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--glass-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'rgba(99, 102, 241, 0.05)' }}>

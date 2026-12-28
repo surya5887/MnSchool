@@ -1,9 +1,11 @@
 import React from 'react';
 import type { PaperBlock } from '../services/examService';
 import KidsActivityRenderer from './BlockCanvas/KidsActivityRenderer';
+import { sanitizeHtml } from '../utils/htmlSanitizer';
 
 interface Props {
   blocks: PaperBlock[];
+  hideMarks?: boolean;
 }
 
 const parseInlineBoxes = (html: string) => {
@@ -20,14 +22,14 @@ const parseInlineBoxes = (html: string) => {
     });
 };
 
-const BlockPrintRenderer: React.FC<Props> = ({ blocks }) => {
+const BlockPrintRenderer: React.FC<Props> = ({ blocks, hideMarks = false }) => {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
       {blocks.map((block, idx) => {
         switch (block.type) {
           case 'kids_activity': {
             const kBlock = block as any;
-            return <KidsActivityRenderer key={kBlock.id} block={kBlock} />;
+            return <KidsActivityRenderer key={kBlock.id} block={kBlock} hideMarks={hideMarks} />;
           }
 
           case 'header':
@@ -70,8 +72,8 @@ const BlockPrintRenderer: React.FC<Props> = ({ blocks }) => {
           case 'text':
             return (
               <div key={idx} style={{ position: 'relative' }}>
-                <div dangerouslySetInnerHTML={{ __html: parseInlineBoxes(block.content.replace(/\n/g, '<br/>')) }} />
-                {block.showMarks && block.marks !== undefined && (
+                <div dangerouslySetInnerHTML={{ __html: parseInlineBoxes(sanitizeHtml(block.content || '').replace(/\n/g, '<br/>')) }} />
+                {!hideMarks && block.showMarks && block.marks !== undefined && (
                   <div style={{ position: 'absolute', right: 0, top: 0, fontWeight: 'bold' }}>
                     [{block.marks}]
                   </div>
@@ -82,7 +84,7 @@ const BlockPrintRenderer: React.FC<Props> = ({ blocks }) => {
           case 'mcq':
             return (
               <div key={idx} style={{ position: 'relative' }}>
-                <div dangerouslySetInnerHTML={{ __html: parseInlineBoxes(block.question.replace(/\n/g, '<br/>')) }} />
+                <div dangerouslySetInnerHTML={{ __html: parseInlineBoxes(sanitizeHtml(block.question || '').replace(/\n/g, '<br/>')) }} />
                 
                 {block.layout === 'inline' ? (
                   <div style={{ marginTop: '8px' }}>
@@ -107,7 +109,7 @@ const BlockPrintRenderer: React.FC<Props> = ({ blocks }) => {
                   </div>
                 )}
 
-                {(block.showBracket || block.showMarks) && (
+                {!hideMarks && (block.showBracket || block.showMarks) && (
                   <div style={{ position: 'absolute', right: 0, bottom: 0, fontWeight: 'bold', display: 'flex', gap: '8px' }}>
                     {block.showBracket && <span>[ &nbsp;&nbsp;&nbsp;&nbsp; ]</span>}
                     {block.showMarks && block.marks !== undefined && <span>[{block.marks}]</span>}
@@ -173,7 +175,7 @@ const BlockPrintRenderer: React.FC<Props> = ({ blocks }) => {
                               wordBreak: 'break-word',
                               overflowWrap: 'break-word'
                             }}>
-                              <div dangerouslySetInnerHTML={{ __html: cell.content?.replace(/\n/g, '<br/>') || '' }} />
+                              <div dangerouslySetInnerHTML={{ __html: sanitizeHtml(cell.content || '').replace(/\n/g, '<br/>') }} />
                             </TdOrTh>
                           );
                         })}
@@ -181,7 +183,7 @@ const BlockPrintRenderer: React.FC<Props> = ({ blocks }) => {
                     ))}
                   </tbody>
                 </table>
-                {block.showMarks && block.marks !== undefined && (
+                {!hideMarks && block.showMarks && block.marks !== undefined && (
                   <div style={{ position: 'absolute', right: 0, top: 0, fontWeight: 'bold' }}>
                     [{block.marks}]
                   </div>
@@ -211,10 +213,64 @@ const BlockPrintRenderer: React.FC<Props> = ({ blocks }) => {
                     </div>
                   ))}
                 </div>
-                {block.showMarks && block.marks !== undefined && (
+                {!hideMarks && block.showMarks && block.marks !== undefined && (
                   <div style={{ position: 'absolute', right: 0, top: 0, fontWeight: 'bold' }}>
                     [{block.marks}]
                   </div>
+                )}
+              </div>
+            );
+
+          case 'match': {
+            const leftCol = block.leftColumn || [];
+            const rightCol = block.rightColumn || [];
+            const pairCount = Math.max(leftCol.length, rightCol.length);
+            return (
+              <div key={idx} style={{ position: 'relative', margin: '12px 0' }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', paddingRight: !hideMarks && block.showMarks ? '48px' : undefined }}>
+                  {Array.from({ length: pairCount }).map((_, pIdx) => {
+                    const lItem = leftCol[pIdx];
+                    const rItem = rightCol[pIdx];
+                    return (
+                      <div key={pIdx} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '24px' }}>
+                        <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                            <span style={{ fontWeight: 'bold' }}>({pIdx + 1})</span>
+                            {lItem?.image && <img src={lItem.image} alt="" style={{ maxWidth: '72px', maxHeight: '72px', objectFit: 'contain' }} />}
+                            {lItem?.text && <span>{lItem.text}</span>}
+                          </div>
+                          {lItem && <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: '#000', flexShrink: 0 }} />}
+                        </div>
+                        <div style={{ width: '48px', flexShrink: 0 }} />
+                        <div style={{ flex: 1, display: 'flex', alignItems: 'center', gap: '8px' }}>
+                          {rItem && <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: '#000', flexShrink: 0 }} />}
+                          <span style={{ fontWeight: 'bold' }}>({String.fromCharCode(97 + pIdx)})</span>
+                          {rItem?.image && <img src={rItem.image} alt="" style={{ maxWidth: '72px', maxHeight: '72px', objectFit: 'contain' }} />}
+                          {rItem?.text && <span>{rItem.text}</span>}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+                {!hideMarks && block.showMarks && block.marks !== undefined && (
+                  <div style={{ position: 'absolute', right: 0, top: 0, fontWeight: 'bold' }}>
+                    [{block.marks}]
+                  </div>
+                )}
+              </div>
+            );
+          }
+
+          case 'marks_box':
+            return (
+              <div key={idx} style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: '8px', margin: '4px 0', fontWeight: 'bold' }}>
+                {block.text && (
+                  <span style={{ border: '1px solid #000', padding: '2px 8px', borderRadius: '4px', fontSize: '13px' }}>
+                    {block.text}
+                  </span>
+                )}
+                {!hideMarks && block.showMarks && block.marks !== undefined && (
+                  <span>[{block.marks}]</span>
                 )}
               </div>
             );
@@ -223,12 +279,17 @@ const BlockPrintRenderer: React.FC<Props> = ({ blocks }) => {
             return (
               <div key={idx} style={{ display: 'flex', gap: '40px', width: '100%', position: 'relative' }}>
                 <div style={{ flex: 1 }}>
-                  <BlockPrintRenderer blocks={block.leftBlocks || []} />
+                  <BlockPrintRenderer blocks={block.leftBlocks || []} hideMarks={hideMarks} />
                 </div>
                 <div style={{ width: '1px', background: '#ccc' }}></div>
                 <div style={{ flex: 1 }}>
-                  <BlockPrintRenderer blocks={block.rightBlocks || []} />
+                  <BlockPrintRenderer blocks={block.rightBlocks || []} hideMarks={hideMarks} />
                 </div>
+                {!hideMarks && block.showMarks && block.marks !== undefined && (
+                  <div style={{ position: 'absolute', right: 0, top: 0, fontWeight: 'bold' }}>
+                    [{block.marks}]
+                  </div>
+                )}
               </div>
             );
 
@@ -240,7 +301,7 @@ const BlockPrintRenderer: React.FC<Props> = ({ blocks }) => {
                     <span key={wIdx} style={{ fontWeight: 'bold' }}>{word}</span>
                   ))}
                 </div>
-                {block.showMarks && block.marks !== undefined && (
+                {!hideMarks && block.showMarks && block.marks !== undefined && (
                   <div style={{ position: 'absolute', right: 0, top: -20, fontWeight: 'bold' }}>
                     [{block.marks}]
                   </div>

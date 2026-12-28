@@ -1,9 +1,13 @@
 import { WA_SESSION_ID, WhatsAppSessionError, withWhatsAppSocket } from './_waClient.js';
+import { verifyErpAdmin } from './_waAuth.js';
 
 export const maxDuration = 60;
 
 export default async function handler(req: any, res: any) {
   if (req.method !== 'GET') return res.status(405).json({ error: 'Method Not Allowed' });
+
+  const admin = await verifyErpAdmin(req);
+  if (!admin) return res.status(401).json({ error: 'Unauthorized: Admin login required.' });
 
   try {
     const groups = await withWhatsAppSocket(
@@ -24,8 +28,27 @@ export default async function handler(req: any, res: any) {
         }
 
         const groupsRaw = await sock.groupFetchAllParticipating();
-        const groupsMap = groupsRaw as Record<string, any>;
+        const groupsMap = (groupsRaw && typeof groupsRaw === 'object' ? groupsRaw : {}) as Record<string, any>;
         const list: any[] = [];
+
+        // Fetch missing parent communities once outside the group loop
+        const missingParents = new Set<string>();
+        for (const grp of Object.values(groupsMap)) {
+          if (grp?.linkedParent && !groupsMap[grp.linkedParent]) {
+            missingParents.add(grp.linkedParent);
+          }
+        }
+        if (missingParents.size > 0) {
+          await Promise.all(
+            Array.from(missingParents).map(async (pId) => {
+              try {
+                groupsMap[pId] = await sock.groupMetadata(pId);
+              } catch {
+                // ignore lookup failures
+              }
+            })
+          );
+        }
 
         for (const g of Object.values(groupsMap)) {
           let iAmAdmin = false;
@@ -74,20 +97,14 @@ export default async function handler(req: any, res: any) {
           }
 
           if (!iAmAdmin && g.linkedParent && (myId || myLid)) {
-            let parent = groupsMap[g.linkedParent];
-            if (!parent) {
-              try {
-                parent = await sock.groupMetadata(g.linkedParent);
-              } catch {
-                // ignore parent metadata lookup failures
-              }
-            }
+            const parent = groupsMap[g.linkedParent];
             if (parent) {
               iAmAdmin = checkAdminAndFound(parent.participants) || checkOwner(parent.owner);
             }
           }
 
-          if (!iAmAdmin && !meFoundInParticipants) {
+          // Only treat as writable fallback if the group is NOT announce-only
+          if (!iAmAdmin && !meFoundInParticipants && !g.announce) {
             iAmAdmin = true;
           }
 

@@ -81,20 +81,21 @@ const InstallPrompt: React.FC = () => {
             borderRadius: '16px',
             display: 'flex',
             alignItems: 'center',
-            gap: '12px',
+            flexWrap: 'wrap',
+            gap: '10px',
             boxShadow: '0 10px 40px rgba(0,0,0,0.15)',
             zIndex: 9999,
             maxWidth: '400px'
           }}
         >
-          <img src={schoolSettings?.logoUrl || DEFAULT_LOGO_URL} alt="Logo" style={{ width: '40px', height: '40px', borderRadius: '50%', objectFit: 'contain' }} />
-          <div style={{ flex: 1 }}>
+          <img src={schoolSettings?.logoUrl || DEFAULT_LOGO_URL} alt="Logo" style={{ width: '40px', height: '40px', borderRadius: '50%', objectFit: 'contain', flexShrink: 0 }} />
+          <div style={{ flex: 1, minWidth: '140px' }}>
             <h4 style={{ margin: '0 0 2px 0', fontSize: '0.95rem', color: 'var(--text-main)', fontWeight: 600 }}>
               {schoolSettings?.schoolName ? `Install ${schoolSettings.schoolName}` : 'Install App'}
             </h4>
             <p style={{ margin: 0, fontSize: '0.8rem', color: 'var(--text-muted)' }}>Get the app for a faster experience.</p>
           </div>
-          <button onClick={handleInstall} className="btn-primary" style={{ padding: '6px 14px', fontSize: '0.85rem' }}>
+          <button onClick={handleInstall} className="btn-primary" style={{ padding: '6px 14px', fontSize: '0.85rem', width: 'auto' }}>
             <Download size={14} /> Install
           </button>
           <button onClick={handleDismiss} style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: '4px' }}>

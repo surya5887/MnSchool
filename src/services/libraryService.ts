@@ -3,6 +3,7 @@ import { db } from '../lib/firebase';
 import { addTransaction } from './financeService';
 import { bumpSyncVersion, cachedFetch, invalidateCachePrefix } from '../lib/erpCache';
 import { resolveActiveSession } from './settingsService';
+import { autoLog } from './auditService';
 
 export interface BookData {
   id?: string;
@@ -77,6 +78,7 @@ export const addBook = async (data: Omit<BookData, 'id'>) => {
   const docRef = await addDoc(collection(db, 'library_books'), payload);
   await invalidateCachePrefix('library:');
   await bumpSyncVersion('library');
+  await autoLog(`Added library book: ${payload.title} (${payload.bookId})`).catch(() => {});
   return docRef.id;
 };
 
@@ -97,12 +99,14 @@ export const updateBook = async (id: string, data: Partial<BookData>) => {
   await updateDoc(doc(db, 'library_books', id), cleanLibWrite(data));
   await invalidateCachePrefix('library:');
   await bumpSyncVersion('library');
+  await autoLog(`Updated library book ${data.title || data.bookId || id}`).catch(() => {});
 };
 
 export const deleteBook = async (id: string) => {
   await deleteDoc(doc(db, 'library_books', id));
   await invalidateCachePrefix('library:');
   await bumpSyncVersion('library');
+  await autoLog(`Deleted library book #${id.slice(-6)}`).catch(() => {});
 };
 
 // ----------------- EXTERNAL MEMBERS -----------------
@@ -111,21 +115,51 @@ export const addExternalMember = async (data: Omit<ExternalMemberData, 'id'>, re
   const activeSession = await resolveActiveSession();
   const payload = cleanLibWrite(activeSession && !data.session ? { ...data, session: activeSession } : { ...data });
   const docRef = await addDoc(collection(db, 'library_external_members'), payload);
+  try {
+    if (registrationFee > 0) {
+      await addTransaction({
+        type: 'Income',
+        category: 'Library Membership',
+        amount: registrationFee,
+        date: new Date().toISOString(),
+        description: `Membership fee for ${payload.name} (${payload.memberId})`,
+        paymentMethod: 'Cash',
+        referenceId: docRef.id
+      });
+    }
+  } catch (txnErr) {
+    await deleteDoc(doc(db, 'library_external_members', docRef.id)).catch(() => {});
+    throw txnErr;
+  }
   await invalidateCachePrefix('library:');
   await bumpSyncVersion('library');
+  await autoLog(`Registered external library member: ${payload.name} (${payload.memberId})`).catch(() => {});
+  return docRef.id;
+};
 
-  if (registrationFee > 0) {
+export const updateExternalMember = async (id: string, data: Partial<ExternalMemberData>, renewalFee = 0) => {
+  await updateDoc(doc(db, 'library_external_members', id), cleanLibWrite(data));
+  if (renewalFee > 0) {
     await addTransaction({
       type: 'Income',
       category: 'Library Membership',
-      amount: registrationFee,
+      amount: renewalFee,
       date: new Date().toISOString(),
-      description: `Membership fee for ${payload.name} (${payload.memberId})`,
+      description: `Membership renewal for ${data.name || id} (${data.memberId || id})`,
       paymentMethod: 'Cash',
-      referenceId: docRef.id
+      referenceId: id,
     });
   }
-  return docRef.id;
+  await invalidateCachePrefix('library:');
+  await bumpSyncVersion('library');
+  await autoLog(`Updated external library member: ${data.name || id}`).catch(() => {});
+};
+
+export const deleteExternalMember = async (id: string) => {
+  await deleteDoc(doc(db, 'library_external_members', id));
+  await invalidateCachePrefix('library:');
+  await bumpSyncVersion('library');
+  await autoLog(`Deleted external library member #${id.slice(-6)}`).catch(() => {});
 };
 
 export const getExternalMembers = async (forceRefresh = false): Promise<ExternalMemberData[]> => {
@@ -166,10 +200,16 @@ export const issueBook = async (data: Omit<CirculationLogData, 'id'>) => {
 
   await invalidateCachePrefix('library:');
   await bumpSyncVersion('library');
+  await autoLog(`Issued library book "${payload.bookTitle}" to ${payload.memberName}`).catch(() => {});
   return circRef.id;
 };
 
-export const returnBook = async (circulationId: string, bookId: string, fineAmount: number) => {
+export const returnBook = async (
+  circulationId: string,
+  bookId: string,
+  fineAmount: number,
+  fineMode: 'cash' | 'student_charge' = 'cash'
+) => {
   const circRef = doc(db, 'library_circulation', circulationId);
   const bookRef = doc(db, 'library_books', bookId);
   const safeFine = Math.max(0, Math.round((Number(fineAmount) || 0) * 100) / 100);
@@ -204,17 +244,37 @@ export const returnBook = async (circulationId: string, bookId: string, fineAmou
 
   await invalidateCachePrefix('library:');
   await bumpSyncVersion('library');
+  await autoLog(`Returned library book "${txResult.bookTitle}" (Fine: ₹${safeFine})`).catch(() => {});
 
   if (safeFine > 0) {
-    await addTransaction({
-      type: 'Income',
-      category: 'Library Fine',
-      amount: safeFine,
-      date: new Date().toISOString(),
-      description: `Late return fine for book ${txResult.bookTitle}`,
-      paymentMethod: 'Cash',
-      referenceId: txResult.memberId
-    });
+    const isInternalStudent = txResult.memberType === 'Internal' && Boolean(txResult.memberId);
+    const activeSession = await resolveActiveSession();
+    const txnSession = txResult.session || activeSession || undefined;
+    if (fineMode === 'student_charge' && isInternalStudent) {
+      await addTransaction({
+        type: 'Charge',
+        category: 'Library Fine',
+        amount: safeFine,
+        date: new Date().toISOString(),
+        description: `Late return fine for book ${txResult.bookTitle}`,
+        studentId: txResult.memberId,
+        chargeType: 'Library Fine',
+        referenceId: txResult.memberId,
+        ...(txnSession ? { session: txnSession } : {}),
+      });
+    } else {
+      await addTransaction({
+        type: 'Income',
+        category: 'Library Fine',
+        amount: safeFine,
+        date: new Date().toISOString(),
+        description: `Late return fine for book ${txResult.bookTitle}`,
+        paymentMethod: 'Cash',
+        ...(isInternalStudent ? { studentId: txResult.memberId } : {}),
+        referenceId: txResult.memberId,
+        ...(txnSession ? { session: txnSession } : {}),
+      });
+    }
   }
 };
 

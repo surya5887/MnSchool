@@ -1,5 +1,8 @@
 import React, { useState, useEffect } from 'react';
+import toast from 'react-hot-toast';
 import { getSchoolSettings, resolveActiveSession, type SchoolSettingsData } from '../services/settingsService';
+import { formatDOBDisplay, dobToWords } from '../utils/dateUtils';
+import { resolveClassSubjects, findStudentClass } from '../utils/subjectUtils';
 import type { StudentData } from '../services/studentService';
 import { getExamMarksByStudentIds, batchSaveExamMarks, type ExamMarkData } from '../services/examService';
 import { getAllReportCardMeta, getReportCardMetaByStudent, batchSaveReportCardMeta, type ReportCardMetaData } from '../services/reportCardService';
@@ -15,13 +18,26 @@ interface ReportCardProps {
   onClose: () => void;
 }
 
+const getTieredRemark = (hasAnyMarks: boolean, grandTotal: number, possibleTotal: number): string => {
+  if (!hasAnyMarks || possibleTotal <= 0) return '';
+  const pct = (grandTotal / possibleTotal) * 100;
+  if (pct >= 90) return 'OUTSTANDING';
+  if (pct >= 80) return 'EXCELLENT';
+  if (pct >= 65) return 'VERY GOOD';
+  if (pct >= 50) return 'GOOD';
+  if (pct >= 33) return 'SATISFACTORY - CAN DO BETTER';
+  return 'NEEDS IMPROVEMENT';
+};
+
+const roundMark = (n: number) => Math.round((Number(n) || 0) * 100) / 100;
+
 const ReportCardPrintView: React.FC<ReportCardProps> = ({ students, classes, className, onClose }) => {
   const [settings, setSettings] = useState<SchoolSettingsData | null>(null);
   const [marks, setMarks] = useState<ExamMarkData[]>([]);
   const [meta, setMeta] = useState<ReportCardMetaData[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [printMode, setPrintMode] = useState<'both' | 'front' | 'back'>('both');
+  const [activePrintFace, setActivePrintFace] = useState<'both' | 'front' | 'back' | null>(null);
 
   const getCurrentSession = () => {
     const now = new Date();
@@ -42,16 +58,16 @@ const ReportCardPrintView: React.FC<ReportCardProps> = ({ students, classes, cla
 
   const fetchData = async () => {
     setLoading(true);
-    const set = await getSchoolSettings();
-    if (set) setSettings(set);
-    const activeSession =
-      set?.activeSession ||
-      students[0]?.session ||
-      (await resolveActiveSession()) ||
-      session;
-    setResolvedSession(activeSession);
-
     try {
+      const set = await getSchoolSettings();
+      if (set) setSettings(set);
+      const activeSession =
+        set?.activeSession ||
+        students[0]?.session ||
+        (await resolveActiveSession()) ||
+        session;
+      setResolvedSession(activeSession);
+
       const targetIds = students.map(s => s.id!).filter(Boolean);
       let [allMarks, allMeta] = await Promise.all([
         getExamMarksByStudentIds(targetIds),
@@ -67,9 +83,7 @@ const ReportCardPrintView: React.FC<ReportCardProps> = ({ students, classes, cla
       
       const pairKeys = new Map<string, { classId: string; sectionId: string }>();
       students.forEach(s => {
-        const matchedClassId =
-          classes.find(c => c.id === s.classId || (c.className && s.classId && c.className.trim().toLowerCase() === s.classId.trim().toLowerCase()))?.id ||
-          s.classId;
+        const matchedClassId = findStudentClass(s, classes, className)?.id || s.classId;
         if (matchedClassId && s.sectionId) {
           pairKeys.set(`${matchedClassId}|||${s.sectionId}`, { classId: matchedClassId, sectionId: s.sectionId });
         }
@@ -88,19 +102,8 @@ const ReportCardPrintView: React.FC<ReportCardProps> = ({ students, classes, cla
       const newLocalMeta: typeof localMeta = {};
 
       students.forEach(student => {
-        const studentClass =
-          classes.find(c => c.id === student.classId) ||
-          classes.find(c => className && c.className === className) ||
-          classes.find(c => c.className === student.classId);
-        const rawSubs = studentClass?.subjects as any;
-        let subjects: string[] = Array.isArray(rawSubs)
-          ? rawSubs
-          : typeof rawSubs === 'string'
-            ? rawSubs.split(',').map((s: string) => s.trim()).filter(Boolean)
-            : [];
-        if (subjects.length === 0) {
-          subjects = ['English', 'Hindi', 'Mathematics', 'Science', 'Social Science', 'Computer'];
-        }
+        const studentClass = findStudentClass(student, classes, className);
+        const subjects = resolveClassSubjects(studentClass?.subjects);
         const allowUntagged = !(student.sessionHistory && student.sessionHistory.length > 0);
         const matchesSession = (m: ExamMarkData) =>
           !activeSession || m.session === activeSession || (!m.session && allowUntagged);
@@ -120,13 +123,16 @@ const ReportCardPrintView: React.FC<ReportCardProps> = ({ students, classes, cla
         const m = allMeta.find(x => x.studentId === student.id);
         const todayStr = new Date().toLocaleDateString('en-IN').replace(/\//g, '-');
         
-        // Auto Attendance logic
+        // Auto Attendance logic: count only explicitly marked Present / Absent days (exclude Unmarked & Holiday)
         const resolvedAttClassId = studentClass?.id || student.classId;
-        const studentAtt = allAtt.filter(r =>
-          (r.classId === resolvedAttClassId || r.classId === student.classId) &&
-          r.sectionId === student.sectionId &&
-          r.records?.[student.id!] !== undefined
-        );
+        const studentAtt = allAtt.filter(r => {
+          const st = r.records?.[student.id!];
+          return (
+            (r.classId === resolvedAttClassId || r.classId === student.classId) &&
+            (r.sectionId || '').trim().toLowerCase() === (student.sectionId || '').trim().toLowerCase() &&
+            (st === 'Present' || st === 'Absent')
+          );
+        });
         const totalDays = studentAtt.length;
         const presentDays = studentAtt.filter(r => r.records?.[student.id!] === 'Present').length;
         const autoAttendance = totalDays > 0 ? `${presentDays}/${totalDays}` : '';
@@ -135,9 +141,9 @@ const ReportCardPrintView: React.FC<ReportCardProps> = ({ students, classes, cla
           work: m?.workEducation || 'A',
           art: m?.artEducation || 'A',
           health: m?.healthEducation || 'A',
-          remarks: m?.teacherRemarks || '', // We will auto-fill in render if empty
+          remarks: m?.teacherRemarks || '',
           date: m?.issueDate || todayStr,
-          attendance: m?.attendance || autoAttendance
+          attendance: m?.attendance || autoAttendance || ''
         };
       });
 
@@ -145,6 +151,7 @@ const ReportCardPrintView: React.FC<ReportCardProps> = ({ students, classes, cla
       setLocalMeta(newLocalMeta);
     } catch (err) {
       console.error(err);
+      toast.error('Failed to load report card data.');
     } finally {
       setLoading(false);
     }
@@ -164,66 +171,83 @@ const ReportCardPrintView: React.FC<ReportCardProps> = ({ students, classes, cla
   };
 
   const handleSaveAndPrint = async (mode: 'both' | 'front' | 'back') => {
-    setPrintMode(mode);
+    setActivePrintFace(mode);
     setSaving(true);
     try {
+      const targetSession = resolvedSession || session;
       const marksToSave: ExamMarkData[] = [];
       const metaToSave: ReportCardMetaData[] = [];
       for (const student of students) {
-        const studentClass =
-          classes.find(c => c.id === student.classId) ||
-          classes.find(c => className && c.className === className) ||
-          classes.find(c => c.className === student.classId);
-        const rawSubs = studentClass?.subjects as any;
-        let subjects: string[] = Array.isArray(rawSubs)
-          ? rawSubs
-          : typeof rawSubs === 'string'
-            ? rawSubs.split(',').map((s: string) => s.trim()).filter(Boolean)
-            : [];
-        if (subjects.length === 0) {
-          subjects = ['English', 'Hindi', 'Mathematics', 'Science', 'Social Science', 'Computer'];
-        }
-        const targetSession = resolvedSession || session;
+        const studentClass = findStudentClass(student, classes, className);
+        const subjects = resolveClassSubjects(studentClass?.subjects);
+        const allowUntagged = !(student.sessionHistory && student.sessionHistory.length > 0);
+        const matchesSession = (m: ExamMarkData) =>
+          !targetSession || m.session === targetSession || (!m.session && allowUntagged);
 
         for (const subj of subjects) {
           const key = `${student.id}_${subj}`;
           const m = localMarks[key];
           if (m) {
-            marksToSave.push({
-              studentId: student.id as string,
-              examTerm: 'Half Yearly Exam',
-              subject: subj,
-              theoryMarks: m.halfYearlyTerm,
-              practicalMarks: m.halfYearlyPeriodic,
-              session: targetSession
-            });
-            marksToSave.push({
-              studentId: student.id as string,
-              examTerm: 'Annual Exam',
-              subject: subj,
-              theoryMarks: m.annualTerm,
-              practicalMarks: m.annualPeriodic,
-              session: targetSession
-            });
+            const existingHy = marks.find(x => x.studentId === student.id && x.examTerm === 'Half Yearly Exam' && x.subject === subj && matchesSession(x));
+            if (m.halfYearlyTerm > 0 || m.halfYearlyPeriodic > 0 || existingHy) {
+              marksToSave.push({
+                studentId: student.id as string,
+                examTerm: 'Half Yearly Exam',
+                subject: subj,
+                theoryMarks: m.halfYearlyTerm,
+                practicalMarks: m.halfYearlyPeriodic,
+                session: targetSession
+              });
+            }
+            const existingAn = marks.find(x => x.studentId === student.id && x.examTerm === 'Annual Exam' && x.subject === subj && matchesSession(x));
+            if (m.annualTerm > 0 || m.annualPeriodic > 0 || existingAn) {
+              marksToSave.push({
+                studentId: student.id as string,
+                examTerm: 'Annual Exam',
+                subject: subj,
+                theoryMarks: m.annualTerm,
+                practicalMarks: m.annualPeriodic,
+                session: targetSession
+              });
+            }
           }
         }
 
+        const hasAnnual = subjects.some(subj => {
+          const mk = localMarks[`${student.id}_${subj}`];
+          return mk && (mk.annualPeriodic > 0 || mk.annualTerm > 0);
+        });
+        const hasHalfYearly = subjects.some(subj => {
+          const mk = localMarks[`${student.id}_${subj}`];
+          return mk && (mk.halfYearlyPeriodic > 0 || mk.halfYearlyTerm > 0);
+        });
+        const hasMarks = hasAnnual || hasHalfYearly;
+        const hasBoth = hasAnnual && hasHalfYearly;
+
         const mt = localMeta[student.id!];
-        if (mt) {
+        const existingMetaRecord = meta.find(x => x.studentId === student.id);
+        const hasCustomMeta = Boolean(mt && (mt.remarks || mt.attendance || mt.work !== 'A' || mt.art !== 'A' || mt.health !== 'A'));
+        if (mt && (hasMarks || existingMetaRecord || hasCustomMeta)) {
           let finalRemarks = mt.remarks;
-          if (!finalRemarks) {
+          if (!finalRemarks && hasMarks) {
             let grandTotal = 0;
             let possibleTotal = 0;
             subjects.forEach(subj => {
-              const k = `${student.id}_${subj}`;
-              const mk = localMarks[k];
+              const mk = localMarks[`${student.id}_${subj}`];
               if (mk) {
-                grandTotal += mk.halfYearlyPeriodic + mk.halfYearlyTerm + mk.annualPeriodic + mk.annualTerm;
-                possibleTotal += 200;
+                if (hasBoth) {
+                  grandTotal += mk.halfYearlyPeriodic + mk.halfYearlyTerm + mk.annualPeriodic + mk.annualTerm;
+                  possibleTotal += 200;
+                } else if (hasAnnual) {
+                  grandTotal += mk.annualPeriodic + mk.annualTerm;
+                  possibleTotal += 100;
+                } else if (hasHalfYearly) {
+                  grandTotal += mk.halfYearlyPeriodic + mk.halfYearlyTerm;
+                  possibleTotal += 100;
+                }
               }
             });
-            const isPass = possibleTotal > 0 && ((grandTotal / possibleTotal) * 100) >= 33;
-            finalRemarks = isPass ? 'EXCELLENT' : 'NEEDS IMPROVEMENT';
+            finalRemarks = getTieredRemark(hasMarks, grandTotal, possibleTotal);
           }
           metaToSave.push({
             studentId: student.id as string,
@@ -239,72 +263,47 @@ const ReportCardPrintView: React.FC<ReportCardProps> = ({ students, classes, cla
       }
 
       const [savedMarks, savedMeta] = await Promise.all([
-        batchSaveExamMarks(marksToSave, marks, resolvedSession || session),
-        batchSaveReportCardMeta(metaToSave, meta),
+        marksToSave.length > 0 ? batchSaveExamMarks(marksToSave, marks, targetSession) : Promise.resolve(marks),
+        metaToSave.length > 0 ? batchSaveReportCardMeta(metaToSave, meta) : Promise.resolve(meta),
       ]);
       setMarks(savedMarks);
       setMeta(savedMeta);
 
-      setTimeout(() => {
-        window.print();
-        setSaving(false);
-      }, 50);
+      let cleaned = false;
+      const cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
+        setActivePrintFace(null);
+      };
+      window.addEventListener('afterprint', cleanup, { once: true });
+      setTimeout(cleanup, 30000);
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          window.print();
+          setSaving(false);
+        });
+      });
 
     } catch (err) {
       console.error(err);
-      alert('Error saving data.');
+      toast.error('Error saving data.');
+      setActivePrintFace(null);
       setSaving(false);
     }
   };
 
-  const formatDOB = (dobStr?: string) => {
-    if (!dobStr) return '-';
-    const parts = dobStr.split('-');
-    if (parts.length === 3 && parseInt(parts[0], 10) > 1000) {
-      return `${parts[2]}/${parts[1]}/${parts[0]}`;
-    }
-    return dobStr.replace(/-/g, '/');
-  };
-
-  const dobToWords = (dobStr?: string) => {
-    if (!dobStr) return '-';
-    let year = 0, month = 0, day = 0;
-    const parts = dobStr.split('-');
-    if (parts.length === 3) {
-      if (parseInt(parts[0], 10) > 1000) { year = parseInt(parts[0], 10); month = parseInt(parts[1], 10); day = parseInt(parts[2], 10); }
-      else { day = parseInt(parts[0], 10); month = parseInt(parts[1], 10); year = parseInt(parts[2], 10); }
-    } else if (dobStr.includes('/')) {
-      const p2 = dobStr.split('/');
-      if (p2.length === 3) { day = parseInt(p2[0], 10); month = parseInt(p2[1], 10); year = parseInt(p2[2], 10); }
-    }
-    if (!year || !month || !day) return dobStr;
-    const days = ['First', 'Second', 'Third', 'Fourth', 'Fifth', 'Sixth', 'Seventh', 'Eighth', 'Ninth', 'Tenth', 'Eleventh', 'Twelfth', 'Thirteenth', 'Fourteenth', 'Fifteenth', 'Sixteenth', 'Seventeenth', 'Eighteenth', 'Nineteenth', 'Twentieth', 'Twenty First', 'Twenty Second', 'Twenty Third', 'Twenty Fourth', 'Twenty Fifth', 'Twenty Sixth', 'Twenty Seventh', 'Twenty Eighth', 'Twenty Ninth', 'Thirty', 'Thirty First'];
-    const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-    const units = ['','One','Two','Three','Four','Five','Six','Seven','Eight','Nine'];
-    const teens = ['Ten','Eleven','Twelve','Thirteen','Fourteen','Fifteen','Sixteen','Seventeen','Eighteen','Nineteen'];
-    const tens = ['','','Twenty','Thirty','Forty','Fifty'];
-    let yearStr = '';
-    if (year >= 2000 && year < 2100) {
-      yearStr = 'Two Thousand ';
-      const lastTwo = year % 100;
-      if (lastTwo > 0 && lastTwo < 10) yearStr += units[lastTwo];
-      else if (lastTwo >= 10 && lastTwo < 20) yearStr += teens[lastTwo - 10];
-      else if (lastTwo >= 20) yearStr += tens[Math.floor(lastTwo / 10)] + (lastTwo % 10 !== 0 ? ' ' + units[lastTwo % 10] : '');
-    } else { yearStr = year.toString(); }
-    const dayStr = (day >= 1 && day <= 31) ? days[day - 1] : day.toString();
-    const monthStr = (month >= 1 && month <= 12) ? months[month - 1] : month.toString();
-    return `${dayStr} ${monthStr} ${yearStr.trim()}`;
-  };
-
   if (loading) return (
     <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(229, 231, 235, 0.8)', backdropFilter: 'blur(10px)', zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-      <div style={{ background: 'white', padding: '40px 60px', borderRadius: '24px', boxShadow: '0 20px 40px rgba(0,0,0,0.1)', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '20px', minWidth: '350px' }}>
-         <img src={settings?.logoUrl || "/images/logo_circular.png"} alt="Logo" style={{ width: '80px', height: '80px', animation: 'pulse-slow 2s infinite' }} />
+      <div style={{ background: 'white', padding: '40px 60px', borderRadius: '24px', boxShadow: '0 20px 40px rgba(0,0,0,0.1)', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '20px', minWidth: 'min(350px, 90vw)' }}>
+         <img src={settings?.logoUrl || "/images/logo_circular.png"} alt="Logo" style={{ width: '80px', height: '80px', objectFit: 'contain', animation: 'pulse-slow 2s infinite' }} onError={(e) => { if (!e.currentTarget.src.endsWith('/images/logo_circular.png')) e.currentTarget.src = '/images/logo_circular.png'; }} />
          <div style={{ fontSize: '1.3rem', fontWeight: 'bold', color: '#1e3a8a', letterSpacing: '0.5px' }}>Generating Report Card...</div>
          <div style={{ width: '100%', height: '6px', background: '#e2e8f0', borderRadius: '10px', overflow: 'hidden' }}>
             <div style={{ width: '50%', height: '100%', background: 'linear-gradient(90deg, #1e3a8a, #b91c1c)', borderRadius: '10px', animation: 'loading-slide 1.5s infinite ease-in-out' }}></div>
          </div>
-         <div style={{ fontSize: '0.95rem', color: '#64748b', fontWeight: 500 }}>Fetching student records & attendance</div>
+         <div style={{ fontSize: '0.95rem', color: '#64748b', fontWeight: 500 }}>Fetching student records &amp; attendance</div>
+         <button type="button" onClick={onClose} style={{ marginTop: '4px', display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '8px 16px', border: '1px solid #d1d5db', background: 'white', borderRadius: '8px', cursor: 'pointer', fontWeight: 600, color: '#334155' }}>
+           <ArrowLeft size={16} /> Back
+         </button>
       </div>
       <style>{`
         @keyframes pulse-slow {
@@ -323,29 +322,42 @@ const ReportCardPrintView: React.FC<ReportCardProps> = ({ students, classes, cla
     <div className="preview-overlay" style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: '#e5e7eb', zIndex: 9999, overflowY: 'auto', padding: '24px' }}>
       <style>{`
         @media print {
-            @page { size: A4 portrait; margin: 10mm; }
+            @page { size: A4 portrait; margin: 5mm; }
             html, body { margin: 0 !important; padding: 0 !important; width: 100% !important; background: white !important; }
             body * { visibility: hidden; }
             
             .preview-overlay { position: static !important; background: white !important; padding: 0 !important; width: 100% !important; }
-            .preview-overlay * { visibility: visible; }
+            .preview-overlay * { visibility: visible; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
             .preview-toolbar { display: none !important; }
             
-            ${printMode === 'front' ? '.rc-back-page { display: none !important; }' : ''}
-            ${printMode === 'back' ? '.rc-front-page { display: none !important; }' : ''}
+            ${activePrintFace === 'front' ? '.rc-back-page { display: none !important; }' : ''}
+            ${activePrintFace === 'back' ? '.rc-front-page { display: none !important; }' : ''}
             
-                          .report-card-page {
-                margin: 0 auto !important;
-                padding: 0 !important;
-                width: 800px !important;
-                max-width: 800px !important;
-                box-sizing: border-box !important;
-                page-break-after: always;
-                height: auto !important;
-                min-height: 1130px !important;
-                box-shadow: none !important;
-                border: none !important;
-              }
+            .report-card-page {
+              margin: 0 auto !important;
+              padding: 8mm 10mm !important;
+              width: 198mm !important;
+              max-width: 198mm !important;
+              box-sizing: border-box !important;
+              page-break-after: always;
+              break-after: page;
+              min-height: 277mm !important;
+              height: auto !important;
+              max-height: none !important;
+              overflow: visible !important;
+              box-shadow: none !important;
+              border: none !important;
+            }
+            .report-card-page:last-child {
+              page-break-after: auto !important;
+              break-after: auto !important;
+            }
+            .rc-compact .rc-table { margin-bottom: 12px !important; }
+            .rc-compact .rc-table th, .rc-compact .rc-table td { padding: 4px 3px !important; font-size: 11px !important; }
+            .rc-compact .rc-footer-info { margin-bottom: 12px !important; }
+            .rc-compact .rc-footer-info td { padding: 5px 10px !important; font-size: 12px !important; }
+            .rc-compact .rc-grading-scale { font-size: 11px !important; }
+            .rc-compact .rc-grading-scale th, .rc-compact .rc-grading-scale td { padding: 4px 6px !important; }
             
             .rc-table, .rc-profile, .rc-footer-info, .rc-grading-scale table {
               width: 100% !important;
@@ -460,15 +472,18 @@ const ReportCardPrintView: React.FC<ReportCardProps> = ({ students, classes, cla
         .fail-text { color: #dc2626; font-weight: 900; }
       `}</style>
 
-      <div className="preview-toolbar" style={{ display: 'flex', justifyContent: 'space-between', maxWidth: '1000px', margin: '0 auto 24px auto', background: 'white', padding: '16px 24px', borderRadius: '12px', boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1)' }}>
+      <div className="preview-toolbar" style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px', maxWidth: '1000px', margin: '0 auto 24px auto', background: 'white', padding: '16px 24px', borderRadius: '12px', boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1)' }}>
         <button onClick={onClose} style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '8px 16px', border: '1px solid #d1d5db', background: 'white', borderRadius: '8px', cursor: 'pointer', fontWeight: 600 }}>
           <ArrowLeft size={18} /> Back
         </button>
-        <div style={{ display: 'flex', gap: '12px' }}>
-            <button onClick={() => handleSaveAndPrint('front')} disabled={saving} style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '8px 24px', border: 'none', background: '#3b82f6', color: 'white', borderRadius: '8px', cursor: 'pointer', fontWeight: 600 }}>
+        <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+            <button onClick={() => handleSaveAndPrint('both')} disabled={saving} style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '8px 20px', border: 'none', background: '#10b981', color: 'white', borderRadius: '8px', cursor: 'pointer', fontWeight: 600 }}>
+              {saving ? 'Saving...' : <><Printer size={18} /> Print Both</>}
+            </button>
+            <button onClick={() => handleSaveAndPrint('front')} disabled={saving} style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '8px 20px', border: 'none', background: '#3b82f6', color: 'white', borderRadius: '8px', cursor: 'pointer', fontWeight: 600 }}>
               {saving ? 'Saving...' : <><Printer size={18} /> Print Front</>}
             </button>
-            <button onClick={() => handleSaveAndPrint('back')} disabled={saving} style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '8px 24px', border: 'none', background: '#f59e0b', color: 'white', borderRadius: '8px', cursor: 'pointer', fontWeight: 600 }}>
+            <button onClick={() => handleSaveAndPrint('back')} disabled={saving} style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '8px 20px', border: 'none', background: '#f59e0b', color: 'white', borderRadius: '8px', cursor: 'pointer', fontWeight: 600 }}>
               {saving ? 'Saving...' : <><Printer size={18} /> Print Back</>}
             </button>
           </div>
@@ -476,45 +491,56 @@ const ReportCardPrintView: React.FC<ReportCardProps> = ({ students, classes, cla
 
       <div className="report-card-container">
         {students.map((student) => {
-          const studentClass =
-            classes.find(c => c.id === student.classId) ||
-            classes.find(c => className && c.className === className) ||
-            classes.find(c => c.className === student.classId);
+          const studentClass = findStudentClass(student, classes, className);
           const displayClassName = studentClass?.className || className || student.classId || '';
-          let subjects = studentClass?.subjects || [];
-          if (subjects.length === 0) {
-            subjects = ['English', 'Hindi', 'Mathematics', 'Science', 'Social Science', 'Computer'];
-          }
+          const subjects = resolveClassSubjects(studentClass?.subjects);
+          const isCompactBack = subjects.length >= 9;
           
           let grandTotal = 0;
           let possibleTotal = 0;
 
           const metaData = localMeta[student.id!] || { work: '', art: '', health: '', remarks: '', date: '', attendance: '' };
 
-          // Pre-calculate pass/fail for remark auto-generation
+          // Pre-calculate pass/fail for remark auto-generation (support Half-Yearly only, Annual only, OR Combined)
+          const hasAnyAnnual = subjects.some(subj => {
+            const mk = localMarks[`${student.id}_${subj}`];
+            return mk && (mk.annualPeriodic > 0 || mk.annualTerm > 0);
+          });
+          const hasAnyHalfYearly = subjects.some(subj => {
+            const mk = localMarks[`${student.id}_${subj}`];
+            return mk && (mk.halfYearlyPeriodic > 0 || mk.halfYearlyTerm > 0);
+          });
+          const hasAnyMarks = hasAnyAnnual || hasAnyHalfYearly;
+          const hasBothTerms = hasAnyAnnual && hasAnyHalfYearly;
+
           let tempGrandTotal = 0;
           let tempPossibleTotal = 0;
           subjects.forEach(subj => {
-             const k = `${student.id}_${subj}`;
-             const mk = localMarks[k];
-             if(mk) {
-                tempGrandTotal += mk.halfYearlyPeriodic + mk.halfYearlyTerm + mk.annualPeriodic + mk.annualTerm;
-                tempPossibleTotal += 200;
-             } else {
-                tempPossibleTotal += 200; // Even if 0 marks entered
-             }
+            const k = `${student.id}_${subj}`;
+            const mk = localMarks[k];
+            if (hasBothTerms) {
+              if (mk) tempGrandTotal += mk.halfYearlyPeriodic + mk.halfYearlyTerm + mk.annualPeriodic + mk.annualTerm;
+              tempPossibleTotal += 200;
+            } else if (hasAnyAnnual) {
+              if (mk) tempGrandTotal += mk.annualPeriodic + mk.annualTerm;
+              tempPossibleTotal += 100;
+            } else if (hasAnyHalfYearly) {
+              if (mk) tempGrandTotal += mk.halfYearlyPeriodic + mk.halfYearlyTerm;
+              tempPossibleTotal += 100;
+            }
           });
-          const isPass = tempPossibleTotal > 0 && ((tempGrandTotal/tempPossibleTotal)*100) >= 33;
-          const autoRemark = isPass ? 'EXCELLENT' : 'NEEDS IMPROVEMENT';
+          const isPass = tempPossibleTotal > 0 && ((tempGrandTotal / tempPossibleTotal) * 100) >= 33;
+          const autoRemark = getTieredRemark(hasAnyMarks, tempGrandTotal, tempPossibleTotal);
           const displayRemark = metaData.remarks || autoRemark;
 
           return (
             <React.Fragment key={student.id}>
               {/* PAGE 1: FRONT PAGE */}
+              {activePrintFace !== 'back' && (
               <div className="report-card-page rc-container rc-front-page">
-                  <img className="rc-watermark" src={settings?.logoUrl || "/images/logo_circular.png"} alt="watermark" />
+                  <img className="rc-watermark" src={settings?.logoUrl || "/images/logo_circular.png"} alt="watermark" onError={(e) => { if (!e.currentTarget.src.endsWith('/images/logo_circular.png')) e.currentTarget.src = '/images/logo_circular.png'; }} />
                 <div className="rc-header-flex">
-                  <div className="rc-logo-box"><img src={settings?.logoUrl || "/images/logo_circular.png"} alt="School Logo" /></div>
+                  <div className="rc-logo-box"><img src={settings?.logoUrl || "/images/logo_circular.png"} alt="School Logo" onError={(e) => { if (!e.currentTarget.src.endsWith('/images/logo_circular.png')) e.currentTarget.src = '/images/logo_circular.png'; }} /></div>
                   <div className="rc-header-text">
                     <h1>{settings?.schoolName || 'M.N. PUBLIC SCHOOL'}</h1>
                       <h3>{settings?.recognitionText || 'Recognition from UP Board (CBSE Pattern for English Medium)'}</h3>
@@ -535,11 +561,11 @@ const ReportCardPrintView: React.FC<ReportCardProps> = ({ students, classes, cla
                       <tr><td className="label">Roll No.</td><td className="val">{student.rollNumber || '-'}</td></tr>
                       <tr><td className="label">Class</td><td className="val">{displayClassName}</td></tr>
                       <tr><td className="label">Section</td><td className="val"><input className="editable-cell" defaultValue={student.sectionId || (student as any).section || ""} style={{ textTransform: "uppercase", fontSize: "16px", fontWeight: "bold", width: "100%", background: "transparent", border: "none", outline: "none", textAlign: "left", padding: 0 }} placeholder="-" /></td></tr>
-                      <tr><td className="label">Student's Name</td><td className="val">{student.firstName} {student.lastName}</td></tr>
+                      <tr><td className="label">Student's Name</td><td className="val">{[student.firstName, student.lastName].filter(Boolean).join(' ')}</td></tr>
                       <tr><td className="label">Father's Name</td><td className="val">{student.parentName || '-'}</td></tr>
                       <tr><td className="label">Mother's Name</td><td className="val">{student.motherName || '-'}</td></tr>
-                      <tr><td className="label">Date of Birth (Numeric)</td><td className="val">{formatDOB(student.dob)}</td></tr>
-                      <tr><td className="label">Date of Birth (In Words)</td><td className="val">{dobToWords(student.dob)}</td></tr>
+                      <tr><td className="label">Date of Birth (Numeric)</td><td className="val">{formatDOBDisplay(student.dob)}</td></tr>
+                      <tr><td className="label">Date of Birth (In Words)</td><td className="val">{dobToWords(student.dob) || '-'}</td></tr>
                     </tbody>
                   </table>
                 </div>
@@ -560,17 +586,19 @@ const ReportCardPrintView: React.FC<ReportCardProps> = ({ students, classes, cla
                   <div className="rc-sig-block"><div className="rc-sig-line"></div><div>Principal<br/>{settings?.schoolName || "M.N. Public School"}</div></div>
                 </div>
               </div>
+              )}
 
               {/* PAGE 2: BACK PAGE */}
-              <div className="report-card-page rc-container rc-back-page">
-                  <img className="rc-watermark" src={settings?.logoUrl || "/images/logo_circular.png"} alt="watermark" />
+              {activePrintFace !== 'front' && (
+              <div className={`report-card-page rc-container rc-back-page${isCompactBack ? ' rc-compact' : ''}`}>
+                  <img className="rc-watermark" src={settings?.logoUrl || "/images/logo_circular.png"} alt="watermark" onError={(e) => { if (!e.currentTarget.src.endsWith('/images/logo_circular.png')) e.currentTarget.src = '/images/logo_circular.png'; }} />
                 <table className="rc-table">
                   <thead>
                     <tr>
                       <th rowSpan={2} style={{ textAlign: 'left', width: '20%' }}>Scholastic Areas</th>
                       <th colSpan={3} style={{ width: '30%' }}>Half Yearly Examination</th>
                       <th colSpan={3} style={{ width: '30%' }}>Annual Examination</th>
-                      <th rowSpan={2} style={{ width: '10%' }}>Total<br/>(200)</th>
+                      <th rowSpan={2} style={{ width: '10%' }}>Total<br/>({hasBothTerms ? 200 : (hasAnyMarks ? 100 : 200)})</th>
                       <th rowSpan={2} style={{ width: '10%' }}>Grade</th>
                     </tr>
                     <tr>
@@ -587,24 +615,27 @@ const ReportCardPrintView: React.FC<ReportCardProps> = ({ students, classes, cla
                       const key = `${student.id}_${subj}`;
                       const m = localMarks[key] || { halfYearlyPeriodic: 0, halfYearlyTerm: 0, annualPeriodic: 0, annualTerm: 0 };
                       
-                      const hyTotal = Number(m.halfYearlyPeriodic) + Number(m.halfYearlyTerm);
-                      const anTotal = Number(m.annualPeriodic) + Number(m.annualTerm);
-                      const rowTotal = hyTotal + anTotal;
+                      const hyTotal = roundMark(Number(m.halfYearlyPeriodic) + Number(m.halfYearlyTerm));
+                      const anTotal = roundMark(Number(m.annualPeriodic) + Number(m.annualTerm));
+                      const rowMax = hasBothTerms ? 200 : (hasAnyMarks ? 100 : 200);
+                      const rowTotal = roundMark(hasBothTerms ? (hyTotal + anTotal) : hasAnyAnnual ? anTotal : hyTotal);
                       
-                      grandTotal += rowTotal;
-                      possibleTotal += 200;
+                      if (hasAnyMarks) {
+                        grandTotal = roundMark(grandTotal + rowTotal);
+                        possibleTotal += rowMax;
+                      }
 
                       return (
                         <tr key={subj}>
                           <td className="subj">{subj}</td>
-                          <td><input type="number" min={0} max={20} className="editable-cell" value={m.halfYearlyPeriodic || ''} onChange={e => setLocalMarks({...localMarks, [key]: {...m, halfYearlyPeriodic: e.target.value === '' ? 0 : Math.max(0, Math.min(20, Number(e.target.value) || 0))}})} /></td>
-                          <td><input type="number" min={0} max={80} className="editable-cell" value={m.halfYearlyTerm || ''} onChange={e => setLocalMarks({...localMarks, [key]: {...m, halfYearlyTerm: e.target.value === '' ? 0 : Math.max(0, Math.min(80, Number(e.target.value) || 0))}})} /></td>
-                          <td style={{ fontWeight: 'bold' }}>{hyTotal || ''}</td>
-                          <td><input type="number" min={0} max={20} className="editable-cell" value={m.annualPeriodic || ''} onChange={e => setLocalMarks({...localMarks, [key]: {...m, annualPeriodic: e.target.value === '' ? 0 : Math.max(0, Math.min(20, Number(e.target.value) || 0))}})} /></td>
-                          <td><input type="number" min={0} max={80} className="editable-cell" value={m.annualTerm || ''} onChange={e => setLocalMarks({...localMarks, [key]: {...m, annualTerm: e.target.value === '' ? 0 : Math.max(0, Math.min(80, Number(e.target.value) || 0))}})} /></td>
-                          <td style={{ fontWeight: 'bold' }}>{anTotal || ''}</td>
-                          <td style={{ fontWeight: 'bold', fontSize: '15px' }}>{rowTotal || ''}</td>
-                          <td style={{ fontWeight: 'bold', fontSize: '15px' }}>{calculateGrade(rowTotal, 200)}</td>
+                          <td><input type="number" step="0.5" min={0} max={20} className="editable-cell" value={m.halfYearlyPeriodic || ''} onChange={e => setLocalMarks({...localMarks, [key]: {...m, halfYearlyPeriodic: e.target.value === '' ? 0 : Math.max(0, Math.min(20, Number(e.target.value) || 0))}})} /></td>
+                          <td><input type="number" step="0.5" min={0} max={80} className="editable-cell" value={m.halfYearlyTerm || ''} onChange={e => setLocalMarks({...localMarks, [key]: {...m, halfYearlyTerm: e.target.value === '' ? 0 : Math.max(0, Math.min(80, Number(e.target.value) || 0))}})} /></td>
+                          <td style={{ fontWeight: 'bold' }}>{hyTotal > 0 ? hyTotal : ''}</td>
+                          <td><input type="number" step="0.5" min={0} max={20} className="editable-cell" value={m.annualPeriodic || ''} onChange={e => setLocalMarks({...localMarks, [key]: {...m, annualPeriodic: e.target.value === '' ? 0 : Math.max(0, Math.min(20, Number(e.target.value) || 0))}})} /></td>
+                          <td><input type="number" step="0.5" min={0} max={80} className="editable-cell" value={m.annualTerm || ''} onChange={e => setLocalMarks({...localMarks, [key]: {...m, annualTerm: e.target.value === '' ? 0 : Math.max(0, Math.min(80, Number(e.target.value) || 0))}})} /></td>
+                          <td style={{ fontWeight: 'bold' }}>{anTotal > 0 ? anTotal : ''}</td>
+                          <td style={{ fontWeight: 'bold', fontSize: '15px' }}>{hasAnyMarks ? rowTotal : ''}</td>
+                          <td style={{ fontWeight: 'bold', fontSize: '15px' }}>{hasAnyMarks ? calculateGrade(rowTotal, rowMax) : ''}</td>
                         </tr>
                       );
                     })}
@@ -633,15 +664,15 @@ const ReportCardPrintView: React.FC<ReportCardProps> = ({ students, classes, cla
                   <tbody>
                     <tr>
                       <td className="subj">Work Education</td>
-                      <td><input type="text" maxLength={1} className="editable-cell" style={{textTransform:'uppercase'}} value={metaData.work} onChange={e => setLocalMeta({...localMeta, [student.id!]: {...metaData, work: e.target.value.toUpperCase()}})} /></td>
+                      <td><input type="text" maxLength={1} className="editable-cell" style={{textTransform:'uppercase'}} value={metaData.work} onChange={e => setLocalMeta({...localMeta, [student.id!]: {...metaData, work: e.target.value.toUpperCase().replace(/[^A-E]/g, '')}})} /></td>
                     </tr>
                     <tr>
                       <td className="subj">Art Education</td>
-                      <td><input type="text" maxLength={1} className="editable-cell" style={{textTransform:'uppercase'}} value={metaData.art} onChange={e => setLocalMeta({...localMeta, [student.id!]: {...metaData, art: e.target.value.toUpperCase()}})} /></td>
+                      <td><input type="text" maxLength={1} className="editable-cell" style={{textTransform:'uppercase'}} value={metaData.art} onChange={e => setLocalMeta({...localMeta, [student.id!]: {...metaData, art: e.target.value.toUpperCase().replace(/[^A-E]/g, '')}})} /></td>
                     </tr>
                     <tr>
                       <td className="subj">Health & Physical Education</td>
-                      <td><input type="text" maxLength={1} className="editable-cell" style={{textTransform:'uppercase'}} value={metaData.health} onChange={e => setLocalMeta({...localMeta, [student.id!]: {...metaData, health: e.target.value.toUpperCase()}})} /></td>
+                      <td><input type="text" maxLength={1} className="editable-cell" style={{textTransform:'uppercase'}} value={metaData.health} onChange={e => setLocalMeta({...localMeta, [student.id!]: {...metaData, health: e.target.value.toUpperCase().replace(/[^A-E]/g, '')}})} /></td>
                     </tr>
                   </tbody>
                 </table>
@@ -658,8 +689,8 @@ const ReportCardPrintView: React.FC<ReportCardProps> = ({ students, classes, cla
                     </tr>
                     <tr>
                       <td className="label">Result</td>
-                      <td className={isPass ? 'pass-text' : 'fail-text'} style={{ fontSize: '18px' }}>
-                        {isPass ? 'PASSED' : 'FAILED'}
+                      <td className={!hasAnyMarks ? '' : (isPass ? 'pass-text' : 'fail-text')} style={{ fontSize: '18px' }}>
+                        {!hasAnyMarks ? 'AWAITING MARKS' : (isPass ? 'PASSED' : 'FAILED')}
                       </td>
                     </tr>
                   </tbody>
@@ -682,6 +713,7 @@ const ReportCardPrintView: React.FC<ReportCardProps> = ({ students, classes, cla
                 </div>
 
               </div>
+              )}
             </React.Fragment>
           );
         })}

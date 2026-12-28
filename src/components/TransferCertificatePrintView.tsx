@@ -1,57 +1,91 @@
 import React, { useState, useEffect } from 'react';
 import { getSchoolSettings, type SchoolSettingsData } from '../services/settingsService';
 import type { StudentData } from '../services/studentService';
+import type { ClassData } from '../services/classService';
+import { formatDdMmYyyy, dobToWords } from '../utils/dateUtils';
+import { resolveClassSubjects, findStudentClass } from '../utils/subjectUtils';
 import { ArrowLeft, Printer } from 'lucide-react';
 
 interface TCProps {
   student: StudentData;
   className: string;
+  classes?: ClassData[];
   onClose: () => void;
 }
 
-const InputLine = ({ name, value, onChange, width = '100%', placeholder = '' }: any) => (
-    <div style={{ display: 'inline-flex', flex: width === '100%' ? 1 : 'none', width: width !== '100%' ? width : 'auto', alignItems: 'flex-end', marginLeft: '8px' }}>
-      <input 
-        type="text" 
-        name={name} 
-        value={value} 
-        onChange={onChange} 
-        placeholder={placeholder}
-        className="tc-editable"
-        style={{
-          flex: 1,
-          background: 'transparent',
-          border: 'none',
-          borderBottom: '1px solid #000',
-          outline: 'none',
-          fontSize: '14.5px',
-          fontFamily: 'inherit',
-          padding: '0 4px',
-          color: '#000',
-          width: '100%'
-        }}
-      />
+const InputLine = ({ name, value, onChange, onSpanBlur, width = '100%', placeholder = '', multiline = false }: any) => (
+    <div style={{ display: 'inline-flex', flex: width === '100%' ? 1 : 'none', width: width !== '100%' ? width : 'auto', minWidth: 0, alignItems: multiline ? 'baseline' : 'flex-end', marginLeft: '8px' }}>
+      {multiline ? (
+        <span
+          contentEditable
+          suppressContentEditableWarning
+          onBlur={(e) => onSpanBlur?.(name, e.currentTarget.textContent || '')}
+          className="tc-editable tc-multiline-editable"
+          style={{
+            flex: 1,
+            display: 'inline-block',
+            minHeight: '20px',
+            borderBottom: '1px solid #000',
+            outline: 'none',
+            fontSize: '14.5px',
+            fontFamily: "'Times New Roman', serif",
+            padding: '0 4px',
+            color: '#000',
+            width: '100%',
+            textTransform: 'uppercase',
+            lineHeight: 1.35,
+            wordBreak: 'break-word',
+          }}
+        >
+          {value}
+        </span>
+      ) : (
+        <input 
+          type="text" 
+          name={name} 
+          value={value} 
+          onChange={onChange} 
+          placeholder={placeholder}
+          className="tc-editable"
+          style={{
+            flex: 1,
+            background: 'transparent',
+            border: 'none',
+            borderBottom: '1px solid #000',
+            outline: 'none',
+            fontSize: '14.5px',
+            fontFamily: 'inherit',
+            padding: '0 4px',
+            color: '#000',
+            width: '100%'
+          }}
+        />
+      )}
     </div>
   );
 
-const TransferCertificatePrintView: React.FC<TCProps> = ({ student, className, onClose }) => {
+const TransferCertificatePrintView: React.FC<TCProps> = ({ student, className, classes = [], onClose }) => {
   const [settings, setSettings] = useState<SchoolSettingsData | null>(null);
   useEffect(() => {
     getSchoolSettings().then(set => {
       if(set) setSettings(set);
-    });
+    }).catch(() => {});
   }, []);
 
-  const formatDdMmYyyy = (rawVal?: string) => {
-    const clean = (rawVal || '').split('T')[0];
-    if (!clean) return '';
-    const p = clean.split('-');
-    if (p.length === 3 && parseInt(p[0], 10) > 1000) return `${p[2]}-${p[1]}-${p[0]}`;
-    return clean;
-  };
-
   const admDateFormatted = formatDdMmYyyy(student.originalAdmissionDate || student.admissionDate);
-  const dobFormatted = formatDdMmYyyy(student.dob || (student as any).dateOfBirth);
+  const rawDobStr = student.dob || (student as any).dateOfBirth;
+  const dobFormatted = formatDdMmYyyy(rawDobStr);
+  const matchedClass = findStudentClass(student, classes, className);
+  const resolvedSubjList = resolveClassSubjects(matchedClass?.subjects, []);
+  const dynamicSubjects = resolvedSubjList.length > 0
+    ? resolvedSubjList.map(s => String(s).toUpperCase()).join(', ')
+    : 'ENGLISH, MATHS, SCIENCE, S.S.T., HINDI';
+  const defaultReasonLeaving =
+    student.alumniStatus === 'Left'
+      ? "PARENT'S REQUEST"
+      : student.alumniStatus === 'Graduated'
+        ? 'PASSED HIGHEST CLASS'
+        : 'NA';
 
   const [formData, setFormData] = useState({
     admissionNo: student.admissionNo || '',
@@ -60,15 +94,15 @@ const TransferCertificatePrintView: React.FC<TCProps> = ({ student, className, o
     fatherName: student.parentName || '',
     admissionDate: admDateFormatted,
     dobNumbers: dobFormatted,
-    dobWords: '',
+    dobWords: dobToWords(rawDobStr).toUpperCase(),
     lastClass: className || '',
-    annualExam: `${className || ''} PASS`,
-    subjects: 'ENGLISH, MATHS, SCIENCE, S.S.T., HINDI',
+    annualExam: `${className || ''} PASS`.trim(),
+    subjects: dynamicSubjects,
     qualifiedPromotion: 'YES',
     result: 'PASS',
     conduct: 'GOOD',
-    issueDate: new Date().toLocaleDateString('en-GB').replace(/\//g, '-'),
-    reasonLeaving: 'NA',
+    issueDate: formatDdMmYyyy(new Date().toISOString().slice(0, 10)),
+    reasonLeaving: defaultReasonLeaving,
     remarks: (student as any).pen ? `PEN : ${(student as any).pen}` : '',
     aadhaarNo: student.aadharNumber || '',
     preparedBy: '',
@@ -80,29 +114,34 @@ const TransferCertificatePrintView: React.FC<TCProps> = ({ student, className, o
     setFormData(prev => ({ ...prev, [name]: value }));
   };
 
+  const handleSpanBlur = (name: string, textValue: string) => {
+    setFormData(prev => ({ ...prev, [name]: textValue.trim() }));
+  };
+
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto" style={{ background: '#f1f5f9' }}>
+    <div className="tc-preview-overlay" style={{ position: 'fixed', inset: 0, zIndex: 100000, overflowY: 'auto', background: '#e5e7eb', paddingBottom: '40px' }}>
       {/* TOOLBAR */}
-      <div className="sticky top-0 z-50 bg-white border-b shadow-sm px-6 py-4 flex justify-between items-center no-print">
-         <div className="flex items-center gap-4">
-            <button onClick={onClose} className="p-2 hover:bg-slate-100 rounded-full transition-colors">
-               <ArrowLeft size={24} className="text-slate-600" />
+      <div className="no-print" style={{ position: 'sticky', top: 0, zIndex: 50, background: 'white', borderBottom: '1px solid #e2e8f0', boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.1)', padding: '14px 24px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '24px' }}>
+         <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
+            <button onClick={onClose} style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '8px 16px', border: '1px solid #d1d5db', background: 'white', borderRadius: '8px', cursor: 'pointer', fontWeight: 600 }}>
+               <ArrowLeft size={20} color="#475569" /> Back
             </button>
-            <h2 className="text-xl font-bold text-slate-800">Transfer Certificate Preview</h2>
+            <h2 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 700, color: '#1e293b' }}>Transfer Certificate Preview</h2>
          </div>
-         <button onClick={() => window.print()} className="btn-primary flex items-center gap-2">
+         <button onClick={() => window.print()} className="btn-primary" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <Printer size={20} /> Print TC
          </button>
       </div>
 
-      <div className="p-8 flex justify-center pb-24">
-         <div className="bg-white shadow-xl paper-container" style={{ width: '210mm', minHeight: '297mm', background: 'white', position: 'relative' }}>
+      <div style={{ padding: '0 16px', display: 'flex', justifyContent: 'center' }}>
+         <div className="paper-container" style={{ width: '210mm', minHeight: '297mm', background: 'white', position: 'relative', boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.1)', boxSizing: 'border-box' }}>
             <style dangerouslySetInnerHTML={{__html: `
                @media print {
-                  body { margin: 0; padding: 0; background: white; }
+                  body { margin: 0 !important; padding: 0 !important; background: white !important; }
                   body * { visibility: hidden; }
-                  .paper-container { position: absolute !important; left: 0 !important; top: 0 !important; width: 100% !important; margin: 0 !important; padding: 10mm 8mm !important; box-shadow: none !important; }
-                  .paper-container * { visibility: visible !important; }
+                  .tc-preview-overlay { position: absolute !important; inset: 0 !important; background: white !important; padding: 0 !important; }
+                  .paper-container { position: absolute !important; left: 0 !important; top: 0 !important; width: 100% !important; min-height: 285mm !important; margin: 0 !important; padding: 8mm !important; box-shadow: none !important; box-sizing: border-box !important; }
+                  .paper-container, .paper-container * { visibility: visible !important; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
                   .no-print { display: none !important; }
                   @page { size: A4 portrait; margin: 0; }
                }
@@ -127,7 +166,7 @@ const TransferCertificatePrintView: React.FC<TCProps> = ({ student, className, o
             <div style={{ padding: '20px' }}>
                 {/* HEADER */}
                 <div className="rc-header-flex">
-                    <div className="rc-logo-box"><img src={settings?.logoUrl || (settings as any)?.logo || "/images/logo_circular.png"} alt="School Logo" /></div>
+                    <div className="rc-logo-box"><img src={settings?.logoUrl || (settings as any)?.logo || "/images/logo_circular.png"} alt="School Logo" onError={(e) => { if (!e.currentTarget.src.endsWith('/images/logo_circular.png')) e.currentTarget.src = '/images/logo_circular.png'; }} /></div>
                     <div className="rc-header-text">
                         <h1>{settings?.schoolName || (settings as any)?.name || 'M.N. PUBLIC SCHOOL'}</h1>
                         <h3>{settings?.recognitionText || 'Recognition from UP Board (CBSE Pattern for English Medium)'}</h3>
@@ -177,9 +216,9 @@ const TransferCertificatePrintView: React.FC<TCProps> = ({ student, className, o
                         <span className="tc-label">7. Date of Birth</span>
                         <InputLine name="dobNumbers" value={formData.dobNumbers} onChange={handleChange} />
                     </div>
-                    <div className="tc-row" style={{ paddingLeft: '20px' }}>
+                    <div className="tc-row" style={{ paddingLeft: '20px', alignItems: 'flex-start' }}>
                         <span className="tc-label">(In Words):</span>
-                        <InputLine name="dobWords" value={formData.dobWords} onChange={handleChange} />
+                        <InputLine name="dobWords" value={formData.dobWords} onSpanBlur={handleSpanBlur} multiline />
                     </div>
                     
                     <div className="tc-row">
@@ -192,9 +231,9 @@ const TransferCertificatePrintView: React.FC<TCProps> = ({ student, className, o
                         <InputLine name="annualExam" value={formData.annualExam} onChange={handleChange} />
                     </div>
                     
-                    <div className="tc-row">
+                    <div className="tc-row" style={{ alignItems: 'flex-start' }}>
                         <span className="tc-label">10. Subjects Studied:</span>
-                        <InputLine name="subjects" value={formData.subjects} onChange={handleChange} />
+                        <InputLine name="subjects" value={formData.subjects} onSpanBlur={handleSpanBlur} multiline />
                     </div>
                     
                     <div className="tc-row">

@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import toast from 'react-hot-toast';
 import { createPortal } from 'react-dom';
 import { Plus, Settings, X, Trash2, Image as ImageIcon, LayoutTemplate, Grid, Shapes, Search, Sparkles } from 'lucide-react';
 import type { QuestionPaperData } from '../services/examService';
@@ -76,7 +77,7 @@ interface Props {
 const LivePaperBuilder: React.FC<Props> = ({ paperData, setPaperData }) => {
   const [selectedItem, setSelectedItem] = useState<{ type: 'section' | 'question' | 'endText' | 'instructions', sIdx?: number, qIdx?: number } | null>(null);
   const [showAppStore, setShowAppStore] = useState(false);
-  const [editingKidsBlock, setEditingKidsBlock] = useState<{sIdx: number, qIdx: number, block: any} | null>(null);
+  const [editingKidsBlock, setEditingKidsBlock] = useState<{sIdx: number, qIdx: number, block: any, isDraft?: boolean, draftDefaultMarks?: number} | null>(null);
   const [activeCategoryFilter, setActiveCategoryFilter] = useState<string>('All');
   const [appStoreSearch, setAppStoreSearch] = useState<string>('');
 
@@ -84,14 +85,18 @@ const LivePaperBuilder: React.FC<Props> = ({ paperData, setPaperData }) => {
   useEffect(() => {
     // Migrate legacy paperData.blocks to section questions so they are editable
     if (paperData.blocks && paperData.blocks.length > 0) {
-      const newSecs = [...(paperData.sections || [])];
+      const newSecs = (paperData.sections || []).map((s) => ({
+        ...s,
+        questions: [...(s.questions || [])],
+      }));
       if (newSecs.length === 0) newSecs.push({ sectionTitle: '', questions: [] });
-      
+
       paperData.blocks.forEach(block => {
         const blockInstruction = 'instruction' in block ? block.instruction : undefined;
-        newSecs[0].questions.push({ text: blockInstruction || 'Activity', marks: 2, type: 'subjective', blocks: [block] } as any);
+        const blockMarks = 'marks' in block && block.marks !== undefined ? block.marks : 2;
+        newSecs[0].questions.push({ text: blockInstruction || 'Activity', marks: blockMarks, type: 'subjective', blocks: [block] } as any);
       });
-      
+
       setPaperData({ ...paperData, sections: newSecs, blocks: [] });
     }
   }, [paperData.blocks]);
@@ -207,7 +212,33 @@ const LivePaperBuilder: React.FC<Props> = ({ paperData, setPaperData }) => {
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
           <span style={{ fontSize: '11px', fontWeight: 'bold', color: '#64748b', textTransform: 'uppercase', marginRight: '4px', marginLeft: '12px' }}>Misc:</span>
           <button className="btn-secondary" style={{ padding: '8px 16px', fontSize: '13px', whiteSpace: 'nowrap', borderRadius: '20px', boxShadow: '0 2px 4px rgba(0,0,0,0.02)' }} onClick={() => addQuestion('instruction')}>Instruction</button>
-            <button className="btn-primary" style={{ padding: '8px 16px', fontSize: '13px', whiteSpace: 'nowrap', borderRadius: '20px', boxShadow: '0 4px 10px rgba(99,102,241,0.2)', display: 'flex', alignItems: 'center' }} onClick={() => setShowAppStore(true)}><Plus size={14} style={{ marginRight: '4px' }} /> App Store</button>
+          <button className="btn-primary" style={{ padding: '8px 16px', fontSize: '13px', whiteSpace: 'nowrap', borderRadius: '20px', boxShadow: '0 4px 10px rgba(99,102,241,0.2)', display: 'flex', alignItems: 'center' }} onClick={() => setShowAppStore(true)}><Plus size={14} style={{ marginRight: '4px' }} /> App Store</button>
+          {(() => {
+            const assignedMarks = (paperData.sections || []).reduce(
+              (sum, sec) => sum + (sec.questions || []).reduce((qSum, q) => q.type === 'instruction' ? qSum : qSum + (Number(q.marks) || 0), 0),
+              0
+            );
+            const declaredMax = Number(paperData.maxMarks);
+            const hasDeclared = !Number.isNaN(declaredMax) && declaredMax > 0;
+            const mismatch = hasDeclared && Math.abs(assignedMarks - declaredMax) > 0.01;
+            return (
+              <span
+                title={mismatch ? `Assigned question marks (${assignedMarks}) do not match Max Marks (${declaredMax})` : 'Total marks assigned across questions'}
+                style={{
+                  fontSize: '12px',
+                  fontWeight: 700,
+                  padding: '6px 12px',
+                  borderRadius: '20px',
+                  background: mismatch ? '#fef3c7' : '#ecfdf5',
+                  color: mismatch ? '#92400e' : '#047857',
+                  border: `1px solid ${mismatch ? '#fcd34d' : '#a7f3d0'}`,
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                Marks: {assignedMarks}{hasDeclared ? ` / ${declaredMax}` : ''}
+              </span>
+            );
+          })()}
         </div>
       </div>
 
@@ -302,7 +333,7 @@ const LivePaperBuilder: React.FC<Props> = ({ paperData, setPaperData }) => {
                             </div>
                             <div style={{ width: '80px' }}>
                               <label className="input-label" style={{ fontSize: '11px', marginBottom: '4px' }}>Marks</label>
-                              <input type="number" min="0" className="glass-input" style={{ marginBottom: 0, background: 'white' }} value={q.marks} onChange={e => updateQuestion(selectedItem.sIdx, selectedItem.qIdx!, { marks: Math.max(0, parseInt(e.target.value) || 0) })} />
+                              <input type="number" min="0" step="0.5" className="glass-input" style={{ marginBottom: 0, background: 'white' }} value={q.marks} onChange={e => updateQuestion(selectedItem.sIdx!, selectedItem.qIdx!, { marks: e.target.value === '' ? 0 : Math.max(0, parseFloat(e.target.value) || 0) })} />
                             </div>
                           </>
                         )}
@@ -366,7 +397,7 @@ const LivePaperBuilder: React.FC<Props> = ({ paperData, setPaperData }) => {
                                         newImages[optIdx] = compressed;
                                         updateQuestion(selectedItem.sIdx, selectedItem.qIdx!, { optionImages: newImages });
                                       } catch {
-                                        alert('Failed to compress image.');
+                                        toast.error('Failed to compress image.');
                                       }
                                     }
                                   }} />
@@ -484,18 +515,30 @@ const LivePaperBuilder: React.FC<Props> = ({ paperData, setPaperData }) => {
                       <div style={{ background: '#f8fafc', padding: '16px', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
                         <label className="input-label">Matching Pairs</label>
                         {(q.matchPairs || []).map((pair, pIdx) => (
-                           <div key={pIdx} style={{ display: 'flex', gap: '8px', marginBottom: '8px' }}>
+                           <div key={pIdx} style={{ display: 'flex', gap: '8px', marginBottom: '8px', alignItems: 'center' }}>
                              <input type="text" className="glass-input" style={{ marginBottom: 0 }} placeholder="Left" value={pair.left} onChange={e => {
-                               const newPairs = [...(q.matchPairs || [])]; newPairs[pIdx].left = e.target.value;
-                               updateQuestion(selectedItem.sIdx, selectedItem.qIdx!, { matchPairs: newPairs });
+                               const newPairs = (q.matchPairs || []).map((item, idx) => idx === pIdx ? { ...item, left: e.target.value } : item);
+                               updateQuestion(selectedItem.sIdx!, selectedItem.qIdx!, { matchPairs: newPairs });
                              }} />
                              <input type="text" className="glass-input" style={{ marginBottom: 0 }} placeholder="Right" value={pair.right} onChange={e => {
-                               const newPairs = [...(q.matchPairs || [])]; newPairs[pIdx].right = e.target.value;
-                               updateQuestion(selectedItem.sIdx, selectedItem.qIdx!, { matchPairs: newPairs });
+                               const newPairs = (q.matchPairs || []).map((item, idx) => idx === pIdx ? { ...item, right: e.target.value } : item);
+                               updateQuestion(selectedItem.sIdx!, selectedItem.qIdx!, { matchPairs: newPairs });
                              }} />
+                             <button
+                               type="button"
+                               className="btn-danger"
+                               style={{ padding: '8px', flexShrink: 0 }}
+                               title="Delete Pair"
+                               onClick={() => {
+                                 const newPairs = (q.matchPairs || []).filter((_, idx) => idx !== pIdx);
+                                 updateQuestion(selectedItem.sIdx!, selectedItem.qIdx!, { matchPairs: newPairs });
+                               }}
+                             >
+                               <Trash2 size={14} />
+                             </button>
                            </div>
                         ))}
-                        <button className="btn-secondary" style={{ width: '100%', padding: '6px', fontSize: '12px' }} onClick={() => updateQuestion(selectedItem.sIdx, selectedItem.qIdx!, { matchPairs: [...(q.matchPairs || []), {left:'', right:''}] })}>+ Add Pair</button>
+                        <button type="button" className="btn-secondary" style={{ width: '100%', padding: '6px', fontSize: '12px' }} onClick={() => updateQuestion(selectedItem.sIdx!, selectedItem.qIdx!, { matchPairs: [...(q.matchPairs || []), {left:'', right:''}] })}>+ Add Pair</button>
                       </div>
                     )}
 
@@ -593,7 +636,7 @@ const LivePaperBuilder: React.FC<Props> = ({ paperData, setPaperData }) => {
                                       newImages[iIdx].url = compressed;
                                       updateQuestion(selectedItem.sIdx, selectedItem.qIdx!, { images: newImages });
                                     } catch {
-                                      alert('Failed to compress image.');
+                                      toast.error('Failed to compress image.');
                                     }
                                   }
                                 }} />
@@ -795,7 +838,36 @@ const LivePaperBuilder: React.FC<Props> = ({ paperData, setPaperData }) => {
         {showAppStore && (() => {
           const insertAppStoreTemplate = (template: KidsTemplateConfig, openCustomizer: boolean) => {
             const newBlock = createBlockFromTemplate(template, 0);
-            const newSecs = [...(paperData.sections || [])];
+            const hasSelectedQuestion =
+              selectedItem?.type === 'question' &&
+              selectedItem.sIdx !== undefined &&
+              selectedItem.qIdx !== undefined &&
+              !!paperData.sections?.[selectedItem.sIdx]?.questions?.[selectedItem.qIdx];
+
+            const targetSIdx = hasSelectedQuestion
+              ? selectedItem!.sIdx!
+              : Math.max(0, (paperData.sections || []).length - 1);
+            const targetQIdx = hasSelectedQuestion
+              ? selectedItem!.qIdx!
+              : (paperData.sections?.[targetSIdx]?.questions?.length || 0);
+
+            if (openCustomizer) {
+              // Keep draft isolated until user clicks Save so canceling never leaves an unwanted question/block
+              setShowAppStore(false);
+              setEditingKidsBlock({
+                sIdx: hasSelectedQuestion ? targetSIdx : -1,
+                qIdx: hasSelectedQuestion ? targetQIdx : -1,
+                block: newBlock,
+                isDraft: true,
+                draftDefaultMarks: template.defaultMarks ?? 4,
+              });
+              return;
+            }
+
+            const newSecs = (paperData.sections || []).map((s) => ({
+              ...s,
+              questions: [...(s.questions || [])],
+            }));
             let sIdx = newSecs.length - 1;
             if (sIdx < 0) {
               newSecs.push({ sectionTitle: '', questions: [] });
@@ -803,20 +875,18 @@ const LivePaperBuilder: React.FC<Props> = ({ paperData, setPaperData }) => {
             }
             let qIdx = newSecs[sIdx].questions.length;
 
-            if (
-              selectedItem?.type === 'question' &&
-              selectedItem.sIdx !== undefined &&
-              selectedItem.qIdx !== undefined &&
-              newSecs[selectedItem.sIdx]?.questions[selectedItem.qIdx]
-            ) {
-              sIdx = selectedItem.sIdx;
-              qIdx = selectedItem.qIdx;
-              if (!newSecs[sIdx].questions[qIdx].blocks) newSecs[sIdx].questions[qIdx].blocks = [];
-              newSecs[sIdx].questions[qIdx].blocks!.push(newBlock);
+            if (hasSelectedQuestion && newSecs[selectedItem!.sIdx!]?.questions[selectedItem!.qIdx!]) {
+              sIdx = selectedItem!.sIdx!;
+              qIdx = selectedItem!.qIdx!;
+              const prevQ = newSecs[sIdx].questions[qIdx];
+              newSecs[sIdx].questions[qIdx] = {
+                ...prevQ,
+                blocks: [...(prevQ.blocks || []), newBlock],
+              };
             } else {
               const newQuestion = {
                 text: '',
-                marks: template.defaultMarks || 4,
+                marks: template.defaultMarks ?? 4,
                 type: 'subjective' as const,
                 blocks: [newBlock],
               };
@@ -826,9 +896,6 @@ const LivePaperBuilder: React.FC<Props> = ({ paperData, setPaperData }) => {
             setPaperData({ ...paperData, sections: newSecs });
             setSelectedItem({ type: 'question', sIdx, qIdx });
             setShowAppStore(false);
-            if (openCustomizer) {
-              setEditingKidsBlock({ sIdx, qIdx, block: newBlock });
-            }
           };
 
           const searchLower = appStoreSearch.trim().toLowerCase();
@@ -901,7 +968,27 @@ const LivePaperBuilder: React.FC<Props> = ({ paperData, setPaperData }) => {
 
                 <div style={{ padding: '20px 24px', overflowY: 'auto', flex: 1, background: '#f8fafc' }}>
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(290px, 1fr))', gap: '18px' }}>
-                    {filteredTemplates.map(template => (
+                    {filteredTemplates.length === 0 ? (
+                      <div style={{ gridColumn: '1 / -1', textAlign: 'center', padding: '48px 20px', background: '#fff', border: '1px dashed #cbd5e1', borderRadius: '14px', color: '#64748b' }}>
+                        <div style={{ fontSize: '16px', fontWeight: 700, color: '#0f172a', marginBottom: '6px' }}>
+                          No activity templates found
+                        </div>
+                        <div style={{ fontSize: '13px', marginBottom: '14px' }}>
+                          Try clearing your search filter or switching back to All categories.
+                        </div>
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          onClick={() => {
+                            setAppStoreSearch('');
+                            setActiveCategoryFilter('All');
+                          }}
+                        >
+                          Clear Search &amp; Category
+                        </button>
+                      </div>
+                    ) : (
+                      filteredTemplates.map(template => (
                       <div
                         key={template.id}
                         style={{
@@ -983,7 +1070,8 @@ const LivePaperBuilder: React.FC<Props> = ({ paperData, setPaperData }) => {
                           </button>
                         </div>
                       </div>
-                    ))}
+                    ))
+                    )}
                   </div>
                 </div>
               </div>
@@ -996,12 +1084,44 @@ const LivePaperBuilder: React.FC<Props> = ({ paperData, setPaperData }) => {
           <KidsActivityEditor 
             block={editingKidsBlock.block}
             onSave={(updatedBlock) => {
-               const newSecs = [...paperData.sections];
-               const targetQ = newSecs[editingKidsBlock.sIdx].questions[editingKidsBlock.qIdx];
-               const blocks = targetQ.blocks || [];
-               targetQ.blocks = blocks.map(b => b.id === updatedBlock.id ? updatedBlock : b);
-               if (blocks.length === 1 && updatedBlock.marks !== undefined) {
-                 targetQ.marks = updatedBlock.marks;
+               const newSecs = (paperData.sections || []).map((s) => ({
+                 ...s,
+                 questions: [...(s.questions || [])],
+               }));
+               if (editingKidsBlock.isDraft) {
+                 if (editingKidsBlock.sIdx >= 0 && newSecs[editingKidsBlock.sIdx]?.questions[editingKidsBlock.qIdx]) {
+                   const targetQ = newSecs[editingKidsBlock.sIdx].questions[editingKidsBlock.qIdx];
+                   newSecs[editingKidsBlock.sIdx].questions[editingKidsBlock.qIdx] = {
+                     ...targetQ,
+                     blocks: [...(targetQ.blocks || []), updatedBlock],
+                   };
+                   setSelectedItem({ type: 'question', sIdx: editingKidsBlock.sIdx, qIdx: editingKidsBlock.qIdx });
+                 } else {
+                   let sIdx = newSecs.length - 1;
+                   if (sIdx < 0) {
+                     newSecs.push({ sectionTitle: '', questions: [] });
+                     sIdx = 0;
+                   }
+                   const newQuestion = {
+                     text: '',
+                     marks: updatedBlock.marks !== undefined ? updatedBlock.marks : (editingKidsBlock.draftDefaultMarks ?? 4),
+                     type: 'subjective' as const,
+                     blocks: [updatedBlock],
+                   };
+                   newSecs[sIdx].questions.push(newQuestion);
+                   setSelectedItem({ type: 'question', sIdx, qIdx: newSecs[sIdx].questions.length - 1 });
+                 }
+               } else {
+                 const targetQ = newSecs[editingKidsBlock.sIdx].questions[editingKidsBlock.qIdx];
+                 const existingBlocks = targetQ.blocks || [];
+                 const updatedQ: any = {
+                   ...targetQ,
+                   blocks: existingBlocks.map(b => b.id === updatedBlock.id ? updatedBlock : b),
+                 };
+                 if (existingBlocks.length === 1 && updatedBlock.marks !== undefined) {
+                   updatedQ.marks = updatedBlock.marks;
+                 }
+                 newSecs[editingKidsBlock.sIdx].questions[editingKidsBlock.qIdx] = updatedQ;
                }
                setPaperData({ ...paperData, sections: newSecs });
                setEditingKidsBlock(null);

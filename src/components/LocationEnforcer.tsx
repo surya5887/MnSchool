@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { useLocation } from 'react-router-dom';
 import { MapPin, RefreshCw, ShieldCheck, Info } from 'lucide-react';
+import { getStoredAuthUser } from '../services/authService';
 
 type LocationStatus = 'checking' | 'granted' | 'prompt' | 'denied' | 'unsupported';
 
@@ -32,6 +34,8 @@ const hydrateCachedLocation = () => {
 };
 
 export const LocationEnforcer: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const location = useLocation();
+  const [authRole, setAuthRole] = useState<string>(() => String(getStoredAuthUser()?.role || '').trim());
   const [status, setStatus] = useState<LocationStatus>('checking');
   const [isRequesting, setIsRequesting] = useState(false);
   const [errorNote, setErrorNote] = useState<string>('');
@@ -39,6 +43,19 @@ export const LocationEnforcer: React.FC<{ children: React.ReactNode }> = ({ chil
   const permStatusRef = useRef<PermissionStatus | null>(null);
   const statusRef = useRef<LocationStatus>('checking');
   statusRef.current = status;
+
+  useEffect(() => {
+    const syncAuth = () => setAuthRole(String(getStoredAuthUser()?.role || '').trim());
+    syncAuth();
+    window.addEventListener('storage', syncAuth);
+    return () => window.removeEventListener('storage', syncAuth);
+  }, [location.pathname]);
+
+  const shouldEnforce =
+    location.pathname !== '/login' &&
+    Boolean(authRole) &&
+    authRole !== 'Student' &&
+    (typeof window === 'undefined' || window.isSecureContext || window.location.hostname === 'localhost');
 
   const stopWatching = useCallback(() => {
     if (watchIdRef.current !== null && navigator.geolocation) {
@@ -58,6 +75,7 @@ export const LocationEnforcer: React.FC<{ children: React.ReactNode }> = ({ chil
       (err) => {
         // Ignore transient timeout / position unavailable errors once permission is active
         if (err.code === err.PERMISSION_DENIED) {
+          (window as any).latestLocation = undefined;
           if (permStatusRef.current) {
             setStatus(permStatusRef.current.state === 'prompt' ? 'prompt' : 'denied');
           } else {
@@ -105,10 +123,17 @@ export const LocationEnforcer: React.FC<{ children: React.ReactNode }> = ({ chil
           const currentPerm = await queryPermissionState();
 
           if (err.code === err.PERMISSION_DENIED) {
-            if (currentPerm === 'prompt') {
+            (window as any).latestLocation = undefined;
+            if (currentPerm === 'granted') {
+              // Site permission is Allowed, so denial came from OS-level Location Services being disabled
+              setStatus('denied');
+              if (fromUserGesture) {
+                setErrorNote('Browser site permission allowed hai, lekin aapke device/Windows/Phone ki system Location Service OFF hai. System Settings mein Location ON karke Retry dabayein.');
+              }
+            } else if (currentPerm === 'prompt' || currentPerm === null) {
               setStatus('prompt');
               if (fromUserGesture) {
-                setErrorNote('Popup dismiss ho gaya. Button par dubara click karke "Allow while visiting the site" chunein.');
+                setErrorNote('Popup dismiss ho gaya ya iOS/Safari permission pending hai. Button par click karke "Allow" chunein.');
               }
             } else {
               setStatus('denied');
@@ -142,6 +167,11 @@ export const LocationEnforcer: React.FC<{ children: React.ReactNode }> = ({ chil
   );
 
   useEffect(() => {
+    if (!shouldEnforce) {
+      stopWatching();
+      return;
+    }
+
     hydrateCachedLocation();
 
     if (!navigator.geolocation) {
@@ -158,6 +188,7 @@ export const LocationEnforcer: React.FC<{ children: React.ReactNode }> = ({ chil
         setErrorNote('');
         fetchPositionOnce(false);
       } else if (state === 'denied') {
+        (window as any).latestLocation = undefined;
         setStatus('denied');
         stopWatching();
       } else {
@@ -181,19 +212,18 @@ export const LocationEnforcer: React.FC<{ children: React.ReactNode }> = ({ chil
         setStatus('granted');
         fetchPositionOnce(false);
       } else if (state === 'denied') {
+        (window as any).latestLocation = undefined;
         setStatus('denied');
       } else if (state === 'prompt') {
-        // Trigger initial prompt once; if dismissed or auto-suppressed, show clear user-gesture button
         fetchPositionOnce(false);
       } else {
-        // Permissions API unsupported (e.g., older iOS/Safari)
-        fetchPositionOnce(false);
+        // Permissions API unsupported (iOS Safari / embedded WebView): wait for real user tap gesture
+        setStatus('prompt');
       }
     };
 
     init();
 
-    // Auto-unlock immediately when user enables Location in Chrome Site Settings and switches back
     const recheckOnFocus = async () => {
       const state = await queryPermissionState();
       if (!isMounted || !state) return;
@@ -221,13 +251,17 @@ export const LocationEnforcer: React.FC<{ children: React.ReactNode }> = ({ chil
       }
       stopWatching();
     };
-  }, [fetchPositionOnce, queryPermissionState, stopWatching]);
+  }, [shouldEnforce, fetchPositionOnce, queryPermissionState, stopWatching]);
 
   const handleManualRequest = () => {
     setErrorNote('');
     // Call synchronously inside click handler so browser preserves user gesture activation
     fetchPositionOnce(true);
   };
+
+  if (!shouldEnforce) {
+    return <>{children}</>;
+  }
 
   if (status === 'prompt' || status === 'denied' || status === 'unsupported') {
     const isBlocked = status === 'denied' || status === 'unsupported';

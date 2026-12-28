@@ -1,6 +1,6 @@
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { db } from '../lib/firebase';
-import { bumpSyncVersion, cachedFetch, getCacheEntry, getSyncVersions, invalidateCacheKey, setCacheEntry } from '../lib/erpCache';
+import { bumpSyncVersion, cachedFetch, getSyncVersions, invalidateCacheKey, setCacheEntry } from '../lib/erpCache';
 
 const SETTINGS_COLLECTION = 'schoolSettings';
 const SETTINGS_DOC_ID = 'general';
@@ -54,9 +54,7 @@ export const getSchoolSettings = async (forceRefresh = false): Promise<SchoolSet
 
 export const saveSchoolSettings = async (settings: Partial<SchoolSettingsData> & Record<string, any>) => {
   try {
-    const existing = await getCacheEntry<SchoolSettingsData | null>(SETTINGS_CACHE_KEY)
-      .then((entry) => entry?.value ?? null)
-      .catch(() => null);
+    const existing = await getSchoolSettings().catch(() => null);
     const cleanSettings: Record<string, any> = {};
     Object.entries(settings).forEach(([k, v]) => {
       if (v !== undefined) cleanSettings[k] = v;
@@ -82,11 +80,6 @@ let activeSessionPromise: Promise<string | null> | null = null;
  * child-first mounts before Layout finishes loading settings.
  */
 export const resolveActiveSession = async (): Promise<string | null> => {
-  try {
-    const cached = localStorage.getItem('activeSession');
-    if (cached) return cached;
-  } catch { /* ignore storage errors */ }
-
   if (!activeSessionPromise) {
     activeSessionPromise = getSchoolSettings()
       .then((settings) => {
@@ -98,7 +91,9 @@ export const resolveActiveSession = async (): Promise<string | null> => {
         }
         return session;
       })
-      .catch(() => null)
+      .catch(() => {
+        try { return localStorage.getItem('activeSession'); } catch { return null; }
+      })
       .finally(() => {
         activeSessionPromise = null;
       });

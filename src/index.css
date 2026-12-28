@@ -2,6 +2,8 @@
 
 :root {
   --primary-color: #6366f1; /* Indigo */
+  --primary: var(--primary-color);
+  --bg-color: rgba(255, 255, 255, 0.55);
   --primary-gradient: linear-gradient(135deg, #6366f1, #a855f7, #ec4899);
   --background-gradient: linear-gradient(135deg, #e0c3fc 0%, #8ec5fc 100%);
   --glass-bg: rgba(255, 255, 255, 0.65);
@@ -416,7 +418,7 @@ tr:hover {
   
   /* Buttons */
   .btn-primary, .btn-secondary {
-    width: 100%;
+    max-width: 100%;
     justify-content: center;
   }
 }
@@ -539,7 +541,7 @@ tr:hover {
   .report-card-container, .report-card-container *, .fee-receipt-container, .fee-receipt-container * {
     visibility: visible;
   }
-  .preview-overlay { padding: 0 !important; background: white !important; overflow: hidden !important; }
+  .preview-overlay { padding: 0 !important; background: white !important; overflow: visible !important; position: static !important; }
   .report-card-container, .fee-receipt-container {
     position: absolute;
     left: 0;

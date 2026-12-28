@@ -1,10 +1,12 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import toast from 'react-hot-toast';
 import { motion, AnimatePresence } from 'framer-motion';
 import { FileText, ArrowLeft, Save, CheckCircle, Award, FileOutput, Printer, ShieldAlert, User, Calendar, FileSignature, Plus, Trash2, Search } from 'lucide-react';
 import { getStudents, type StudentData } from '../services/studentService';
 import { getClasses, type ClassData } from '../services/classService';
-import { getExamMarksByStudent, batchSaveExamMarks, saveExamSchedule, getExamSchedulesByClass, saveQuestionPaper, getAllQuestionPapers, deleteQuestionPaper, type ExamMarkData, type ExamScheduleData, type QuestionPaperData } from '../services/examService';
+import { getExamMarksByStudent, batchSaveExamMarks, saveExamSchedule, deleteExamSchedule, getExamSchedulesByClass, saveQuestionPaper, getAllQuestionPapers, deleteQuestionPaper, type ExamMarkData, type ExamScheduleData, type QuestionPaperData } from '../services/examService';
 import { resolveActiveSession } from '../services/settingsService';
+import { resolveClassSubjects, findStudentClass } from '../utils/subjectUtils';
 import ReportCardPrintView from '../components/ReportCardPrintView';
 import DocumentBuilder from '../components/DocumentBuilder';
 import TransferCertificatePrintView from '../components/TransferCertificatePrintView';
@@ -35,6 +37,8 @@ const Examination: React.FC = () => {
   const [activeSubjects, setActiveSubjects] = useState<string[]>([]);
   const [filteredStudents, setFilteredStudents] = useState<StudentData[]>([]);
   const [studentSearch, setStudentSearch] = useState('');
+  const [includeArchivedCerts, setIncludeArchivedCerts] = useState(false);
+  const [archivedStudents, setArchivedStudents] = useState<StudentData[]>([]);
   
   // Navigation State
   const [view, setView] = useState<'main' | 'marks_config' | 'report_config' | 'bulk_report_config' | 'tc_config' | 'cc_config' | 'bc_config' | 'schedule_config' | 'master_schedule_config' | 'paper_config'>('main');
@@ -70,6 +74,7 @@ const Examination: React.FC = () => {
   const [isCustomConfigTerm, setIsCustomConfigTerm] = useState(false);
   const [isCustomConfigSubject, setIsCustomConfigSubject] = useState(false);
   const [deletingPaperId, setDeletingPaperId] = useState<string | null>(null);
+  const [marksRefreshTick, setMarksRefreshTick] = useState(0);
 
   const scheduleTermOptions = useMemo(() => {
     const set = new Set<string>([
@@ -148,6 +153,14 @@ const Examination: React.FC = () => {
     }
   }, [activeTab, view]);
 
+  useEffect(() => {
+    if (activeTab === 'certificates' && includeArchivedCerts && archivedStudents.length === 0) {
+      getStudents({ session: 'ALL' })
+        .then(setArchivedStudents)
+        .catch(err => console.error('Failed loading historical students:', err));
+    }
+  }, [activeTab, includeArchivedCerts]);
+
   // Deduplicate classes for the dropdown
   const uniqueClasses = useMemo(() => {
     const unique = new Map<string, ClassData>();
@@ -157,6 +170,23 @@ const Examination: React.FC = () => {
     return Array.from(unique.values());
   }, [classes]);
 
+  const isTeacher = role === 'Teacher';
+  const teacherFallback = useMemo(() => {
+    if (!isTeacher) return { class: '', section: '' };
+    const myClassByMapping = classes.find(c => c.classTeacher === authUser.name);
+    const isValidAssigned = authUser.assignedClass && classes.some(c => c.className === authUser.assignedClass || c.id === authUser.assignedClass);
+    return {
+      class: isValidAssigned ? authUser.assignedClass : (myClassByMapping?.className || authUser.assignedClass || ''),
+      section: authUser.assignedSection || (myClassByMapping?.sections?.[0] || '')
+    };
+  }, [classes, isTeacher, authUser.name, authUser.assignedClass, authUser.assignedSection]);
+
+  useEffect(() => {
+    if (isTeacher && activeTab === 'reports' && teacherFallback.class && classFilter !== teacherFallback.class) {
+      setClassFilter(teacherFallback.class);
+    }
+  }, [isTeacher, activeTab, teacherFallback.class]);
+
   useEffect(() => {
     if (classFilter) {
       const matchingClasses = classes.filter(c => c.className === classFilter);
@@ -165,9 +195,8 @@ const Examination: React.FC = () => {
         const allSubjects = new Set<string>();
         matchingClasses.forEach(cls => {
           const secs = Array.isArray(cls.sections) ? cls.sections : (typeof cls.sections === 'string' ? [cls.sections] : []);
-          const subs = Array.isArray(cls.subjects) ? cls.subjects : (typeof cls.subjects === 'string' ? [cls.subjects] : []);
           secs.forEach(s => allSections.add(s));
-          subs.forEach(s => allSubjects.add(s));
+          resolveClassSubjects(cls.subjects, []).forEach(s => allSubjects.add(s));
         });
         setActiveSections(Array.from(allSections));
         setActiveSubjects(Array.from(allSubjects));
@@ -176,11 +205,64 @@ const Examination: React.FC = () => {
       setActiveSections([]);
       setActiveSubjects([]);
     }
-    setSectionFilter('');
+    if (isTeacher && activeTab === 'reports' && teacherFallback.section) {
+      setSectionFilter(teacherFallback.section);
+    } else {
+      setSectionFilter('');
+    }
     setPaperSubject('');
-  }, [classFilter, classes]);
+  }, [classFilter, classes, isTeacher, activeTab, teacherFallback.section]);
 
   useEffect(() => {
+    if (activeTab === 'certificates' && includeArchivedCerts) {
+      let filtered = archivedStudents;
+      if (classFilter) {
+        const matchingIds = classes.filter(c => c.className === classFilter).map(c => c.id);
+        filtered = filtered.filter(s => matchingIds.includes(s.classId) || (s.classId && s.classId.trim().toLowerCase() === classFilter.trim().toLowerCase()));
+      }
+      if (sectionFilter) {
+        filtered = filtered.filter(s => (s.sectionId || '').trim().toLowerCase() === sectionFilter.trim().toLowerCase());
+      }
+      if (studentSearch.trim()) {
+        const searchLower = studentSearch.toLowerCase();
+        filtered = filtered.filter(s =>
+          (s.firstName?.toLowerCase().includes(searchLower)) ||
+          (s.lastName?.toLowerCase().includes(searchLower)) ||
+          (s.admissionNo?.toLowerCase().includes(searchLower)) ||
+          (String(s.rollNumber || '').toLowerCase().includes(searchLower))
+        );
+      } else if (!classFilter) {
+        setFilteredStudents([]);
+        return;
+      }
+      setFilteredStudents(filtered);
+      return;
+    }
+
+    if (isTeacher && activeTab === 'reports') {
+      if (!teacherFallback.class) {
+        setFilteredStudents([]);
+        return;
+      }
+      const matchingIds = classes.filter(c => c.className === teacherFallback.class).map(c => c.id);
+      let filtered = students.filter(s =>
+        (s.status === 'Active' || !s.status) &&
+        (matchingIds.includes(s.classId) || (s.classId && s.classId.trim().toLowerCase() === teacherFallback.class.trim().toLowerCase())) &&
+        (!teacherFallback.section || (s.sectionId || '').trim().toLowerCase() === teacherFallback.section.trim().toLowerCase())
+      );
+      if (studentSearch.trim()) {
+        const searchLower = studentSearch.toLowerCase();
+        filtered = filtered.filter(s =>
+          (s.firstName?.toLowerCase().includes(searchLower)) ||
+          (s.lastName?.toLowerCase().includes(searchLower)) ||
+          (s.admissionNo?.toLowerCase().includes(searchLower)) ||
+          (String(s.rollNumber || '').toLowerCase().includes(searchLower))
+        );
+      }
+      setFilteredStudents(filtered);
+      return;
+    }
+
     if (!classFilter && !studentSearch.trim()) {
       setFilteredStudents([]); 
       return;
@@ -190,7 +272,7 @@ const Examination: React.FC = () => {
       filtered = filtered.filter(s => (() => { const matchingIds = classes.filter(c => c.className === classFilter).map(c => c.id); return matchingIds.includes(s.classId) || (s.classId && s.classId.trim().toLowerCase() === classFilter.trim().toLowerCase()); })());
     }
     if (sectionFilter) {
-      filtered = filtered.filter(s => s.sectionId === sectionFilter);
+      filtered = filtered.filter(s => (s.sectionId || '').trim().toLowerCase() === sectionFilter.trim().toLowerCase());
     }
     if (studentSearch.trim()) {
       const searchLower = studentSearch.toLowerCase();
@@ -202,15 +284,18 @@ const Examination: React.FC = () => {
       );
     }
     setFilteredStudents(filtered);
-  }, [classFilter, sectionFilter, studentSearch, students, classes]);
+  }, [classFilter, sectionFilter, studentSearch, students, archivedStudents, includeArchivedCerts, activeTab, classes, isTeacher, teacherFallback]);
 
   useEffect(() => {
+    let cancelled = false;
     if ((view === 'marks_config' || view === 'report_config') && selectedStudent?.id && examType) {
+      setMarksMap({});
       const fetchMarks = async () => {
         try {
           const activeSession = (await resolveActiveSession()) || selectedStudent.session || '';
           const allowUntagged = !(selectedStudent.sessionHistory && selectedStudent.sessionHistory.length > 0);
           const allStudentMarks = await getExamMarksByStudent(selectedStudent.id!);
+          if (cancelled) return;
           const studentMarks = allStudentMarks.filter(
             m =>
               m.examTerm === examType &&
@@ -222,20 +307,24 @@ const Examination: React.FC = () => {
           });
           setMarksMap(newMap);
         } catch (err) {
-          console.error('Error fetching student marks:', err);
-          setMarksMap({});
+          if (!cancelled) {
+            console.error('Error fetching student marks:', err);
+            setMarksMap({});
+          }
         }
       };
       fetchMarks();
     }
-  }, [view, selectedStudent, examType, showPrintView]);
+    return () => { cancelled = true; };
+  }, [view, selectedStudent, examType, marksRefreshTick]);
 
   const handleMarkChange = (subject: string, type: 'theory' | 'practical', value: string) => {
-    let numVal = parseInt(value, 10);
+    let numVal = value.trim() === '' ? 0 : parseFloat(value);
     if (isNaN(numVal)) numVal = 0;
     if (type === 'theory' && numVal > maxTheory) numVal = maxTheory;
     if (type === 'practical' && numVal > maxPractical) numVal = maxPractical;
     if (numVal < 0) numVal = 0;
+    numVal = Math.round(numVal * 100) / 100;
 
     setMarksMap(prev => ({
       ...prev,
@@ -244,6 +333,42 @@ const Examination: React.FC = () => {
         [type]: numVal
       }
     }));
+  };
+
+  const updatePaperIdentity = (patch: Partial<QuestionPaperData>) => {
+    setPaperData(prev => {
+      if (!prev) return null;
+      const changed =
+        (patch.classId !== undefined && patch.classId !== prev.classId) ||
+        (patch.examTerm !== undefined && patch.examTerm !== prev.examTerm) ||
+        (patch.subject !== undefined && patch.subject !== prev.subject) ||
+        (patch.sectionId !== undefined && patch.sectionId !== prev.sectionId);
+      const next: QuestionPaperData = { ...prev, ...patch };
+      if (changed) delete next.id;
+      return next;
+    });
+  };
+
+  const loadClassScheduleForTerm = async (targetClass: string, targetTerm: string) => {
+    if (!targetClass || !targetTerm) return;
+    try {
+      const existing = await getExamSchedulesByClass(targetClass);
+      const termSched = existing.find(
+        s => (s.examTerm || '').trim().toLowerCase() === targetTerm.trim().toLowerCase()
+      );
+      if (termSched) {
+        setScheduleData(termSched);
+      } else {
+        setScheduleData({
+          classId: targetClass,
+          examTerm: targetTerm,
+          schedule: activeSubjects.map(s => ({ subject: s, date: '', startTime: '09:00 AM', endTime: '12:00 PM' })),
+        });
+      }
+    } catch (err) {
+      console.error('Error loading class schedule:', err);
+      toast.error('Failed to load schedule for this term.');
+    }
   };
 
   const handleClassChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
@@ -261,7 +386,7 @@ const Examination: React.FC = () => {
     setIsCustomConfigClass(Boolean(paper.classId) && !uniqueClasses.some(c => c.className === paper.classId));
     setIsCustomConfigTerm(Boolean(paper.examTerm) && !paperTermOptions.includes(paper.examTerm));
     setIsCustomConfigSubject(Boolean(paper.subject) && !paperSubjectOptions.includes(paper.subject));
-    setPaperData(paper);
+    setPaperData(JSON.parse(JSON.stringify(paper)));
     setView('paper_config');
   };
 
@@ -296,10 +421,11 @@ const Examination: React.FC = () => {
       await batchSaveExamMarks(marksToSave, undefined, activeSession || undefined);
       setSaved(true);
       setTimeout(() => setSaved(false), 3000);
-      setView('main');
+      toast.success(`${examType} marks saved!`);
+      if (view === 'marks_config') setView('main');
     } catch (err) {
       console.error(err);
-      alert('Failed to save marks');
+      toast.error('Failed to save marks');
     } finally {
       setIsSaving(false);
     }
@@ -320,12 +446,12 @@ const Examination: React.FC = () => {
   // --- PRINT VIEWS ---
   if (showPrintView) {
     if (view === 'report_config' && selectedStudent) {
-      return <ReportCardPrintView students={[selectedStudent]} classes={classes} className={resolvedSelectedClassName} maxMarks={maxMarks} onClose={() => setShowPrintView(false)} />;
+      return <ReportCardPrintView students={[selectedStudent]} classes={classes} className={resolvedSelectedClassName} maxMarks={maxMarks} onClose={() => { setShowPrintView(false); setMarksRefreshTick(t => t + 1); }} />;
     }
     if (view === 'bulk_report_config') {
-      return <ReportCardPrintView students={filteredStudents} classes={classes} className={classFilter} maxMarks={maxMarks} onClose={() => setShowPrintView(false)} />;
+      return <ReportCardPrintView students={filteredStudents} classes={classes} className={classFilter} maxMarks={maxMarks} onClose={() => { setShowPrintView(false); setMarksRefreshTick(t => t + 1); }} />;
     }
-    if (view === 'tc_config' && selectedStudent) return <TransferCertificatePrintView student={selectedStudent} className={resolvedSelectedClassName} onClose={() => {setShowPrintView(false); setView('main');}} />;
+    if (view === 'tc_config' && selectedStudent) return <TransferCertificatePrintView student={selectedStudent} className={resolvedSelectedClassName} classes={classes} onClose={() => {setShowPrintView(false); setView('main');}} />;
     if (view === 'cc_config' && selectedStudent) return <CharacterCertificatePrintView student={selectedStudent} className={resolvedSelectedClassName} onClose={() => {setShowPrintView(false); setView('main');}} />;
     if (view === 'bc_config' && selectedStudent) return <BirthCertificatePrintView student={selectedStudent} className={resolvedSelectedClassName} onClose={() => {setShowPrintView(false); setView('main');}} />;
     if ((view === 'schedule_config' || view === 'master_schedule_config') && scheduleData) return <DateSheetPrintView scheduleData={scheduleData} onClose={() => setShowPrintView(false)} />;
@@ -347,20 +473,12 @@ const Examination: React.FC = () => {
         </div>
 
         <div className="glass-panel" style={{ padding: '24px', textAlign: 'center' }}>
-          <div style={{ display: 'flex', gap: '24px', flexWrap: 'wrap', justifyContent: 'center', marginBottom: '32px' }}>
-            <div style={{ flex: 1, minWidth: '200px', maxWidth: '300px', textAlign: 'left' }}>
-              <label style={{ display: 'block', marginBottom: '8px', color: 'var(--text-muted)' }}>Exam Term</label>
-              <select className="glass-input" value={examType} onChange={e => setExamType(e.target.value)}>
-                <option>Unit Test 1</option>
-                <option>Half Yearly Exam</option>
-                <option>Unit Test 2</option>
-                <option>Annual Exam</option>
-              </select>
-            </div>
-          </div>
+          <p style={{ color: 'var(--text-muted)', marginBottom: '24px' }}>
+            Opens combined Half Yearly &amp; Annual Report Cards for all <strong>{filteredStudents.length}</strong> listed student(s). You can also edit or fill any marks directly before printing.
+          </p>
           {role !== 'Teacher' && (
             <button className="btn-primary" style={{ padding: '16px 32px', fontSize: '1.2rem' }} onClick={handlePrintReportCard}>
-              <Printer size={24} /> Preview All Report Cards
+              <Printer size={24} /> Preview All {filteredStudents.length} Report Cards
             </button>
           )}
         </div>
@@ -369,15 +487,11 @@ const Examination: React.FC = () => {
   }
 
   if (view === 'report_config' && selectedStudent) {
-    const matchedStudentClass = classes.find(
-      c =>
-        c.id === selectedStudent.classId ||
-        (c.className && selectedStudent.classId && c.className.trim().toLowerCase() === selectedStudent.classId.trim().toLowerCase())
+    const matchedStudentClass = findStudentClass(selectedStudent, classes, resolvedSelectedClassName);
+    const displaySubjects = resolveClassSubjects(
+      matchedStudentClass?.subjects,
+      activeSubjects.length > 0 ? activeSubjects : undefined
     );
-    const classSubjects = Array.isArray(matchedStudentClass?.subjects) && matchedStudentClass.subjects.length > 0
-      ? matchedStudentClass.subjects
-      : activeSubjects;
-    const displaySubjects = classSubjects.length > 0 ? classSubjects : ['English', 'Hindi', 'Mathematics', 'Science', 'Social Science', 'Computer'];
     return (
       <motion.div initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '16px', marginBottom: '24px' }}>
@@ -427,10 +541,10 @@ const Examination: React.FC = () => {
               return (
                 <div key={subj} style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr 1fr', gap: '16px', alignItems: 'center', background: 'var(--bg-color)', padding: '12px 16px', borderRadius: '12px', marginBottom: '12px' }}>
                   <div style={{ fontWeight: 600 }}>{subj}</div>
-                  <div><input type="number" max={20} min="0" value={prac.toString()} onChange={e => handleMarkChange(subj, 'practical', e.target.value)} className="glass-input marks-input" /></div>
-                  <div><input type="number" max={80} min="0" value={theory.toString()} onChange={e => handleMarkChange(subj, 'theory', e.target.value)} className="glass-input marks-input" /></div>
+                  <div><input type="number" step="0.5" max={20} min="0" placeholder="0" value={prac ? prac.toString() : ''} onChange={e => handleMarkChange(subj, 'practical', e.target.value)} className="glass-input marks-input" /></div>
+                  <div><input type="number" step="0.5" max={80} min="0" placeholder="0" value={theory ? theory.toString() : ''} onChange={e => handleMarkChange(subj, 'theory', e.target.value)} className="glass-input marks-input" /></div>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                    <span style={{ fontWeight: 700, fontSize: '1.1rem' }}>{total}</span>
+                    <span style={{ fontWeight: 700, fontSize: '1.1rem' }}>{Number(total.toFixed(2))}</span>
                     <span className={`badge ${(total/100*100) >= 33 ? 'success' : 'danger'}`}>{grade}</span>
                   </div>
                 </div>
@@ -466,18 +580,58 @@ const Examination: React.FC = () => {
 
   // --- SCHEDULE CONFIG VIEW ---
   if (view === 'schedule_config') {
+    const classScheduleSubjects = Array.from(new Set([
+      ...activeSubjects,
+      ...paperSubjectOptions,
+      ...(scheduleData?.schedule || []).map(r => r.subject).filter(Boolean),
+    ]));
     return (
       <motion.div initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '16px', marginBottom: '24px' }}>
-          <button className="btn-secondary" style={{ padding: '8px 12px' }} onClick={() => setView('main')}><ArrowLeft size={20} /> Back</button>
-          <div><h2 style={{ margin: 0 }}>Create Exam Schedule</h2><p style={{ margin: 0, color: 'var(--text-muted)' }}>Class: {classFilter}</p></div>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '16px', marginBottom: '24px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
+            <button className="btn-secondary" style={{ padding: '8px 12px' }} onClick={() => setView('main')}><ArrowLeft size={20} /> Back</button>
+            <div><h2 style={{ margin: 0 }}>Create Exam Schedule</h2><p style={{ margin: 0, color: 'var(--text-muted)' }}>Class: {classFilter}</p></div>
+          </div>
+          {scheduleData?.id && (
+            <button
+              type="button"
+              className="btn-secondary"
+              disabled={isSaving}
+              style={{ color: 'var(--danger)', borderColor: 'rgba(239,68,68,0.35)' }}
+              onClick={async () => {
+                if (!scheduleData?.id) return;
+                if (!window.confirm(`Delete saved schedule for "${scheduleData.examTerm}"?`)) return;
+                setIsSaving(true);
+                try {
+                  await deleteExamSchedule(scheduleData.id);
+                  setScheduleData({
+                    classId: classFilter,
+                    examTerm: scheduleData.examTerm,
+                    schedule: activeSubjects.map(s => ({ subject: s, date: '', startTime: '09:00 AM', endTime: '12:00 PM' })),
+                  });
+                  toast.success(`Deleted schedule for "${scheduleData.examTerm}"`);
+                } catch (err) {
+                  console.error('Error deleting schedule:', err);
+                  toast.error('Failed to delete schedule.');
+                } finally {
+                  setIsSaving(false);
+                }
+              }}
+            >
+              <Trash2 size={16} /> Delete Saved
+            </button>
+          )}
         </div>
         
         <div className="glass-panel" style={{ padding: '24px' }}>
           <div style={{ display: 'flex', gap: '24px', marginBottom: '24px' }}>
             <div style={{ flex: "1 1 120px" }}>
                 <label style={{ display: "block", marginBottom: "8px", color: "var(--text-muted)" }}>Exam Term</label>
-              <select className="glass-input" value={scheduleData?.examTerm || activeScheduleTerm || 'Half Yearly Exam'} onChange={e => setScheduleData(prev => prev ? {...prev, examTerm: e.target.value} : null)}>
+              <select
+                className="glass-input"
+                value={scheduleData?.examTerm || activeScheduleTerm || 'Half Yearly Exam'}
+                onChange={e => loadClassScheduleForTerm(classFilter, e.target.value)}
+              >
                 {Array.from(new Set([...scheduleTermOptions, ...(scheduleData?.examTerm ? [scheduleData.examTerm] : [])])).map(term => (
                   <option key={term} value={term}>{term}</option>
                 ))}
@@ -486,62 +640,108 @@ const Examination: React.FC = () => {
           </div>
 
           <div style={{ marginBottom: '24px' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', flexWrap: 'wrap', gap: '12px' }}>
               <h3 style={{ margin: 0 }}>Date Sheet</h3>
               <button className="btn-secondary" onClick={() => {
-                if(scheduleData) setScheduleData({...scheduleData, schedule: [...scheduleData.schedule, {subject: '', date: '', startTime: '09:00 AM', endTime: '12:00 PM'}]});
+                setScheduleData(prev => prev ? { ...prev, schedule: [...prev.schedule, { subject: '', date: '', startTime: '09:00 AM', endTime: '12:00 PM' }] } : null);
               }}><Plus size={18} /> Add Subject</button>
             </div>
 
             {scheduleData?.schedule.map((item, idx) => (
-              <div key={idx} style={{ display: 'flex', gap: '12px', alignItems: 'center', marginBottom: '12px', background: 'var(--bg-color)', padding: '12px', borderRadius: '12px' }}>
-                <input type="date" value={item.date} onChange={e => {
-                  const newSched = [...scheduleData.schedule];
-                  newSched[idx].date = e.target.value;
-                  setScheduleData({...scheduleData, schedule: newSched});
-                }} className="glass-input schedule-input" />
+              <div key={idx} style={{ display: 'flex', flexWrap: 'wrap', gap: '12px', alignItems: 'center', marginBottom: '12px', background: 'var(--bg-color)', padding: '12px', borderRadius: '12px' }}>
+                <input
+                  type="date"
+                  value={item.date}
+                  onChange={e => {
+                    const val = e.target.value;
+                    setScheduleData(prev => prev ? {
+                      ...prev,
+                      schedule: prev.schedule.map((row, rIdx) => rIdx === idx ? { ...row, date: val } : row),
+                    } : null);
+                  }}
+                  className="glass-input schedule-input"
+                />
                 
-                <select value={item.subject} onChange={e => {
-                  const newSched = [...scheduleData.schedule];
-                  newSched[idx].subject = e.target.value;
-                  setScheduleData({...scheduleData, schedule: newSched});
-                }} className="glass-input schedule-input">
-                  <option value="">Select Subject</option>
-                  {activeSubjects.map(s => <option key={s} value={s}>{s}</option>)}
-                </select>
+                <input
+                  type="text"
+                  list="class-schedule-subjects"
+                  placeholder="Subject (type or pick)"
+                  value={item.subject}
+                  onChange={e => {
+                    const val = e.target.value;
+                    setScheduleData(prev => prev ? {
+                      ...prev,
+                      schedule: prev.schedule.map((row, rIdx) => rIdx === idx ? { ...row, subject: val } : row),
+                    } : null);
+                  }}
+                  className="glass-input schedule-input"
+                />
 
-                <input type="text" placeholder="Start Time" value={item.startTime} onChange={e => {
-                  const newSched = [...scheduleData.schedule];
-                  newSched[idx].startTime = e.target.value;
-                  setScheduleData({...scheduleData, schedule: newSched});
-                }} className="glass-input schedule-input" />
+                <input
+                  type="text"
+                  placeholder="Start Time"
+                  value={item.startTime}
+                  onChange={e => {
+                    const val = e.target.value;
+                    setScheduleData(prev => prev ? {
+                      ...prev,
+                      schedule: prev.schedule.map((row, rIdx) => rIdx === idx ? { ...row, startTime: val } : row),
+                    } : null);
+                  }}
+                  className="glass-input schedule-input"
+                />
                 
-                <input type="text" placeholder="End Time" value={item.endTime} onChange={e => {
-                  const newSched = [...scheduleData.schedule];
-                  newSched[idx].endTime = e.target.value;
-                  setScheduleData({...scheduleData, schedule: newSched});
-                }} className="glass-input schedule-input" />
+                <input
+                  type="text"
+                  placeholder="End Time"
+                  value={item.endTime}
+                  onChange={e => {
+                    const val = e.target.value;
+                    setScheduleData(prev => prev ? {
+                      ...prev,
+                      schedule: prev.schedule.map((row, rIdx) => rIdx === idx ? { ...row, endTime: val } : row),
+                    } : null);
+                  }}
+                  className="glass-input schedule-input"
+                />
 
                 <button className="btn-secondary" style={{ padding: '8px', color: 'var(--danger)' }} onClick={() => {
-                  const newSched = [...scheduleData.schedule];
-                  newSched.splice(idx, 1);
-                  setScheduleData({...scheduleData, schedule: newSched});
+                  setScheduleData(prev => prev ? {
+                    ...prev,
+                    schedule: prev.schedule.filter((_, rIdx) => rIdx !== idx),
+                  } : null);
                 }}><Trash2 size={18} /></button>
               </div>
             ))}
+            <datalist id="class-schedule-subjects">
+              {classScheduleSubjects.map(s => <option key={s} value={s} />)}
+            </datalist>
           </div>
 
-          <div style={{ display: 'flex', gap: '16px', justifyContent: 'flex-end' }}>
+          <div style={{ display: 'flex', gap: '16px', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
              <button className="btn-primary" onClick={async () => {
                if (!scheduleData) return;
+               const filledRows = scheduleData.schedule.filter(r => r.subject.trim() || r.date.trim());
+               if (filledRows.length === 0) {
+                 toast.error('Please add at least one exam subject and date.');
+                 return;
+               }
+               const missingDateIdx = filledRows.findIndex(r => !r.date.trim() || !r.subject.trim());
+               if (missingDateIdx >= 0) {
+                 toast.error(`Row #${missingDateIdx + 1} needs both Date and Subject.`);
+                 return;
+               }
                setIsSaving(true);
                try {
-                 await saveExamSchedule(scheduleData);
+                 const cleanPayload = { ...scheduleData, schedule: filledRows.map(r => ({ ...r, subject: r.subject.trim() })) };
+                 const savedId = await saveExamSchedule(cleanPayload);
+                 setScheduleData({ ...cleanPayload, id: savedId });
+                 toast.success('Exam schedule saved!');
                  setSaved(true);
                  setTimeout(() => setSaved(false), 3000);
                } catch (err) {
                  console.error('Error saving schedule:', err);
-                 alert('Failed to save schedule. Please try again.');
+                 toast.error('Failed to save schedule. Please try again.');
                } finally {
                  setIsSaving(false);
                }
@@ -596,7 +796,7 @@ const Examination: React.FC = () => {
                     setIsCustomConfigClass(true);
                   } else {
                     setIsCustomConfigClass(false);
-                    setPaperData(prev => prev ? { ...prev, classId: e.target.value } : null);
+                    updatePaperIdentity({ classId: e.target.value });
                   }
                 }}
               >
@@ -611,7 +811,7 @@ const Examination: React.FC = () => {
                   style={{ marginTop: '8px', marginBottom: 0 }}
                   placeholder="e.g. PLAY & NURSERY, Class 9"
                   value={paperData?.classId || ''}
-                  onChange={e => setPaperData(prev => prev ? { ...prev, classId: e.target.value } : null)}
+                  onChange={e => updatePaperIdentity({ classId: e.target.value })}
                 />
               )}
             </div>
@@ -625,7 +825,7 @@ const Examination: React.FC = () => {
                     setIsCustomConfigTerm(true);
                   } else {
                     setIsCustomConfigTerm(false);
-                    setPaperData(prev => prev ? { ...prev, examTerm: e.target.value } : null);
+                    updatePaperIdentity({ examTerm: e.target.value });
                   }
                 }}
               >
@@ -639,7 +839,7 @@ const Examination: React.FC = () => {
                   style={{ marginTop: '8px', marginBottom: 0 }}
                   placeholder="e.g. Unit 2, Monthly Test"
                   value={paperData?.examTerm || ''}
-                  onChange={e => setPaperData(prev => prev ? { ...prev, examTerm: e.target.value } : null)}
+                  onChange={e => updatePaperIdentity({ examTerm: e.target.value })}
                 />
               )}
             </div>
@@ -653,7 +853,7 @@ const Examination: React.FC = () => {
                     setIsCustomConfigSubject(true);
                   } else {
                     setIsCustomConfigSubject(false);
-                    setPaperData(prev => prev ? { ...prev, subject: e.target.value } : null);
+                    updatePaperIdentity({ subject: e.target.value });
                   }
                 }}
               >
@@ -668,7 +868,7 @@ const Examination: React.FC = () => {
                   style={{ marginTop: '8px', marginBottom: 0 }}
                   placeholder="e.g. GK & Drawing, Phonics"
                   value={paperData?.subject || ''}
-                  onChange={e => setPaperData(prev => prev ? { ...prev, subject: e.target.value } : null)}
+                  onChange={e => updatePaperIdentity({ subject: e.target.value })}
                 />
               )}
             </div>
@@ -710,7 +910,7 @@ const Examination: React.FC = () => {
              <button className="btn-primary" onClick={async () => {
                if (!paperData) return;
                if (!paperData.classId?.trim() || !paperData.examTerm?.trim() || !paperData.subject?.trim()) {
-                 alert('Please fill Class, Exam Term, and Subject first.');
+                 toast.error('Please fill Class, Exam Term, and Subject first.');
                  return;
                }
                setIsSaving(true);
@@ -722,7 +922,7 @@ const Examination: React.FC = () => {
                  setTimeout(() => setSaved(false), 3000);
                } catch (err) {
                  console.error('Error saving paper:', err);
-                 alert('Failed to save question paper. Please try again.');
+                 toast.error('Failed to save question paper. Please try again.');
                } finally {
                  setIsSaving(false);
                }
@@ -765,6 +965,7 @@ const Examination: React.FC = () => {
             <label style={{ display: 'block', marginBottom: '8px', color: 'var(--text-muted)' }}>Class</label>
               <select
                 className="glass-input"
+                disabled={isTeacher && activeTab === 'reports'}
                 value={activeTab === 'papers' && isCustomPaperClass ? '__CUSTOM__' : classFilter}
                 onChange={handleClassChange}
               >
@@ -784,13 +985,19 @@ const Examination: React.FC = () => {
                 />
               )}
           </div>
-          {true && (
-            <div style={{ flex: 1, minWidth: '200px' }}>
-              <label style={{ display: 'block', marginBottom: '8px', color: 'var(--text-muted)' }}>Section</label>
-              <select className="glass-input" value={sectionFilter} onChange={e => setSectionFilter(e.target.value)} disabled={!classFilter || (activeTab === 'papers' && isCustomPaperClass)}>
-                <option value="">All Sections</option>
-                {activeSections.map(sec => <option key={sec} value={sec}>{sec}</option>)}
-              </select>
+          <div style={{ flex: 1, minWidth: '200px' }}>
+            <label style={{ display: 'block', marginBottom: '8px', color: 'var(--text-muted)' }}>Section</label>
+            <select className="glass-input" value={sectionFilter} onChange={e => setSectionFilter(e.target.value)} disabled={(isTeacher && activeTab === 'reports') || !classFilter || (activeTab === 'papers' && isCustomPaperClass)}>
+              <option value="">All Sections</option>
+              {activeSections.map(sec => <option key={sec} value={sec}>{sec}</option>)}
+            </select>
+          </div>
+          {activeTab === 'certificates' && (
+            <div style={{ display: 'flex', alignItems: 'flex-end', paddingBottom: '6px' }}>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '0.88rem', fontWeight: 600, color: 'var(--text-main)' }}>
+                <input type="checkbox" checked={includeArchivedCerts} onChange={e => setIncludeArchivedCerts(e.target.checked)} />
+                Include Alumni / Left Students
+              </label>
             </div>
           )}
           {(activeTab === 'reports' || activeTab === 'certificates') && (
@@ -888,13 +1095,7 @@ const Examination: React.FC = () => {
                     <button className="btn-primary" disabled={!classFilter} onClick={async () => {
                       if (!classFilter) return;
                       const targetTerm = activeScheduleTerm || 'Half Yearly Exam';
-                      const existing = await getExamSchedulesByClass(classFilter);
-                      const termSched = existing.find(s => s.examTerm === targetTerm);
-                      if(termSched) {
-                        setScheduleData(termSched);
-                      } else {
-                        setScheduleData({ classId: classFilter, examTerm: targetTerm, schedule: activeSubjects.map(s => ({ subject: s, date: '', startTime: '09:00 AM', endTime: '12:00 PM' })) });
-                      }
+                      await loadClassScheduleForTerm(classFilter, targetTerm);
                       setView('schedule_config');
                     }}>
                       <Calendar size={20} style={{ marginRight: '8px' }} /> {classFilter ? 'Configure Date Sheet' : 'Select a Class First'}
@@ -907,7 +1108,7 @@ const Examination: React.FC = () => {
                     </p>
                     <button className="btn-primary" onClick={() => {
                       if (isCustomScheduleTerm && !customScheduleTerm.trim()) {
-                        alert('Please enter a custom exam name first, or pick one from the dropdown.');
+                        toast.error('Please enter a custom exam name first, or pick one from the dropdown.');
                         return;
                       }
                       if (isCustomScheduleTerm) {
@@ -1047,15 +1248,15 @@ const Examination: React.FC = () => {
                   disabled={!effectivePaperClass || !effectivePaperTerm || !effectivePaperSubject}
                   onClick={() => {
                     if (!effectivePaperClass) {
-                      alert('Please select or enter a Class name first.');
+                      toast.error('Please select or enter a Class name first.');
                       return;
                     }
                     if (!effectivePaperTerm) {
-                      alert('Please enter an Exam Term name first.');
+                      toast.error('Please enter an Exam Term name first.');
                       return;
                     }
                     if (!effectivePaperSubject) {
-                      alert('Please enter a Subject name first.');
+                      toast.error('Please enter a Subject name first.');
                       return;
                     }
                     if (exactExistingPaper) {
@@ -1112,7 +1313,7 @@ const Examination: React.FC = () => {
                                   setSavedAllPapers(prev => prev.filter(item => item.id !== p.id));
                                 } catch (err) {
                                   console.error('Error deleting question paper:', err);
-                                  alert('Failed to delete saved paper. Please try again.');
+                                  toast.error('Failed to delete saved paper. Please try again.');
                                 } finally {
                                   setDeletingPaperId(null);
                                 }
@@ -1134,11 +1335,18 @@ const Examination: React.FC = () => {
           {/* Marks, Reports, Certificates use Grid */}
           {(activeTab === 'reports' || activeTab === 'certificates') && (
             <>
-              <h3 style={{ margin: '0 0 20px 0', fontSize: '1.2rem', color: 'var(--text-main)' }}>
-                Students in {classFilter} {sectionFilter} ({filteredStudents.length})
-              </h3>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', margin: '0 0 20px 0' }}>
+                <h3 style={{ margin: 0, fontSize: '1.2rem', color: 'var(--text-main)' }}>
+                  Students in {classFilter || 'All Classes'} {sectionFilter} ({filteredStudents.length})
+                </h3>
+                {activeTab === 'reports' && !isTeacher && filteredStudents.length > 0 && (
+                  <button className="btn-primary" onClick={() => setView('bulk_report_config')} style={{ padding: '10px 18px' }}>
+                    <Printer size={18} /> Bulk Report Cards ({filteredStudents.length})
+                  </button>
+                )}
+              </div>
               
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: '24px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(280px, 100%), 1fr))', gap: '24px' }}>
                 <AnimatePresence>
                   {loading ? (
                     <Loader message="Loading students..." />

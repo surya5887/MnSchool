@@ -51,7 +51,7 @@ export const applySchoolBranding = (settings?: Partial<SchoolSettingsData> | nul
   // Refresh manifest link version param so Chrome detects branding changes
   const manifestLink = document.querySelector<HTMLLinkElement>("link[rel='manifest']");
   if (manifestLink) {
-    const v = hashShort(`${schoolTitle}:${settings?.logoUrl || ''}`);
+    const v = hashShort(`${schoolTitle}:${settings?.shortName || ''}:${settings?.logoUrl || ''}`);
     manifestLink.href = `/manifest.json?v=${v}`;
   }
 };

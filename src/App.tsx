@@ -22,41 +22,72 @@ import Classes from './pages/Classes';
 import ClassDetails from './pages/ClassDetails';
 import StaffProfile from './pages/StaffProfile';
 import { ErrorBoundary } from './components/ErrorBoundary';
-
 import { LocationEnforcer } from './components/LocationEnforcer';
+import { getStoredAuthUser } from './services/authService';
+
+const ADMIN_ROLES = ['Admin', 'Principal', 'Manager', 'Super Admin'];
+const STAFF_AND_ADMIN = [...ADMIN_ROLES, 'Teacher'];
+const ALL_ROLES = [...STAFF_AND_ADMIN, 'Student'];
+
+const getHomeRoute = (authUser: Record<string, any>): string => {
+  const role = String(authUser?.role || '').trim();
+  if (!role) return '/login';
+  if (role === 'Student') {
+    return authUser?.id ? `/student/${authUser.id}` : '/login';
+  }
+  return '/dashboard';
+};
+
+const RoleRoute: React.FC<{ allowedRoles: string[]; children: React.ReactElement }> = ({
+  allowedRoles,
+  children,
+}) => {
+  const authUser = getStoredAuthUser();
+  const role = String(authUser?.role || '').trim();
+  if (!role) return <Navigate to="/login" replace />;
+  if (!allowedRoles.includes(role)) {
+    return <Navigate to={getHomeRoute(authUser)} replace />;
+  }
+  return children;
+};
+
+const IndexRedirect: React.FC = () => {
+  const authUser = getStoredAuthUser();
+  return <Navigate to={getHomeRoute(authUser)} replace />;
+};
 
 function App() {
   return (
     <BrowserRouter>
       <Toaster position="top-right" toastOptions={{ duration: 4000, style: { background: '#fff', color: '#363636', borderRadius: '12px', padding: '16px', boxShadow: '0 10px 25px -5px rgba(0,0,0,0.1)', fontWeight: 500 } }} />
-      <InstallPrompt />
       <ErrorBoundary>
+        <InstallPrompt />
         <LocationEnforcer>
           <Routes>
             <Route path="/login" element={<Login />} />
             <Route path="/" element={<Layout />}>
-              <Route index element={<Navigate to="/dashboard" replace />} />
-              <Route path="dashboard" element={<Dashboard />} />
-              <Route path="students" element={<Students />} />
-              <Route path="admission" element={<NewAdmission />} />
-              <Route path="student/:id" element={<StudentProfile />} />
-              <Route path="attendance" element={<Attendance />} />
-              <Route path="staff" element={<Staff />} />
-              <Route path="staff/:id" element={<StaffProfile />} />
-              <Route path="ledger" element={<MasterLedger />} />
-              <Route path="announcements" element={<Announcements />} />
-              <Route path="classes" element={<Classes />} />
-              <Route path="classes/:id" element={<ClassDetails />} />
-              <Route path="exam" element={<Examination />} />
-              <Route path="timetable" element={<Timetable />} />
-              <Route path="transport" element={<Transport />} />
-              <Route path="library" element={<Library />} />
-              <Route path="audit" element={<AuditLogs />} />
-              <Route path="settings" element={<SystemSettings />} />
-              <Route path="defaulters" element={<DefaultersList />} />
-              <Route path="*" element={<Navigate to="/dashboard" replace />} />
+              <Route index element={<IndexRedirect />} />
+              <Route path="dashboard" element={<RoleRoute allowedRoles={STAFF_AND_ADMIN}><Dashboard /></RoleRoute>} />
+              <Route path="students" element={<RoleRoute allowedRoles={STAFF_AND_ADMIN}><Students /></RoleRoute>} />
+              <Route path="admission" element={<RoleRoute allowedRoles={STAFF_AND_ADMIN}><NewAdmission /></RoleRoute>} />
+              <Route path="student/:id" element={<RoleRoute allowedRoles={ALL_ROLES}><StudentProfile /></RoleRoute>} />
+              <Route path="attendance" element={<RoleRoute allowedRoles={ALL_ROLES}><Attendance /></RoleRoute>} />
+              <Route path="staff" element={<RoleRoute allowedRoles={ADMIN_ROLES}><Staff /></RoleRoute>} />
+              <Route path="staff/:id" element={<RoleRoute allowedRoles={STAFF_AND_ADMIN}><StaffProfile /></RoleRoute>} />
+              <Route path="ledger" element={<RoleRoute allowedRoles={ADMIN_ROLES}><MasterLedger /></RoleRoute>} />
+              <Route path="announcements" element={<RoleRoute allowedRoles={ADMIN_ROLES}><Announcements /></RoleRoute>} />
+              <Route path="classes" element={<RoleRoute allowedRoles={ADMIN_ROLES}><Classes /></RoleRoute>} />
+              <Route path="classes/:id" element={<RoleRoute allowedRoles={ADMIN_ROLES}><ClassDetails /></RoleRoute>} />
+              <Route path="exam" element={<RoleRoute allowedRoles={STAFF_AND_ADMIN}><Examination /></RoleRoute>} />
+              <Route path="timetable" element={<RoleRoute allowedRoles={ALL_ROLES}><Timetable /></RoleRoute>} />
+              <Route path="transport" element={<RoleRoute allowedRoles={ADMIN_ROLES}><Transport /></RoleRoute>} />
+              <Route path="library" element={<RoleRoute allowedRoles={ADMIN_ROLES}><Library /></RoleRoute>} />
+              <Route path="audit" element={<RoleRoute allowedRoles={['Super Admin']}><AuditLogs /></RoleRoute>} />
+              <Route path="settings" element={<RoleRoute allowedRoles={ADMIN_ROLES}><SystemSettings /></RoleRoute>} />
+              <Route path="defaulters" element={<RoleRoute allowedRoles={ADMIN_ROLES}><DefaultersList /></RoleRoute>} />
+              <Route path="*" element={<IndexRedirect />} />
             </Route>
-            <Route path="*" element={<Navigate to="/" replace />} />
+            <Route path="*" element={<IndexRedirect />} />
           </Routes>
         </LocationEnforcer>
       </ErrorBoundary>
